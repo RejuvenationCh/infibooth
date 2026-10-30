@@ -124,6 +124,26 @@ def _warn(warnings, message):
     Logger.warning('LayerRenderer: %s', message)
 
 
+def _validate_document(document, warnings):
+    """Surface document validation problems as warnings (never raise).
+
+    Renderer contract: malformed but renderable documents render with visible
+    warnings; structural problems (unusable page, unloadable font) raise.  Only
+    real ``LayoutDocument`` instances are validated here so storage mappings and
+    test doubles stay usable.
+    """
+    try:
+        from libs import layout_document
+
+        if not isinstance(document, layout_document.LayoutDocument):
+            return
+        errors = layout_document.validate_document(document)
+    except Exception:  # pragma: no cover - adapter absent/broken: render anyway
+        return
+    for error in errors:
+        _warn(warnings, f'document validation: {error}')
+
+
 # ---------------------------------------------------------------------------
 # Page / layer geometry
 # ---------------------------------------------------------------------------
@@ -632,6 +652,7 @@ def render_document(document, capture_paths, *, proof=True):
     _STATE.warnings = warnings
 
     page_width, page_height = _page_size(document)
+    _validate_document(document, warnings)
     canvas = np.full((page_height, page_width, 3), 255, dtype=np.uint8)
     capture_paths = list(capture_paths or [])
     capture_cache = {}

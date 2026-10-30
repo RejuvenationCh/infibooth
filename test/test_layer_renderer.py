@@ -972,3 +972,28 @@ def test_template_collage_unknown_future_version_fails_visibly(tmp_path):
     }), encoding='utf-8')
     with pytest.raises(layout_document.UnsupportedLayoutVersion):
         TemplateCollage(str(template_path))
+
+
+def test_renderer_surfaces_document_validation_errors_as_warnings(tmp_path):
+    capture = write_image(tmp_path / 'validation-capture.png', gradient_bgr(200, 200))
+    storage = {
+        'schema_version': 3,
+        'id': '9' * 32,
+        'name': 'Invalid Sources',
+        'page': {'width': 200, 'height': 200, 'dpi': 300},
+        'print_options': {'print_params': {}, 'duplicate_horizontal': False,
+                          'duplicate_vertical': False},
+        'assets': {},
+        'layers': [
+            {'id': '8' * 32, 'type': 'photo', 'name': 'Sparse Source',
+             'x': 0, 'y': 0, 'width': 200, 'height': 200,
+             'rotation': 0, 'opacity': 1, 'visible': True, 'locked': False,
+             'source': 3, 'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0}},
+        ],
+    }
+    document = layout_document.load_document(storage)
+    canvas = render_document(document, [capture])
+    assert canvas.shape == (200, 200, 3)
+    warnings = last_render_warnings()
+    assert any('document validation' in warning for warning in warnings)
+    assert any('capture' in warning.lower() for warning in warnings)
