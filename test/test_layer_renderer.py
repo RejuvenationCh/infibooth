@@ -997,3 +997,19 @@ def test_renderer_surfaces_document_validation_errors_as_warnings(tmp_path):
     warnings = last_render_warnings()
     assert any('document validation' in warning for warning in warnings)
     assert any('capture' in warning.lower() for warning in warnings)
+
+
+def test_template_collage_v3_lossless_export_equals_proof(tmp_path):
+    template_path, storage = _write_v3_template(tmp_path)
+    collage = TemplateCollage(template_path)
+    captures = _write_captures(tmp_path, count=1)
+    document = layout_document.load_document(storage)
+
+    proof = render_document(document, captures, proof=True)
+    output_path = str(tmp_path / 'proof_export.png')
+    exported = collage.assemble(captures, output_path=output_path)
+
+    assert np.array_equal(exported, proof)
+    on_disk = cv2.imread(output_path, cv2.IMREAD_UNCHANGED)
+    assert on_disk.shape == proof.shape
+    assert np.array_equal(on_disk, proof)
