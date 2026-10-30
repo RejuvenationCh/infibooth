@@ -120,6 +120,20 @@ metadata, icon presence, resource/data allowlists, absence of real-photo hashes 
 private config, checksums, DMG integrity and no source-checkout linkage in Mach-O
 load commands.
 
+### Instance lock / shutdown acceptance
+
+A second instance is refused by the OS advisory lock on `<data root>/.infibooth.lock`.
+The file is deliberately persistent and is never deleted by the app; its PID text is
+informational only, and ownership is released by the kernel on process exit or crash. Do not
+remove the file as part of uninstall/troubleshooting while an instance may be running.
+
+`on_stop()` keeps the lock through session, worker, web-server and camera cleanup, and each step
+is attempted even if an earlier one fails. For external shutdown-race testing, setting
+`PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS=<n>` holds the process (and lock) briefly after cleanup; this is
+acceptance-only and has no effect by default. Packaged checks should verify: second launch refused
+while running, still refused during the hold window, relaunch succeeds after normal exit and after
+a killed process, and the persistent lock file remains in all cases.
+
 ### Desktop event/editor acceptance checks
 
 The rebuilt app can drive the real layered editor and native event setup headlessly:

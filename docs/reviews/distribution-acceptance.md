@@ -32,6 +32,32 @@ Baseline audited milestone `49b5771`. Final source HEAD at acceptance:
    while distinct models still require explicit selection and no webcam fallback occurs
    (`54185e9`); underlying init errors are surfaced in status/reports.
 
+## Follow-up audit fixes (4c4f0a7) — persistent lock + shutdown ownership
+
+The independent audit at `4c4f0a7` found two distribution-reliability defects, fixed in
+`aa276d3`:
+
+1. **Persistent lock file** — `InstanceLock.release()` no longer unlinks the lock pathname.
+   Deleting it allowed A to unlock, B to acquire the old inode, A to unlink, then C to create a
+   new file and acquire independently while B still owned the old one. The file now persists;
+   ownership is exclusively the OS advisory `flock`, stale PID text is informational, and crash/
+   kill releases the kernel lock automatically.
+2. **Shutdown ownership** — `PhotoboothApp.on_stop()` no longer releases the instance lock before
+   cleanup. It runs each protected cleanup step independently (session, ringled, delivery, web
+   server, USB transfer, camera), logs a failing step without skipping the rest, is idempotent,
+   and retains ownership until process exit.
+
+Deterministic regressions (new tests fail on baseline `4c4f0a7`, pass on the fix):
+`test/test_instance_lock.py` real-flock A/B/C handoff with a hook around the actual unlock (B
+acquires before A's release returns, C stays blocked, path persists), persistent/stale-PID
+relaunch, killed-subprocess relaunch; `test/test_shutdown.py` actual `on_stop` ordering with fake
+camera/session/services, a cleanup-error continuation case, repeated shutdown, and proof that a
+contender cannot acquire during any protected cleanup step until process exit. Packaged
+verification of the rebuilt artifact is recorded below.
+
+For maintainers: the unlocked `.infibooth.lock` file in the data root is expected and harmless;
+do not delete it or use its contents to decide whether the app is running.
+
 ## Release artifacts
 
 - `dist/InfiBooth.app` — 220 MB, arm64, InfiBooth 1.2.0, build `bbc5f1e`.
@@ -75,8 +101,9 @@ Packaged final artifact, isolated temp `PHOTOBOOTH_DATA_ROOT`:
 - `--recovery-check-write` then a fresh-process `--recovery-check-read` on the same data root →
   exit 0 both; interrupted draft restored/validated (2 layers) via the real editor model.
 - Single instance: first app running (auto-quit 14 s), second launch same data root exited **2**
-  with "already running" while first stayed alive; first exited 0; third launch exited 0; lock
-  file removed.
+  with "already running" while first stayed alive; first exited 0; third launch exited 0.
+  The lock file is intentionally persistent after shutdown (ownership is the OS `flock`, not
+  file existence or PID text).
 - Read-only bundle (`chmod -R a-w` copy): editor-check 22/22 and desktop-check 15/15 exit 0;
   bundle stayed unwritable (proof: write attempt denied).
 - Existing-data copy (real App Support copy + existing DCIM/templates/config): normal upgrade
