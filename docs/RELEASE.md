@@ -98,7 +98,7 @@ OpenCV 5.0.0, numpy 2.5.4, Flask 3.1.3, pytest 9.2.0, `gphoto2` 2.6.4 (bundled l
 Pillow 13.0.0, psutil 7.2.2. No Sony ZV-E10 attached during this work.
 
 ```text
-.venv/bin/python -m pytest            → 688 passed (safe suite; no camera/hardware opened)
+.venv/bin/python -m pytest            → 719 passed, 1 skipped (safe suite; browser pytest module is env-gated)
 .venv/bin/python tools/camera_check.py --backend gphoto2
     → python-gphoto2 available, libgphoto2 2.5.34, "camera: none detected", exit 0 (no shutter)
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command   → OK
@@ -181,6 +181,43 @@ remain pending. On macOS, Apple's `ptpcamerad`/Image Capture can claim the camer
 tethering; quit those apps and run `killall PTPCamera ptpcamerad` (sudo if needed), then reconnect
 — the booth never kills camera processes automatically.
 
+## Audit fixes and InfiBooth rename (current)
+
+Five findings from the independent audit of `a54d907` were reproduced, fixed and regression-tested:
+
+1. **Unbounded validation** — hostile capture `source` indices are rejected immediately; dense
+   checks are O(slot count); limits added for slots (64), captures (64), embedded artwork (16 MiB),
+   artwork references (4096 chars) and request size (~34.6 MB). Hostile input now fails in
+   ~0.0000 s; `get_capture_count` is clamped.
+2. **Template authorization** — template list/create/overwrite/delete/preview/duplicate require the
+   existing admin session (401 JSON unauthenticated, 403 cross-origin); anonymous attempts leave
+   files untouched.
+3. **Editor source coherence** — add/delete/reassign compacts capture references to dense indices
+   across all slots while preserving repeated-photo mappings; a new slot uses the next capture
+   index, not the slot count.
+4. **Duplicate keeps unsaved edits** — Duplicate now writes the current in-memory document
+   (unsaved title/geometry/crop/artwork) to a new unique file; the original is untouched.
+5. **Preview asset base** — relative background/foreground artwork resolves against the real
+   template asset base; missing artwork is a visible 400 error instead of a blank preview.
+
+Real browser evidence: Playwright + installed Google Chrome (headless) drove the production
+admin editor against a disposable loopback server — `tools/browser_editor_check.py` → **6/6
+checks passed** (anonymous API rejection, delete/add source coherence, repeated references,
+duplicate of unsaved edits, preview pixels equal to the saved template's render).
+
+The visible product is now **InfiBooth** (window/start label, web titles, docs, packaging:
+`dist/InfiBooth.app`, CFBundleName/DisplayName/executable). Deliberately preserved: repository and
+module names, `PHOTOBOOTH_DATA_ROOT`, `~/Library/Application Support/PhotoBooth`, bundle identifier
+`local.photobooth.app`, legacy Pi hotspot SSID, and all existing data. No migration was required:
+the packaged self-test found an existing data copy's events/sessions/templates with originals and
+manifests unchanged. Full evidence: `docs/reviews/audit-fixes-a54d907.md`.
+
+Remaining gaps: Kivy-native layout authoring is still deferred (browser editor is the authoring
+tool; normal booth capture/review needs no browser); browser coverage is the audit flows only (not
+full drag/resize/import acceptance); preview shows base web output without print tiling;
+Playwright is a dev-only optional dependency; no camera-attached packaged run, Finder/TCC prompt
+observation, printing or signing/notarization was performed in this stage.
+
 ## Independent review and acceptance results
 
 - **Camera/lifetime review** (camera owner, read-only over the integration diff) found and we fixed:
@@ -194,7 +231,7 @@ tethering; quit those apps and run `killall PTPCamera ptpcamerad` (sudo if neede
   PASS — `bash install.sh` exit 0 (~16 s), fresh `.venv` Python 3.12.14, clean imports and
   `pip check`, second run reuses the venv and preserves `config.ini` + photos byte-identically.
   Evidence: `docs/reviews/install-acceptance.md`; doc inaccuracies found by that check were fixed.
-- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 688 automated tests with
+- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 719 automated tests with
   no hardware/network/provider side effects.
 
 ## Security / privacy notes

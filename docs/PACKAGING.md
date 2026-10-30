@@ -89,66 +89,34 @@ PHOTOBOOTH_DATA_ROOT=$(mktemp -d) \
 The entry point disables Kivy's own argument parsing for this flag internally, so no
 environment variable is required.
 
-## Final rebuild verification (Lead, after the --self-test argv fix)
+## Final verification (InfiBooth, audit-fix build)
 
-Rebuilt from the current committed tree after the entry-point fix (self-test no longer
-needs `KIVY_NO_ARGS=1`), copied to `/tmp/pb-final/InfiBooth.app` (outside the checkout):
+Built from the committed tree at code commit `84f80cc` after the five audit fixes and the
+InfiBooth rename; unsigned local arm64 build.
 
-- Bundle: 219 MB, `Mach-O 64-bit executable arm64`, 0 PyInstaller warnings; bundles
-  `web/editor/template_editor.html`, `translations/en.json|fr.json`, default templates,
-  config.ini, and 21 gphoto2 camlibs + its libgphoto2/libusb dylibs.
-- `cd /tmp && InfiBooth.app/Contents/MacOS/InfiBooth --self-test` → exit 0,
-  `frozen:true`, `resource_root` under the copied app bundle, default data root
-  `~/Library/Application Support/PhotoBooth`, `ok:true`, render 900×300.
-- Same self-test with `PHOTOBOOTH_DATA_ROOT=$(mktemp -d)` → exit 0, freshly seeded
-  `config.ini`, `templates/{fullpage,strip}.json`, `logs/`, `DCIM/`, `ok:true`.
-- Normal launch from `/tmp` with a fresh isolated `PHOTOBOOTH_DATA_ROOT`: process stayed
-  alive, data root seeded (`DCIM/events`, `DCIM/save`, `DCIM/tmp`, templates, logs),
-  app log shows `Window: Provider: sdl2`, `Base: Start application main loop`, the
-  auto-created event and `WebServer: Server started successfully`; `lsof` found **0**
-  open files under the source checkout; SIGTERM quit cleanly.
-- No Sony attached during this run: the app logged
-  `No tethered camera matches MODEL='Sony ZV-E10 (Control)' ... Detected cameras: none`
-  and showed its error screen — it did **not** silently use the built-in webcam.
-- `otool -L` on the executable has no load command pointing at the source checkout.
-
-## Verification recorded for this port (2026-10-30)
-
-Performed on macOS 27.0.1 / arm64 with PyInstaller 6.22.3. "Build" is a real local
-build; the app was copied to `/private/tmp` (outside the checkout) before running.
-
-- `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app` 219 MB; executable
-  `Mach-O 64-bit executable arm64`; bundle identifier `local.photobooth.app`.
-- `"/private/tmp/pb-app-accept/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test`
-  (cwd `/private/tmp`) → exit 0:
-  `SELFTEST_JSON {"frozen": true, "data_root": ".../Library/Application Support/PhotoBooth", "resource_root": ".../pb-app-accept/InfiBooth.app/Contents/Frameworks", "config_path": ".../config.ini", "dcim": ".../DCIM", "templates": ["fullpage.json", "strip.json"], "layout_errors": [], "capture_count": 2, "render_shape": [900, 300, 3], "render_file_bytes": 25432, "preview_shape": [900, 300, 3], "ok": true}`
-- Same self-test with a fresh `PHOTOBOOTH_DATA_ROOT=$(mktemp -d)` → exit 0, same
-  JSON shape with `data_root` under the temp dir and freshly seeded `config.ini`,
-  `templates/fullpage.json`, `templates/strip.json`, `logs/photobooth_*.txt`,
-  `DCIM/`; `ok: true`.
-- Normal `open -n` launch from the copied app with an absent
-  `~/Library/Application Support/PhotoBooth` → app process stayed alive
-  (`Contents/MacOS/InfiBooth`, 9 s observation), fresh data root seeded as above,
-  Kivy log contained `Window: Provider: sdl2` and `Base: Start application main
-  loop`, templates loaded from `Application Support/PhotoBooth/templates/`, and the
-  Flask server logged `WebServer: Server started successfully` on `0.0.0.0:5000`.
-  `lsof` showed **zero** open files under the source checkout.
-- Clean quit (SIGTERM) → process exited within 2 s; log shows
-  `Base: Leaving application in progress...`, `WebServer: Server stopped`,
-  `UsbTransfer: stop()`.
-- Expected environment error only: no Sony ZV-E10 was attached, so the configured
-  `[Camera] BACKEND=gphoto2` selection reported `No tethered camera matches
-  MODEL='Sony ZV-E10 (Control)'...` and the booth showed its error screen — it did
-  **not** silently fall back to a webcam. `gphoto2` was loaded from the bundle
-  (it reported "Detected cameras: none" instead of a dependency error).
-- Bundle contents checked: `Contents/Frameworks/{assets,web,translations,templates,
-  config.ini}`, `web/editor/template_editor.html`, `translations/en.json|fr.json`,
-  `gphoto2/*.dylibs` (libgphoto2/libusb), 21 camlibs + 4 iolibs. `otool -L` on all
-  Mach-O files shows no load command pointing at the source checkout.
-- Non-fatal warning still present in the app log: duplicate SDL2/Cocoa class names
-  from OpenCV's and Kivy's separate SDL2 copies (`objc[...]: Class ... implemented
-  in both ...`). The window starts and quits cleanly; this pre-existing dependency
-  conflict is unchanged by packaging.
+- `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app`, 219 MB, executable
+  `Mach-O 64-bit executable arm64`; no stale `dist/PhotoBooth.app`.
+- Bundle metadata: `CFBundleName`/`CFBundleDisplayName` = **InfiBooth**, executable **InfiBooth**;
+  `CFBundleIdentifier` remains **`local.photobooth.app`** (stable app identity), and the writable
+  data root remains `~/Library/Application Support/PhotoBooth` (`PHOTOBOOTH_DATA_ROOT` unchanged).
+- Copied to `/tmp` (outside the checkout); `InfiBooth.app/Contents/MacOS/InfiBooth --self-test`
+  (no env workaround) → exit 0, `product_name: InfiBooth`, `frozen: true`, templates loaded,
+  `ok: true`; same with a fresh `PHOTOBOOTH_DATA_ROOT` (seeds config/templates/logs/DCIM).
+- Existing-data compatibility: copy of the real `~/Library/Application Support/PhotoBooth`
+  combined with current `DCIM`/`templates`/`config.ini`, run with
+  `PHOTOBOOTH_DATA_ROOT=<copy>` → self-test found **2 events, 1 session, 1 legacy session, both
+  templates**, `ok: true`; existing original JPEG and session manifest sha256 unchanged.
+- Normal launch from `/tmp` with a fresh isolated data root: app stayed alive, `Window: Provider:
+  sdl2`, `Base: Start application main loop`, web server started, **0** open files under the
+  source checkout, clean SIGTERM quit. No camera attached: app reported the configured Sony as
+  absent and did **not** fall back to the built-in webcam.
+- Bundle/dependency checks: no checkout dylib links (`otool -L`), no embedded checkout path under
+  `Contents/Frameworks`, web editor/translations/default templates present, gphoto2 camlibs+dylibs
+  bundled.
+- Audit fixes in this build: template APIs require admin auth (401/403), bounded layout validation
+  (hostile source index fails in ~0.0000 s; slot/capture/artwork limits), editor source compaction,
+  duplicate-of-current-document, preview relative-artwork resolution with visible 400 errors, and a
+  real-Chrome editor check (6/6). Evidence: `docs/reviews/audit-fixes-a54d907.md`.
 
 ## Not verified / pending
 

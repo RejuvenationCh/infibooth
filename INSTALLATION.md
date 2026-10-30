@@ -1,6 +1,6 @@
 # Installation Guide
 
-This guide will help you install and configure the Simple InfiBooth application on your Raspberry Pi or other compatible systems.
+This guide will help you install and configure the InfiBooth application on your Raspberry Pi or other compatible systems.
 
 ## System Requirements
 

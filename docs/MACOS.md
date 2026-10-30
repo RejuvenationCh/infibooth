@@ -1,6 +1,6 @@
 # macOS install, launch, and permissions (Apple Silicon)
 
-This page documents the macOS port of Simple InfiBooth. The Linux/Raspberry Pi
+This page documents the macOS port of InfiBooth. The Linux/Raspberry Pi
 path documented in [INSTALLATION.md](../INSTALLATION.md) is unchanged; this page
 only covers the Mac-specific installer, launcher, permissions, and the checks
 that were (and were not) actually executed.
@@ -12,6 +12,15 @@ that were (and were not) actually executed.
 > as well (see [PACKAGING.md](PACKAGING.md)). Camera, phone, and printer hardware
 > were not exercised; "Not verified" below means it still needs a real
 > GUI/hardware run.
+
+## Product name and compatibility
+
+The visible product name is **InfiBooth** (window/start label, web titles, packaged
+`InfiBooth.app`). Compatibility identifiers are intentionally unchanged: the writable data root is
+still `~/Library/Application Support/PhotoBooth`, the `PHOTOBOOTH_DATA_ROOT` override and bundle
+identifier `local.photobooth.app` are preserved, and existing config/templates/events/photos remain
+discoverable in place (verified with a copied data root; no migration needed). The legacy
+Raspberry Pi hotspot SSID remains `PhotoBooth`.
 
 ## Verified environment
 

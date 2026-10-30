@@ -1,4 +1,4 @@
-# Simple InfiBooth
+# InfiBooth
 
 A simple and intuitive photobooth application designed to be easy to use, even for young children (tested with 3-5 year olds). This project provides a straightforward photo-taking experience without unnecessary complexity.
 
