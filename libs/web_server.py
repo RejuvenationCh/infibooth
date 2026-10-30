@@ -12,9 +12,10 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
-from flask import Flask, jsonify, request, send_file, render_template, redirect, session
+from flask import Flask, Response, jsonify, request, send_file, render_template, redirect, session
 from werkzeug.serving import make_server
 from kivy.logger import Logger
+from libs import app_paths
 from libs.config import DEFAULT_STARTSCREEN_BACKGROUND_IMAGE, Config
 from libs.i18n import I18n
 
@@ -210,8 +211,12 @@ class WebServer:
         self._guest_email_attempts = {}
         self._guest_email_lock = threading.Lock()
         self.i18n = I18n(self.config.get_language())
-        self.project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.web_directory = os.path.join(self.project_root, 'web')
+        # Read-only resources come from the app bundle; writable data (templates,
+        # logs, config) comes from app_paths.data_root(). In development both
+        # resolve to the repository root, so behaviour stays byte-identical.
+        self.project_root = str(app_paths.resource_root())
+        self.data_root = str(app_paths.data_root())
+        self.web_directory = str(app_paths.web_dir())
         self.web_assets_directory = os.path.join(self.web_directory, 'assets')
         self.app = Flask(
             __name__,
@@ -229,9 +234,9 @@ class WebServer:
         self._server_lock = threading.Lock()
         self._watchdog_thread = None
         self._watchdog_stop = threading.Event()
-        self.config_file = os.path.join(self.project_root, 'config.ini')
-        self.logs_directory = os.path.join(self.project_root, 'logs')
-        self.templates_directory = os.path.join(self.project_root, 'templates')
+        self.config_file = str(app_paths.config_path())
+        self.logs_directory = str(app_paths.logs_dir())
+        self.templates_directory = str(app_paths.templates_dir())
         self.template_editor_path = os.path.join(self.web_directory, 'editor', 'template_editor.html')
         self._setup_routes()
 
@@ -413,7 +418,7 @@ class WebServer:
 
     def _get_disk_usage_info(self):
         """Return disk usage for the photo save directory mount point."""
-        usage_path = self.save_directory if os.path.exists(self.save_directory) else self.project_root
+        usage_path = self.save_directory if os.path.exists(self.save_directory) else self.data_root
         usage = shutil.disk_usage(usage_path)
         used = usage.total - usage.free
         used_percent = 0 if usage.total == 0 else round((used / usage.total) * 100, 1)
@@ -601,10 +606,14 @@ class WebServer:
 
         raw_path = (configured_path or '').strip() or self.START_SCREEN_BACKGROUND_DEFAULT
         background_path = Path(raw_path).expanduser()
-        if not background_path.is_absolute():
-            background_path = Path(self.project_root) / background_path
-        if background_path.is_file():
-            return str(background_path.resolve())
+        if background_path.is_absolute():
+            return str(background_path.resolve()) if background_path.is_file() else str(default_path)
+
+        # Writable user data first (uploaded artwork), then bundled resources.
+        for root in (self.data_root, self.project_root):
+            candidate = Path(root) / background_path
+            if candidate.is_file():
+                return str(candidate.resolve())
         return str(default_path)
 
     def _get_start_screen_preview(self, form_values=None):
@@ -748,7 +757,7 @@ class WebServer:
         if extension not in self.START_SCREEN_BACKGROUND_EXTENSIONS:
             raise ValueError('Start screen background must be a JPG or PNG image.')
 
-        backgrounds_directory = os.path.join(self.project_root, 'assets', 'backgrounds')
+        backgrounds_directory = os.path.join(self.data_root, 'assets', 'backgrounds')
         os.makedirs(backgrounds_directory, exist_ok=True)
 
         saved_filename = f'{self.START_SCREEN_BACKGROUND_BASENAME}{extension}'
@@ -765,7 +774,7 @@ class WebServer:
         return f'./assets/backgrounds/{saved_filename}'
 
     def _delete_start_screen_background_upload(self):
-        backgrounds_directory = os.path.join(self.project_root, 'assets', 'backgrounds')
+        backgrounds_directory = os.path.join(self.data_root, 'assets', 'backgrounds')
         for extension in self.START_SCREEN_BACKGROUND_EXTENSIONS:
             background_path = os.path.join(backgrounds_directory, f'{self.START_SCREEN_BACKGROUND_BASENAME}{extension}')
             if os.path.exists(background_path):
@@ -1563,6 +1572,155 @@ class WebServer:
             return None
         return self._require_admin_auth()
 
+    # ------------------------------------------------------------------
+    # Layout v2 template validation / server-rendered preview helpers
+    # ------------------------------------------------------------------
+
+    def _validate_template_layout(self, template_data):
+        """Return a list of layout errors (empty when valid).
+
+        The authoritative validator lives in libs.layout_schema (imported inside
+        this function, no import-time side effects). A thin shape fallback keeps
+        the editor usable if that module is unavailable.
+        """
+        try:
+            from libs.layout_schema import validate_layout
+        except Exception:
+            validate_layout = None
+
+        if callable(validate_layout):
+            try:
+                errors = validate_layout(template_data)
+            except ValueError as exc:
+                return [str(exc)]
+            except Exception as exc:
+                Logger.error(f'WebServer: Layout validation failed: {exc}')
+                return ['Template layout could not be validated.']
+            if not errors:
+                return []
+            if isinstance(errors, str):
+                return [errors]
+            try:
+                return [str(error) for error in errors]
+            except TypeError:
+                return ['Template layout is invalid.']
+
+        return self._fallback_template_validation(template_data)
+
+    def _fallback_template_validation(self, template_data):
+        """Minimal shape checks used only when libs.layout_schema is missing."""
+        if not isinstance(template_data, dict):
+            return ['Template must be a JSON object.']
+
+        errors = []
+        name = template_data.get('name')
+        if not isinstance(name, str) or not name.strip():
+            errors.append('Template name is required.')
+
+        page = template_data.get('page')
+        if not isinstance(page, dict):
+            errors.append('Template page must be an object with width and height.')
+        else:
+            for key in ('width', 'height'):
+                value = page.get(key)
+                if isinstance(value, bool) or not isinstance(value, int) or not 100 <= value <= 10000:
+                    errors.append(f'Template page {key} must be a whole number between 100 and 10000.')
+
+        photos = template_data.get('photos')
+        if not isinstance(photos, list):
+            errors.append('Template photos must be a list.')
+        else:
+            for index, photo in enumerate(photos):
+                if not isinstance(photo, dict):
+                    errors.append(f'Photo slot {index + 1} must be an object.')
+                    continue
+                for key in ('x', 'y', 'width', 'height'):
+                    value = photo.get(key)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        errors.append(f'Photo slot {index + 1} {key} must be a number.')
+                crop = photo.get('crop')
+                if crop is not None and not isinstance(crop, dict):
+                    errors.append(f'Photo slot {index + 1} crop must be an object.')
+                source = photo.get('source')
+                if source is not None and (
+                    isinstance(source, bool) or not isinstance(source, int) or source < 0
+                ):
+                    errors.append(f'Photo slot {index + 1} source must be a non-negative integer.')
+
+        for layer in ('background', 'foreground'):
+            value = template_data.get(layer)
+            if value is not None and not isinstance(value, str):
+                errors.append(f'Template {layer} must be a data URI, path or null.')
+
+        return errors
+
+    def _write_preview_dummy_photos(self, directory, count):
+        """Write distinct synthetic capture frames for the preview render."""
+        import cv2
+        import numpy as np
+
+        colors = [
+            (59, 130, 246),
+            (16, 185, 129),
+            (249, 115, 22),
+            (168, 85, 247),
+            (236, 72, 153),
+            (234, 179, 8),
+        ]
+        paths = []
+        for index in range(max(1, count)):
+            image = np.zeros((600, 900, 3), dtype=np.uint8)
+            color = colors[index % len(colors)]
+            image[:] = color
+            image[0:300, 0:450] = tuple(min(255, channel + 45) for channel in color)
+            image[300:600, 450:900] = tuple(max(0, channel - 45) for channel in color)
+            cv2.putText(
+                image,
+                f'PHOTO {index + 1}',
+                (40, 330),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                2.0,
+                (255, 255, 255),
+                4,
+                cv2.LINE_AA,
+            )
+            path = os.path.join(directory, f'dummy_{index}.jpg')
+            if not cv2.imwrite(path, image):
+                raise RuntimeError('Could not write preview dummy photo')
+            paths.append(path)
+        return paths
+
+    def _render_template_preview(self, template_data):
+        """Render a template through the real TemplateCollage at page size."""
+        import tempfile
+
+        import cv2
+        from libs.template_collage import TemplateCollage
+
+        with tempfile.TemporaryDirectory(prefix='photobooth-template-preview-') as temp_directory:
+            template_path = os.path.join(temp_directory, 'template.json')
+            with open(template_path, 'w', encoding='utf-8') as handle:
+                json.dump(template_data, handle, ensure_ascii=False)
+
+            collage = TemplateCollage(template_path)
+            slot_count = len(template_data.get('photos') or [])
+            capture_count = slot_count
+            get_capture_count = getattr(collage, 'get_capture_count', None)
+            if callable(get_capture_count):
+                try:
+                    capture_count = int(get_capture_count())
+                except Exception:
+                    capture_count = slot_count
+            image_count = max(1, slot_count, capture_count)
+            image_paths = self._write_preview_dummy_photos(temp_directory, image_count)
+            canvas = collage.assemble(image_paths)
+            if canvas is None:
+                raise RuntimeError('TemplateCollage returned no canvas')
+            encoded_ok, encoded = cv2.imencode('.png', canvas)
+            if not encoded_ok:
+                raise RuntimeError('Could not encode preview PNG')
+            return encoded.tobytes()
+
     def _setup_routes(self):
         """Setup Flask routes."""
 
@@ -1677,8 +1835,12 @@ class WebServer:
             if not isinstance(template_data, dict):
                 return jsonify({'error': 'Missing template object'}), 400
 
-            if 'name' not in template_data or 'page' not in template_data:
-                return jsonify({'error': 'Template must include at least name and page'}), 400
+            validation_errors = self._validate_template_layout(template_data)
+            if validation_errors:
+                return jsonify({
+                    'error': 'Invalid template layout.',
+                    'errors': validation_errors,
+                }), 400
 
             requested_filename = payload.get('filename')
             filename = self._sanitize_template_filename(
@@ -1718,7 +1880,104 @@ class WebServer:
                 return jsonify({'error': 'Unable to delete template'}), 500
 
             return jsonify({'deleted': True, 'filename': safe_filename})
-        
+
+        @self.app.route('/api/templates/preview', methods=['POST'])
+        def preview_template():
+            """Render the posted template through TemplateCollage as a PNG."""
+            auth_redirect = self._require_admin_auth()
+            if auth_redirect is not None:
+                return auth_redirect
+
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict):
+                return jsonify({
+                    'error': 'Invalid JSON payload.',
+                    'errors': ['Request body must be a JSON object.'],
+                }), 400
+            template_data = payload.get('template')
+            if not isinstance(template_data, dict):
+                return jsonify({
+                    'error': 'Invalid template payload.',
+                    'errors': ['Body must include a template object.'],
+                }), 400
+
+            validation_errors = self._validate_template_layout(template_data)
+            if validation_errors:
+                return jsonify({
+                    'error': 'Invalid template layout.',
+                    'errors': validation_errors,
+                }), 400
+
+            page = template_data.get('page') if isinstance(template_data.get('page'), dict) else {}
+            width = page.get('width')
+            height = page.get('height')
+            if (
+                isinstance(width, bool) or not isinstance(width, int)
+                or isinstance(height, bool) or not isinstance(height, int)
+                or width < 100 or height < 100
+                or width * height > 40000000
+            ):
+                return jsonify({
+                    'error': 'Invalid template page size.',
+                    'errors': ['Preview page size is out of range.'],
+                }), 400
+
+            try:
+                preview_png = self._render_template_preview(template_data)
+            except Exception as exc:
+                Logger.error(f'WebServer: Template preview failed: {exc}')
+                return jsonify({
+                    'error': 'Unable to render template preview.',
+                    'errors': ['Template preview failed.'],
+                }), 500
+
+            response = Response(preview_png, mimetype='image/png')
+            response.headers['Cache-Control'] = 'no-store, private'
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+            return response
+
+        @self.app.route('/api/templates/<filename>/duplicate', methods=['POST'])
+        def duplicate_template(filename):
+            """Copy a stored template to a new unique file; original untouched."""
+            auth_redirect = self._require_admin_auth()
+            if auth_redirect is not None:
+                return auth_redirect
+
+            safe_filename = self._sanitize_template_filename(filename)
+            template_path = os.path.join(self.templates_directory, safe_filename)
+            if not os.path.isfile(template_path):
+                return jsonify({'error': 'Template not found.'}), 404
+
+            try:
+                with open(template_path, 'r', encoding='utf-8') as handle:
+                    template_data = json.load(handle)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error reading template {safe_filename}: {exc}')
+                return jsonify({'error': 'Unable to read template.'}), 500
+            if not isinstance(template_data, dict):
+                return jsonify({'error': 'Template file is not a JSON object.'}), 400
+
+            duplicate = json.loads(json.dumps(template_data, ensure_ascii=False))
+            source_name = duplicate.get('name')
+            if not isinstance(source_name, str) or not source_name.strip():
+                source_name = 'Template'
+            duplicate['name'] = f'{source_name.strip()} (copy)'[:200]
+
+            try:
+                os.makedirs(self.templates_directory, exist_ok=True)
+                new_filename = self._get_unique_template_filename(safe_filename)
+                new_path = os.path.join(self.templates_directory, new_filename)
+                temporary_path = f'{new_path}.tmp'
+                with open(temporary_path, 'w', encoding='utf-8') as handle:
+                    json.dump(duplicate, handle, indent=2, ensure_ascii=False)
+                    handle.write('\n')
+                os.replace(temporary_path, new_path)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error duplicating template {safe_filename}: {exc}')
+                return jsonify({'error': 'Unable to duplicate template.'}), 500
+
+            return jsonify({'filename': new_filename, 'template': duplicate}), 201
+
         @self.app.route('/')
         def index():
             """Main page - show gallery."""

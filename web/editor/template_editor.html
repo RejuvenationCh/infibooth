@@ -409,6 +409,9 @@
                 <button class="btn btn-warning" onclick="saveTemplateToServer()" style="width: 100%;">
                     💾 Save to server
                 </button>
+                <button class="btn btn-secondary" id="renderPreview" onclick="renderTemplatePreview()" style="width: 100%;">
+                    🖼 Render preview
+                </button>
             </div>
         </div>
         <div class="template-list" id="templateList"></div>
@@ -516,7 +519,24 @@
                 <label>Height:</label>
                 <input type="number" id="frameHeight" onchange="updateFrameProperties()">
             </div>
+            <div class="prop-group">
+                <label>Photo # (capture source):</label>
+                <select id="frameSource" onchange="updateFrameSource()"></select>
+            </div>
+            <div class="prop-group">
+                <label>Crop X (0 - 1):</label>
+                <input type="number" id="frameCropX" min="0" max="1" step="0.01" onchange="updateFrameCrop()">
+            </div>
+            <div class="prop-group">
+                <label>Crop Y (0 - 1):</label>
+                <input type="number" id="frameCropY" min="0" max="1" step="0.01" onchange="updateFrameCrop()">
+            </div>
+            <div class="prop-group">
+                <label>Zoom (1 = cover):</label>
+                <input type="number" id="frameZoom" min="1" step="0.05" onchange="updateFrameCrop()">
+            </div>
             <div class="prop-actions">
+                <button class="btn btn-secondary" id="resetCrop" onclick="resetFrameCrop()">Reset crop</button>
                 <button class="btn btn-danger" onclick="deleteSelectedFrame()">Delete</button>
             </div>
         </div>
@@ -527,6 +547,17 @@
             - Drag to move<br>
             - Handles to resize<br>
             - Delete to remove
+        </div>
+
+        <div class="export-panel" id="previewPanel" style="display: none;">
+            <h3 style="margin-bottom: 10px;">Composition preview</h3>
+            <div class="info-text" id="previewStatus" style="margin-top: 0; display: none;"></div>
+            <div style="border: 1px solid var(--panel-border); border-radius: 10px; padding: 8px; background: var(--panel-muted);">
+                <img id="previewImage" alt="Server-rendered composition preview" style="display: block; width: 100%; border-radius: 6px;">
+            </div>
+            <p class="info-text" style="margin-top: 10px;">
+                Rendered by the booth's TemplateCollage at the exact output size, so this is the composition the booth will produce.
+            </p>
         </div>
     </div>
 
@@ -577,6 +608,44 @@
         const canvas = document.getElementById('canvas');
         const ctx = canvas.getContext('2d');
         const canvasWrapper = document.getElementById('canvasWrapper');
+
+        function getEffectiveSource(photo, index) {
+            if (photo && Number.isInteger(photo.source) && photo.source >= 0) {
+                return photo.source;
+            }
+            return index;
+        }
+
+        function getCaptureCount(template) {
+            let maxSource = -1;
+            template.photos.forEach((photo, index) => {
+                maxSource = Math.max(maxSource, getEffectiveSource(photo, index));
+            });
+            return Math.max(1, maxSource + 1);
+        }
+
+        function normalizeCrop(crop) {
+            const value = (crop && typeof crop === 'object') ? crop : {};
+            const parsedX = parseFloat(value.x);
+            const parsedY = parseFloat(value.y);
+            const parsedZoom = parseFloat(value.zoom);
+            return {
+                x: Number.isFinite(parsedX) ? Math.min(1, Math.max(0, parsedX)) : 0.5,
+                y: Number.isFinite(parsedY) ? Math.min(1, Math.max(0, parsedY)) : 0.5,
+                zoom: Number.isFinite(parsedZoom) ? Math.max(1, parsedZoom) : 1.0
+            };
+        }
+
+        function ensureTemplateV2(template) {
+            if (!template || typeof template !== 'object') return;
+            template.schema_version = 2;
+            template.photos.forEach((photo, index) => {
+                if (!Number.isInteger(photo.source) || photo.source < 0) {
+                    photo.source = index;
+                }
+                photo.crop = normalizeCrop(photo.crop);
+            });
+        }
 
         async function init() {
             templates = [
@@ -878,7 +947,8 @@
                         x: template.page.width + (template.page.width - photo.x - photo.width),
                         y: photo.y,
                         width: photo.width,
-                        height: photo.height
+                        height: photo.height,
+                        source: getEffectiveSource(photo, index)
                     };
                     drawPhotoFrame(duplicatedPhoto, index, true);
                 });
@@ -893,7 +963,8 @@
                         x: photo.x,
                         y: template.page.height + (template.page.height - photo.y - photo.height),
                         width: photo.width,
-                        height: photo.height
+                        height: photo.height,
+                        source: getEffectiveSource(photo, index)
                     };
                     drawPhotoFrame(duplicatedPhoto, index, true);
                 });
@@ -927,11 +998,15 @@
             ctx.fillRect(photo.x, photo.y, photo.width, photo.height);
             ctx.strokeRect(photo.x, photo.y, photo.width, photo.height);
 
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-            ctx.fillRect(photo.x + 4, photo.y + 4, 60, 20);
-            ctx.fillStyle = 'white';
+            const source = getEffectiveSource(photo, index);
+            const label = `Photo ${source + 1}`;
             ctx.font = '12px sans-serif';
-            ctx.fillText(`Photo ${index + 1}`, photo.x + 8, photo.y + 18);
+            const labelWidth = Math.max(60, ctx.measureText(label).width + 12);
+
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(photo.x + 4, photo.y + 4, labelWidth, 20);
+            ctx.fillStyle = 'white';
+            ctx.fillText(label, photo.x + 8, photo.y + 18);
         }
 
         function drawResizeHandles(photo) {
@@ -958,12 +1033,30 @@
             const panel = document.getElementById('frameProperties');
 
             if (selectedFrameIndex >= 0 && currentTemplateIndex >= 0) {
-                const photo = templates[currentTemplateIndex].photos[selectedFrameIndex];
+                const template = templates[currentTemplateIndex];
+                const photo = template.photos[selectedFrameIndex];
                 panel.style.display = 'block';
                 document.getElementById('frameX').value = photo.x;
                 document.getElementById('frameY').value = photo.y;
                 document.getElementById('frameWidth').value = photo.width;
                 document.getElementById('frameHeight').value = photo.height;
+
+                const sourceSelect = document.getElementById('frameSource');
+                const captureCount = getCaptureCount(template);
+                const currentSource = getEffectiveSource(photo, selectedFrameIndex);
+                sourceSelect.innerHTML = '';
+                for (let source = 0; source < captureCount; source++) {
+                    const option = document.createElement('option');
+                    option.value = String(source);
+                    option.textContent = `Photo ${source + 1}`;
+                    option.selected = source === currentSource;
+                    sourceSelect.appendChild(option);
+                }
+
+                const crop = normalizeCrop(photo.crop);
+                document.getElementById('frameCropX').value = crop.x;
+                document.getElementById('frameCropY').value = crop.y;
+                document.getElementById('frameZoom').value = crop.zoom;
             } else {
                 panel.style.display = 'none';
             }
@@ -978,6 +1071,40 @@
             photo.width = parseInt(document.getElementById('frameWidth').value) || 100;
             photo.height = parseInt(document.getElementById('frameHeight').value) || 100;
 
+            renderCanvas();
+        }
+
+        function updateFrameSource() {
+            if (selectedFrameIndex < 0 || currentTemplateIndex < 0) return;
+
+            const template = templates[currentTemplateIndex];
+            const photo = template.photos[selectedFrameIndex];
+            ensureTemplateV2(template);
+            photo.source = parseInt(document.getElementById('frameSource').value, 10) || 0;
+            renderCanvas();
+        }
+
+        function updateFrameCrop() {
+            if (selectedFrameIndex < 0 || currentTemplateIndex < 0) return;
+
+            const template = templates[currentTemplateIndex];
+            const photo = template.photos[selectedFrameIndex];
+            ensureTemplateV2(template);
+            photo.crop = normalizeCrop({
+                x: document.getElementById('frameCropX').value,
+                y: document.getElementById('frameCropY').value,
+                zoom: document.getElementById('frameZoom').value
+            });
+            renderCanvas();
+        }
+
+        function resetFrameCrop() {
+            if (selectedFrameIndex < 0 || currentTemplateIndex < 0) return;
+
+            const template = templates[currentTemplateIndex];
+            const photo = template.photos[selectedFrameIndex];
+            ensureTemplateV2(template);
+            photo.crop = { x: 0.5, y: 0.5, zoom: 1.0 };
             renderCanvas();
         }
 
@@ -1353,7 +1480,28 @@
             }
         });
 
-        function duplicateTemplate(index) {
+        async function duplicateTemplate(index) {
+            const sourceFilename = templateSourceFiles[index];
+            if (sourceFilename) {
+                try {
+                    const response = await fetch(`/api/templates/${encodeURIComponent(sourceFilename)}/duplicate`, {
+                        method: 'POST'
+                    });
+                    const payload = await response.json();
+                    if (!response.ok) {
+                        throw new Error(payload.error || `HTTP ${response.status}`);
+                    }
+                    templates.push(payload.template);
+                    templateSourceFiles.push(payload.filename || null);
+                    renderTemplateList();
+                    selectTemplate(templates.length - 1);
+                    return;
+                } catch (error) {
+                    alert('Error duplicating template on server: ' + error.message);
+                    return;
+                }
+            }
+
             const template = JSON.parse(JSON.stringify(templates[index]));
             template.name = template.name + ' (copy)';
             templates.push(template);
@@ -1442,6 +1590,7 @@
             }
 
             const newTemplate = {
+                schema_version: 2,
                 name: name,
                 description: desc,
                 page: { width: width, height: height },
@@ -1468,6 +1617,10 @@
             const template = templates[currentTemplateIndex];
             const sourceFilename = templateSourceFiles[currentTemplateIndex];
 
+            if (template.schema_version === 2) {
+                ensureTemplateV2(template);
+            }
+
             try {
                 const response = await fetch('/api/templates', {
                     method: 'POST',
@@ -1482,13 +1635,71 @@
 
                 const payload = await response.json();
                 if (!response.ok) {
-                    throw new Error(payload.error || `HTTP ${response.status}`);
+                    const details = Array.isArray(payload.errors) && payload.errors.length
+                        ? ' ' + payload.errors.join(' ')
+                        : '';
+                    throw new Error((payload.error || `HTTP ${response.status}`) + details);
                 }
 
                 templateSourceFiles[currentTemplateIndex] = payload.filename || sourceFilename;
                 alert(`Template saved to templates/${templateSourceFiles[currentTemplateIndex]}`);
             } catch (error) {
                 alert('Error saving template: ' + error.message);
+            }
+        }
+
+        async function renderTemplatePreview() {
+            if (currentTemplateIndex < 0) return;
+
+            const template = templates[currentTemplateIndex];
+            if (template.schema_version === 2) {
+                ensureTemplateV2(template);
+            }
+
+            const panel = document.getElementById('previewPanel');
+            const image = document.getElementById('previewImage');
+            const status = document.getElementById('previewStatus');
+            const button = document.getElementById('renderPreview');
+
+            panel.style.display = 'block';
+            status.style.display = 'block';
+            status.textContent = 'Rendering preview...';
+            button.disabled = true;
+
+            try {
+                const response = await fetch('/api/templates/preview', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ template: template })
+                });
+
+                if (!response.ok) {
+                    let payload = {};
+                    try {
+                        payload = await response.json();
+                    } catch (error) {
+                        payload = {};
+                    }
+                    const details = Array.isArray(payload.errors) && payload.errors.length
+                        ? ' ' + payload.errors.join(' ')
+                        : '';
+                    throw new Error((payload.error || `HTTP ${response.status}`) + details);
+                }
+
+                const blob = await response.blob();
+                if (image.dataset.objectUrl) {
+                    URL.revokeObjectURL(image.dataset.objectUrl);
+                }
+                const objectUrl = URL.createObjectURL(blob);
+                image.dataset.objectUrl = objectUrl;
+                image.src = objectUrl;
+                status.textContent = `Preview rendered at ${template.page.width} × ${template.page.height} px.`;
+            } catch (error) {
+                status.textContent = 'Preview failed: ' + error.message;
+            } finally {
+                button.disabled = false;
             }
         }
 
