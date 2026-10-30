@@ -182,6 +182,15 @@ Build, launch and self-test evidence,
 the pending signing/permission checks, and troubleshooting are documented in
 [PACKAGING.md](PACKAGING.md).
 
+## Editing layouts inside the app (no browser)
+
+Open `EDIT LAYOUT` from the start screen icon, the diagnostics screen button, or the camera-error
+screen. This is the in-app Kivy editor: import PNG/JPEG frames with the built-in file picker, place
+and drag photo slots, set capture sources and per-slot crop/zoom, preview with sample photos, then
+save/reopen/duplicate and use the layout for the active event. It writes the same layout-v2 JSON
+into `templates/` under the data root and embeds imported artwork, so the external artwork file can
+be moved afterwards. The browser template editor still exists but is not needed for layout editing.
+
 ## Camera claimed by macOS (`ptpcamerad`)
 
 If the booth shows a camera error containing `Could not claim the USB device (-53)`, macOS's

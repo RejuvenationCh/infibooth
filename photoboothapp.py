@@ -3,6 +3,7 @@
 import os
 import shutil
 import sys
+import tempfile
 import signal
 import threading
 import time
@@ -16,6 +17,22 @@ from libs import app_paths
 # aborts with exit 2 before our entry point runs). This env var disables Kivy args.
 if '--self-test' in sys.argv:
     os.environ['KIVY_NO_ARGS'] = '1'
+
+# Packaged GUI verification for the in-app desktop layout editor (no browser).
+_EDITOR_CHECK = '--editor-check' in sys.argv
+if _EDITOR_CHECK:
+    os.environ['KIVY_NO_ARGS'] = '1'
+
+
+def _editor_check_output_dir():
+    try:
+        index = sys.argv.index('--editor-check')
+        value = sys.argv[index + 1] if index + 1 < len(sys.argv) else ''
+    except ValueError:
+        value = ''
+    if value and not value.startswith('-'):
+        return os.path.abspath(value)
+    return tempfile.mkdtemp(prefix='infibooth-editor-check-')
 
 # Read-only bundle resources vs writable user data (repo root for both in development).
 RESOURCE_ROOT = app_paths.resource_root()
@@ -35,6 +52,7 @@ KivyConfig.set('kivy', 'exit_on_escape', '0')
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.text import LabelBase
+from kivy.core.window import Window
 from kivy.logger import Logger
 from kivy.uix.screenmanager import FadeTransition
 
@@ -235,6 +253,10 @@ class PhotoboothApp(App):
                 'show_continue': False,
                 'show_restart': True,
             }
+        if _EDITOR_CHECK:
+            # Camera absence must not block layout editing / editor verification.
+            self._requested_screen = ScreenMgr.LAYOUT_EDITOR
+            self._requested_kwargs = {}
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -245,7 +267,31 @@ class PhotoboothApp(App):
         self.sm.current_screen.on_entry()
         if self._requested_screen and self._requested_kwargs:
             self.sm.current_screen.on_entry(self._requested_kwargs)
+        # Keep the screen manager (and therefore every screen/widget) matched to the
+        # window; screens that size from Window.* still work, but layout-driven screens
+        # such as the desktop layout editor need a real parent size.
+        self.sm.size = Window.size
+        Window.bind(size=self._on_window_size_changed)
+        if _EDITOR_CHECK:
+            self._editor_check_dir = _editor_check_output_dir()
+            Clock.schedule_once(self._start_editor_check, 0.8)
         return self.sm
+
+    def _on_window_size_changed(self, window, size):
+        if getattr(self, 'sm', None) is not None:
+            self.sm.size = size
+
+    def _start_editor_check(self, dt):
+        Logger.info('PhotoboothApp: starting desktop editor check in %s', self._editor_check_dir)
+        try:
+            from libs.layout_editor_check import run_editor_check
+            screen = self.sm.get_screen(ScreenMgr.LAYOUT_EDITOR)
+            self.exit_code = run_editor_check(self, screen, self._editor_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: editor check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+        Clock.schedule_once(lambda _dt: self.stop(), 0.3)
 
     def t(self, key, default=None, **kwargs):
         return self.i18n.t(key, default=default, **kwargs)
@@ -379,6 +425,20 @@ class PhotoboothApp(App):
         if missing:
             Logger.warning('PhotoboothApp: event templates not found, ignoring: %s', missing)
         return indices or all_indices
+
+    def reload_layouts(self):
+        """Reload layout files after the desktop editor changes/adds any."""
+        try:
+            self.refresh_active_event()
+            self.print_formats = load_templates()
+            if self.sm is not None:
+                screen = self.sm.get_screen(ScreenMgr.SELECT_FORMAT)
+                reload_formats = getattr(screen, 'reload_formats', None)
+                if callable(reload_formats):
+                    reload_formats()
+            Logger.info('PhotoboothApp: reloaded %s layouts', len(self.print_formats))
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: could not reload layouts: %s', exc)
 
     def get_share_state(self):
         """Guest link state for the review/share popup; never fake a configured link."""
@@ -1397,4 +1457,6 @@ def _run_self_test():
 if __name__ == '__main__':
     if '--self-test' in sys.argv:
         sys.exit(_run_self_test())
-    PhotoboothApp().run()
+    app = PhotoboothApp()
+    app.run()
+    sys.exit(getattr(app, 'exit_code', 0))

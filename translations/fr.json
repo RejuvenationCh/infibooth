@@ -141,5 +141,7 @@
   "qr.no_link": "Aucun lien à copier",
   "share.error": "Impossible de préparer le lien invité.",
   "share.waiting_save": "Enregistrement de la photo avant le partage...",
-  "session.error_start": "Impossible de démarrer la session photo."
+  "session.error_start": "Impossible de démarrer la session photo.",
+  "error.edit_layout": "MODIFIER LA MISE EN PAGE",
+  "diagnostic.edit_layout": "MISE EN PAGE"
 }

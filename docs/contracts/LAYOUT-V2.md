@@ -76,9 +76,12 @@ Rules:
 - Camera selection stays explicit (`gphoto2` + `Sony ZV-E10 (Control)` in this worktree's config);
   never silently fall back to the built-in camera.
 
-## C. Web editor/API (existing editor, minimal controls; no visual redesign)
+## C. Editor/API (in-app Kivy editor implemented; browser editor retained, no visual redesign)
 
-`web/editor/template_editor.html` + `libs/web_server.py` template routes only:
+The required authoring UI is now the in-app Kivy editor (`libs/layout_editor.py` /
+`libs/layout_editor_model.py`, verified via `photoboothapp.py --editor-check`). The existing browser
+editor and its routes are retained for web/operator use; they are not required for layout authoring.
+Its previous minimal-control additions remain:
 - Per selected photo frame, add minimal controls: `Photo #` (source select 0..capture_count-1),
   crop X, crop Y, zoom (number inputs; defaults 0.5/0.5/1), plus "reset crop". Show source number
   on the frame label and always draw the slot rectangle/foreground layering.

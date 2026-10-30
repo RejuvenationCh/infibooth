@@ -98,7 +98,7 @@ OpenCV 5.0.0, numpy 2.5.4, Flask 3.1.3, pytest 9.2.0, `gphoto2` 2.6.4 (bundled l
 Pillow 13.0.0, psutil 7.2.2. No Sony ZV-E10 attached during this work.
 
 ```text
-.venv/bin/python -m pytest            → 719 passed, 1 skipped (safe suite; browser pytest module is env-gated)
+.venv/bin/python -m pytest            → 736 passed, 1 skipped (safe suite; browser pytest module is env-gated)
 .venv/bin/python tools/camera_check.py --backend gphoto2
     → python-gphoto2 available, libgphoto2 2.5.34, "camera: none detected", exit 0 (no shutter)
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command   → OK
@@ -181,6 +181,32 @@ remain pending. On macOS, Apple's `ptpcamerad`/Image Capture can claim the camer
 tethering; quit those apps and run `killall PTPCamera ptpcamerad` (sudo if needed), then reconnect
 — the booth never kills camera processes automatically.
 
+## In-app desktop layout editor (current milestone)
+
+Layout authoring no longer requires a browser/localhost page/webview. The existing Kivy app now has
+an `EDIT LAYOUT` operator screen (reachable from the start screen, the diagnostics screen and the
+camera-error screen) built on the same layout-v2 model and renderer:
+
+- NEW / OPEN (in-app layout list) / DUPLICATE current layout; strip, full-page or custom page size.
+- In-app PNG/JPEG file picker; artwork embedded as data URIs (PNG transparency preserved),
+  background/foreground layers with a foreground visibility toggle.
+- Add/select/drag/resize photo slots with visible handles; numeric X/Y/W/H, capture source
+  (`Photo #`), per-slot crop X/Y/zoom, delete/duplicate slot, zoom-to-fit, undo/redo.
+- Reused photos do not add captures (6 slots / 3 sources → 3 captures); preview uses sample photos
+  through the real renderer and matches the final render exactly (verified `np.array_equal`).
+- SAVE/SAVE AS/DUPLICATE/reopen and USE FOR EVENT (adds the layout to the active event); unsaved
+  edits are preserved by Duplicate and originals/other layouts are not overwritten.
+
+Verified in the real widget tree via `photoboothapp.py --editor-check <dir>`: 23/23 scripted GUI
+checks passed (file import, drag, resize, numeric edits, repeated sources, crop/zoom, undo/redo,
+save/reopen, duplicate, event assignment, preview/final parity). Verified again inside a rebuilt
+`dist/InfiBooth.app` copied outside the checkout, with both a fresh data root and a copy of the
+existing data root (existing originals/session manifests unchanged); camera absence did not block
+editing. Details: `docs/reviews/desktop-editor.md`. The browser editor remains available but is no
+longer required for layout authoring. Pointer automation uses synthetic Kivy touch events (no
+physical mouse); the picker is the in-app Kivy file chooser, not native NSOpenPanel; interactive
+preview is capped at 12 MP (final rendering still supports validated larger pages).
+
 ## Audit fixes and InfiBooth rename (current)
 
 Five findings from the independent audit of `a54d907` were reproduced, fixed and regression-tested:
@@ -231,7 +257,7 @@ observation, printing or signing/notarization was performed in this stage.
   PASS — `bash install.sh` exit 0 (~16 s), fresh `.venv` Python 3.12.14, clean imports and
   `pip check`, second run reuses the venv and preserves `config.ini` + photos byte-identically.
   Evidence: `docs/reviews/install-acceptance.md`; doc inaccuracies found by that check were fixed.
-- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 719 automated tests with
+- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 736 automated tests with
   no hardware/network/provider side effects.
 
 ## Security / privacy notes

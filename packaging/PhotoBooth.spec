@@ -25,7 +25,7 @@ datas = [
 ]
 
 binaries = []
-hiddenimports = ['libs.app_paths']
+hiddenimports = ['libs.app_paths', 'libs.layout_editor', 'libs.layout_editor_model', 'libs.layout_editor_check']
 
 # Optional tethered-camera binding: bundle python-gphoto2, its bundled
 # libgphoto2/libusb dylibs and the libgphoto2 camlibs/iolibs drivers. PyInstaller's

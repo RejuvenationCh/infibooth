@@ -70,6 +70,21 @@ browser, or development venv is needed; the booth window starts directly and the
 Flask sharing server still starts for guest downloads. The `run-photobooth.command`
 launcher remains the source-checkout development path.
 
+### In-app desktop editor check
+
+The packaged app can drive its real in-app layout editor headlessly (window opens, scripted GUI
+actions run, then it exits) to verify the editor outside the checkout without a browser or camera:
+
+```bash
+PHOTOBOOTH_DATA_ROOT=$(mktemp -d) \
+  "/path/to/InfiBooth.app/Contents/MacOS/InfiBooth" --editor-check "$(mktemp -d)"
+# exit 0; writes editor-check.json + editor-preview.png + editor-final-render.png
+```
+
+It exercises the real widgets (file picker, drag/resize pointer events, numeric panels, undo/redo,
+preview/final render parity, save/reopen/duplicate, event assignment). See
+`docs/reviews/desktop-editor.md`; the screenshot-free report is the evidence.
+
 ### Headless self-test
 
 The app exposes a headless self-test (no window, camera, or web server) that seeds
@@ -113,6 +128,9 @@ InfiBooth rename; unsigned local arm64 build.
 - Bundle/dependency checks: no checkout dylib links (`otool -L`), no embedded checkout path under
   `Contents/Frameworks`, web editor/translations/default templates present, gphoto2 camlibs+dylibs
   bundled.
+- In-app desktop layout editor included: `--editor-check` passed 23/23 GUI checks from `/tmp` with
+  a fresh data root and from a copy of the existing data root (originals/session manifests
+  unchanged); no browser/webview involved.
 - Audit fixes in this build: template APIs require admin auth (401/403), bounded layout validation
   (hostile source index fails in ~0.0000 s; slot/capture/artwork limits), editor source compaction,
   duplicate-of-current-document, preview relative-artwork resolution with visible 400 errors, and a
