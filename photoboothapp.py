@@ -267,6 +267,9 @@ class PhotoboothApp(App):
         self.sm.current_screen.on_entry()
         if self._requested_screen and self._requested_kwargs:
             self.sm.current_screen.on_entry(self._requested_kwargs)
+        event_screen = self.sm.get_screen(ScreenMgr.EVENT_EDITOR)
+        event_screen.edit_layout_callback = self.open_layout_from_event_setup
+        event_screen.launch_callback = self.launch_booth_from_event_setup
         # Keep the screen manager (and therefore every screen/widget) matched to the
         # window; screens that size from Window.* still work, but layout-driven screens
         # such as the desktop layout editor need a real parent size.
@@ -449,6 +452,22 @@ class PhotoboothApp(App):
             Logger.info('PhotoboothApp: reloaded %s layouts', len(self.print_formats))
         except Exception as exc:
             Logger.warning('PhotoboothApp: could not reload layouts: %s', exc)
+
+    def open_layout_from_event_setup(self, filename=None):
+        """Edit-layout action from the native event screen."""
+        self.transition_to(ScreenMgr.LAYOUT_EDITOR)
+        editor = self.sm.get_screen(ScreenMgr.LAYOUT_EDITOR)
+        opener = getattr(editor, 'open_layout', None)
+        if filename and callable(opener):
+            opener(filename)
+            return filename
+        return None
+
+    def launch_booth_from_event_setup(self):
+        """Event preflight passed: activate/reload and show the booth start screen."""
+        self.refresh_active_event()
+        self.reload_layouts()
+        self.transition_to(ScreenMgr.START)
 
     def _apply_pending_layout_reload(self):
         if getattr(self, '_pending_layout_reload', False) and not self.has_active_session():
@@ -699,13 +718,25 @@ class PhotoboothApp(App):
 
     def _compute_session_timings(self, event):
         settings = (event or {}).get('settings') or {}
-        base_countdown = self._int_setting(settings, 'countdown', 5, 0, 60)
-        first = self._int_setting(settings, 'countdown_first', base_countdown, 0, 60)
-        nxt = self._int_setting(settings, 'countdown_next', base_countdown, 0, 60)
-        confirm = self._int_setting(settings, 'confirm_timeout_seconds', 30, 1, 300)
-        review = self._int_setting(settings, 'review_timeout_seconds', 60, 1, 300)
-        return {'countdown_first': first, 'countdown_next': nxt,
-                'confirm_timeout': confirm, 'review_timeout': review}
+        # libs.events.effective_timing owns the backward-compatible fallbacks; this
+        # keeps raw event files untouched while sessions consume concrete values.
+        try:
+            from libs.events import effective_timing
+            timing = effective_timing(settings)
+            return {
+                'countdown_first': self._int_setting(timing, 'countdown_first', 5, 0, 60),
+                'countdown_next': self._int_setting(timing, 'countdown_next', 5, 0, 60),
+                'confirm_timeout': self._int_setting(timing, 'confirm_timeout_seconds', 30, 1, 300),
+                'review_timeout': self._int_setting(timing, 'review_timeout_seconds', 60, 1, 300),
+            }
+        except Exception:
+            base_countdown = self._int_setting(settings, 'countdown', 5, 0, 60)
+            first = self._int_setting(settings, 'countdown_first', base_countdown, 0, 60)
+            nxt = self._int_setting(settings, 'countdown_next', base_countdown, 0, 60)
+            confirm = self._int_setting(settings, 'confirm_timeout_seconds', 30, 1, 300)
+            review = self._int_setting(settings, 'review_timeout_seconds', 60, 1, 300)
+            return {'countdown_first': first, 'countdown_next': nxt,
+                    'confirm_timeout': confirm, 'review_timeout': review}
 
     def has_active_session(self):
         session = getattr(self, '_active_session', None)
@@ -735,18 +766,64 @@ class PhotoboothApp(App):
         if 'share_enabled' in settings:
             self.SHARE = bool(settings['share_enabled'])
 
-    def layout_capture_ready(self, format_idx):
-        """A layout must require at least one photo before it can start capture."""
+    def layout_readiness(self, format_idx):
+        """Capture readiness details for a layout, including layered v3 documents."""
         try:
             template = self.print_formats[format_idx]
         except Exception:
-            return False
-        capture_count = getattr(template, 'get_capture_count', None)
+            return None
+        readiness = {
+            'version': 2,
+            'captures': 0,
+            'visible_photos': None,
+            'filename': getattr(template, 'get_filename', lambda: None)(),
+        }
+        # Layered v3: visible photo layers and dense capture count come from the document.
+        filename = readiness['filename']
+        if filename:
+            try:
+                import json as _json
+                path = app_paths.templates_dir() / filename
+                with open(path, 'r', encoding='utf-8') as handle:
+                    data = _json.load(handle)
+                from libs.layout_document import (
+                    capture_count as document_capture_count,
+                    detect_version,
+                    load_document,
+                    visible_photo_layers,
+                )
+                version = detect_version(data)
+            except Exception:
+                version = None
+            if version and version >= 3:
+                try:
+                    document = load_document(data, source_filename=str(path))
+                    readiness['version'] = version
+                    readiness['captures'] = int(document_capture_count(document))
+                    readiness['visible_photos'] = len(visible_photo_layers(document))
+                    return readiness
+                except Exception as exc:
+                    Logger.warning('PhotoboothApp: could not inspect layered layout %s: %s', filename, exc)
+                    readiness['error'] = str(exc)
+                    return readiness
+        getter = getattr(template, 'get_capture_count', None)
         try:
-            count = int(capture_count()) if callable(capture_count) else int(template.get_photos_required())
+            readiness['captures'] = int(getter()) if callable(getter) else int(template.get_photos_required())
         except Exception:
+            readiness['captures'] = 0
+        return readiness
+
+    def layout_capture_ready(self, format_idx):
+        """A layout must require at least one visible photo before it can start capture."""
+        readiness = self.layout_readiness(format_idx)
+        if not readiness:
             return False
-        return count > 0
+        if readiness.get('captures', 0) <= 0:
+            return False
+        visible = readiness.get('visible_photos')
+        if visible is not None and visible <= 0:
+            return False
+        return True
 
     def preflight_capture(self, format_idx=None):
         """Issues that block launching a guest capture session (authoring unaffected).
@@ -755,25 +832,19 @@ class PhotoboothApp(App):
         """
         issues = []
         if format_idx is not None:
-            if not self.layout_capture_ready(format_idx):
+            readiness = self.layout_readiness(format_idx) or {}
+            if readiness.get('captures', 0) <= 0 or readiness.get('error'):
                 issues.append({
                     'code': 'layout_empty',
                     'message': self.t(
                         'session.empty_layout',
                         default='Add at least one photo slot to this layout before starting a session.'),
                 })
-            else:
-                # v3 documents additionally require at least one *visible* photo layer.
-                try:
-                    template = self.print_formats[format_idx]
-                    visible = getattr(template, 'has_visible_photo_layers', None)
-                    if callable(visible) and not visible():
-                        issues.append({
-                            'code': 'layout_no_visible_photos',
-                            'message': 'The layout has no visible photo layers; show at least one before capture.',
-                        })
-                except Exception:
-                    pass
+            elif readiness.get('visible_photos') == 0:
+                issues.append({
+                    'code': 'layout_no_visible_photos',
+                    'message': 'The layout has no visible photo layers; show at least one before capture.',
+                })
         devices = getattr(self, 'devices', None)
         if devices is None:
             issues.append({
@@ -1183,7 +1254,18 @@ class PhotoboothApp(App):
         return self.devices.has_printer()
 
     def get_printer_status(self):
-        return self.devices.get_printer_status()
+        devices = getattr(self, 'devices', None)
+        if devices is None:
+            return {
+                'available': False,
+                'ok': False,
+                'state': 'unavailable',
+                'reasons': ['unavailable'],
+                'message': 'No printer is available; printing stays optional.',
+            }
+        status = dict(devices.get_printer_status())
+        status.setdefault('available', bool(status.get('ok')))
+        return status
 
     def can_start_print(self):
         if self._print_state_uncertain or not self.has_printer():
@@ -1195,6 +1277,53 @@ class PhotoboothApp(App):
 
     def get_print_limit_info(self):
         return self.stats_store.get_print_limit_info()
+
+    def get_active_session(self):
+        session = getattr(self, '_active_session', None)
+        if session is not None and getattr(session, 'status', 'active') == 'active':
+            return session
+        return None
+
+    def get_camera_status(self):
+        """Read-only camera readiness for event preflight (never swaps cameras)."""
+        devices = getattr(self, 'devices', None)
+        if devices is None:
+            return {
+                'available': False,
+                'backend': getattr(self, 'CAMERA_BACKEND', None),
+                'model': getattr(self, 'CAMERA_MODEL', None),
+                'message': ('The selected Sony camera is not available. Connect it and use the '
+                            'documented USB/PTP steps; the built-in camera is never substituted.'),
+            }
+        try:
+            status = devices.get_diagnostic_status()
+        except Exception as exc:
+            return {'available': False, 'message': f'Camera status unavailable: {exc}'}
+        available = bool(status.get('camera_ok'))
+        message = '' if available else ('The selected camera is not ready. Check the USB cable, '
+                                        'camera mode and "killall PTPCamera ptpcamerad" guidance.')
+        return {
+            'available': available,
+            'backend': status.get('backend'),
+            'model': status.get('model'),
+            'port': status.get('port'),
+            'name': status.get('camera_name'),
+            'message': message,
+        }
+
+    def get_storage_status(self):
+        try:
+            usage = self.get_disk_usage()
+            critical = self.is_disk_space_critical()
+        except Exception as exc:
+            return {'ok': False, 'message': f'Storage could not be checked: {exc}'}
+        return {
+            'ok': not critical,
+            'free_gb': usage.get('free_gb'),
+            'total_gb': usage.get('total_gb'),
+            'used_percent': usage.get('used_percent'),
+            'message': '' if not critical else 'Photo storage is low on free space.',
+        }
 
     def get_diagnostic_status(self):
         """Collect read-only health data without taking control of camera or printer."""

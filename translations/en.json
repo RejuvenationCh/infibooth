@@ -144,5 +144,7 @@
   "session.error_start": "Unable to start the photo session.",
   "error.edit_layout": "EDIT LAYOUT",
   "diagnostic.edit_layout": "EDIT LAYOUT",
-  "session.empty_layout": "Add at least one photo slot to this layout before starting a session."
+  "session.empty_layout": "Add at least one photo slot to this layout before starting a session.",
+  "diagnostic.events": "EVENTS",
+  "error.events": "EVENTS"
 }

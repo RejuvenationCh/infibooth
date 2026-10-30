@@ -149,12 +149,14 @@ class ScreenMgr(ScreenManager):
     COPYING = 'copying'
     DIAGNOSTIC = 'diagnostic'
     LAYOUT_EDITOR = 'layout_editor'
+    EVENT_EDITOR = 'event_editor'
 
     def __init__(self, app, **kwargs):
         Logger.info('ScreenMgr: __init__().')
         super(ScreenMgr, self).__init__(**kwargs)
         self.app = app
         from libs.layout_editor import LayoutEditorScreen
+        from libs.event_editor import EventEditorScreen
         self.pb_screens = {
             self.START              : StartScreen(app, name=self.START),
             self.SELECT_FORMAT      : SelectFormatScreen(app, name=self.SELECT_FORMAT),
@@ -167,6 +169,7 @@ class ScreenMgr(ScreenManager):
             self.COPYING            : CopyingScreen(app, name=self.COPYING),
             self.DIAGNOSTIC         : DiagnosticScreen(app, name=self.DIAGNOSTIC),
             self.LAYOUT_EDITOR      : LayoutEditorScreen(app, name=self.LAYOUT_EDITOR),
+            self.EVENT_EDITOR       : EventEditorScreen(app, name=self.EVENT_EDITOR),
         }
         for screen in self.pb_screens.values(): self.add_widget(screen)
 
@@ -385,6 +388,17 @@ class StartScreen(BackgroundScreen):
         )
         self.add_widget(self.layout_button)
 
+        self.events_button = make_icon_button(
+            ICON_SHOT_TO_TAKE,
+            size=0.075,
+            font=ICON_TTF,
+            pos_hint={'x': 0.10, 'top': 0.985},
+            font_size_fraction=0.035,
+            bgcolor=HOME_COLOR,
+            on_release=self.on_events_editor,
+        )
+        self.add_widget(self.events_button)
+
     def on_entry(self, kwargs={}):
         Logger.info('StartScreen: on_entry().')
         # Temporary ponytail: disable StartScreen breeze effect and keep the label static.
@@ -422,6 +436,7 @@ class StartScreen(BackgroundScreen):
         if self.app.get_current_screen_name() != ScreenMgr.START: return
         if self.diagnostic_button.collide_point(*obj.last_touch.pos): return
         if self.layout_button is not None and self.layout_button.collide_point(*obj.last_touch.pos): return
+        if getattr(self, 'events_button', None) is not None and self.events_button.collide_point(*obj.last_touch.pos): return
         Logger.info('StartScreen: on_click().')
         self.app.transition_to(ScreenMgr.SELECT_FORMAT)
 
@@ -432,6 +447,10 @@ class StartScreen(BackgroundScreen):
     def on_layout_editor(self, obj=None):
         Logger.info('StartScreen: opening the layout editor.')
         self.app.transition_to(ScreenMgr.LAYOUT_EDITOR)
+
+    def on_events_editor(self, obj=None):
+        Logger.info('StartScreen: opening event setup.')
+        self.app.transition_to(ScreenMgr.EVENT_EDITOR)
 
     def on_keyboard_action(self):
         Logger.info('StartScreen: on_keyboard_action().')
@@ -482,6 +501,16 @@ class DiagnosticScreen(ColorScreen):
         self.edit_layout.bind(on_release=self.on_layout_editor)
         wh_bind(self.edit_layout, 'font_size', SMALL_FONT)
         actions.add_widget(self.edit_layout)
+        self.events_editor_button = RoundedButton(
+            text=app.t('diagnostic.events', default='EVENTS'),
+            background_color=SHARE_COLOR,
+            font_size=SMALL_FONT(), bold=True, size_hint=(1, 1),
+            halign='center', valign='middle',
+        )
+        self.events_editor_button.bind(size=self.events_editor_button.setter('text_size'))
+        self.events_editor_button.bind(on_release=self.on_events_editor)
+        wh_bind(self.events_editor_button, 'font_size', SMALL_FONT)
+        actions.add_widget(self.events_editor_button)
         self.clear_jobs = RoundedButton(
             text=app.t('diagnostic.clear_jobs'), background_color=HOME_COLOR,
             font_size=SMALL_FONT(), bold=True, size_hint=(1, 1),
@@ -713,6 +742,10 @@ class DiagnosticScreen(ColorScreen):
     def on_layout_editor(self, obj=None):
         Logger.info('DiagnosticScreen: opening the layout editor.')
         self.app.transition_to(ScreenMgr.LAYOUT_EDITOR)
+
+    def on_events_editor(self, obj=None):
+        Logger.info('DiagnosticScreen: opening event setup.')
+        self.app.transition_to(ScreenMgr.EVENT_EDITOR)
 
     def on_restart(self, obj=None):
         if self._restart_armed:
@@ -1152,6 +1185,20 @@ class ErrorScreen(ColorScreen):
         self.btn_edit_layout.bind(on_release=self.on_layout_editor)
         self.actions.add_widget(self.btn_edit_layout)
 
+        self.btn_events = RoundedButton(
+            text=app.t('error.events', default='EVENTS'),
+            size_hint=(1, 1),
+            background_color=HOME_COLOR,
+            font_size=SMALL_FONT(),
+            bold=True,
+            halign='center',
+            valign='middle',
+        )
+        wh_bind(self.btn_events, 'font_size', SMALL_FONT)
+        self.btn_events.bind(size=self.btn_events.setter('text_size'))
+        self.btn_events.bind(on_release=self.on_events_editor)
+        self.actions.add_widget(self.btn_events)
+
         layout.add_widget(self.actions)
 
         self.add_widget(layout)
@@ -1171,6 +1218,8 @@ class ErrorScreen(ColorScreen):
         self.btn_restart.disabled = not self._show_restart
         self.btn_edit_layout.opacity = 1
         self.btn_edit_layout.disabled = False
+        self.btn_events.opacity = 1
+        self.btn_events.disabled = False
         self.actions.opacity = 1
 
     def on_exit(self, kwargs={}):
@@ -1189,6 +1238,10 @@ class ErrorScreen(ColorScreen):
     def on_layout_editor(self, obj=None):
         Logger.info('ErrorScreen: opening the layout editor.')
         self.app.transition_to(ScreenMgr.LAYOUT_EDITOR)
+
+    def on_events_editor(self, obj=None):
+        Logger.info('ErrorScreen: opening event setup.')
+        self.app.transition_to(ScreenMgr.EVENT_EDITOR)
 
     def on_keyboard_action(self):
         Logger.info('ErrorScreen: on_keyboard_action().')

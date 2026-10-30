@@ -1029,16 +1029,26 @@ def test_session_timings_old_events_fall_back_to_countdown(tmp_path):
     assert app.get_review_timeout() == 60
 
 
-def test_session_timings_are_clamped():
+def test_session_timings_fall_back_for_invalid_values():
     app = make_app()
     app._apply_event_runtime_settings({'settings': {
-        'countdown': -4, 'countdown_first': 999, 'countdown_next': 'bad',
+        'countdown': 5, 'countdown_first': 999, 'countdown_next': 'bad',
         'confirm_timeout_seconds': 0, 'review_timeout_seconds': 9999,
+    }})
+    # Invalid optional timing values fall back to the documented event defaults.
+    assert app.get_countdown(0) == 5
+    assert app.get_countdown(1) == 5
+    assert app.get_confirm_timeout() == 30
+    assert app.get_review_timeout() == 60
+
+    app._apply_event_runtime_settings({'settings': {
+        'countdown_first': 60, 'countdown_next': 0,
+        'confirm_timeout_seconds': 300, 'review_timeout_seconds': 1,
     }})
     assert app.get_countdown(0) == 60
     assert app.get_countdown(1) == 0
-    assert app.get_confirm_timeout() == 1
-    assert app.get_review_timeout() == 300
+    assert app.get_confirm_timeout() == 300
+    assert app.get_review_timeout() == 1
 
 
 def test_layout_reload_is_deferred_until_session_ends(tmp_path, monkeypatch):
@@ -1094,3 +1104,73 @@ def test_start_session_raises_preflight_messages_without_camera(tmp_path):
         app.start_session(0)
     assert 'camera' in str(error.value).lower()
     assert store.starts == []
+
+
+# --- Event setup status providers (native event screen integration) ----------
+
+def test_event_status_providers_report_missing_camera_printer(tmp_path):
+    app = make_app()
+    app.devices = None
+    camera = app.get_camera_status()
+    assert camera['available'] is False
+    assert 'sony' in camera['message'].lower() or 'camera' in camera['message'].lower()
+    printer = app.get_printer_status()
+    assert printer['available'] is False
+    assert printer['ok'] is False
+
+
+def test_event_status_providers_storage_shape(tmp_path):
+    app = make_app()
+    app.get_disk_usage = lambda: {'free_gb': 42.0, 'total_gb': 100.0, 'used_percent': 58.0}
+    app.is_disk_space_critical = lambda: False
+    storage = app.get_storage_status()
+    assert storage['ok'] is True and storage['free_gb'] == 42.0
+    app.is_disk_space_critical = lambda: True
+    assert app.get_storage_status()['ok'] is False
+
+
+def test_event_active_session_getter_only_returns_running_sessions(tmp_path):
+    app = make_app()
+    assert app.get_active_session() is None
+    app._active_session = type('S', (), {'status': 'active'})()
+    assert app.get_active_session() is not None
+    app._active_session = type('S', (), {'status': 'completed'})()
+    assert app.get_active_session() is None
+
+
+def test_layout_readiness_reads_v3_visible_photo_layers(tmp_path, monkeypatch):
+    import json
+    from libs import app_paths
+
+    templates = tmp_path / 'templates'
+    templates.mkdir()
+    monkeypatch.setattr(app_paths, 'templates_dir', lambda: templates)
+
+    hidden = {
+        'schema_version': 3, 'id': 'a' * 32, 'name': 'Hidden', 'page': {'width': 600, 'height': 1800},
+        'print_options': {}, 'assets': {},
+        'layers': [{
+            'id': 'b' * 32, 'type': 'photo', 'name': 'Hidden photo', 'x': 10, 'y': 10,
+            'width': 200, 'height': 300, 'visible': False, 'source': 0,
+            'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0},
+        }],
+    }
+    (templates / 'hidden.json').write_text(json.dumps(hidden), encoding='utf-8')
+
+    class V3Format(FakeFormat):
+        def get_capture_count(self):
+            return 1
+
+    app = make_app()
+    app.print_formats = [V3Format('hidden.json', photos=1)]
+    readiness = app.layout_readiness(0)
+    assert readiness['version'] == 3
+    assert readiness['captures'] == 1
+    assert readiness['visible_photos'] == 0
+    assert app.layout_capture_ready(0) is False
+    codes = {issue['code'] for issue in app.preflight_capture(0)}
+    assert 'layout_no_visible_photos' in codes
+
+    hidden['layers'][0]['visible'] = True
+    (templates / 'hidden.json').write_text(json.dumps(hidden), encoding='utf-8')
+    assert app.layout_capture_ready(0) is True
