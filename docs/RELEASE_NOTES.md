@@ -12,6 +12,7 @@ framework, library location or layout compatibility:
   completes as the camera disconnects remains reviewable/saveable offline.
 - Finish/retry renders and saves on a worker. The Kivy clock publishes completion;
   pending saving remains responsive and guarded, with no premature session clear.
+- Live camera preview stays upright when its texture is allocated, reused or resized.
 - Existing session-specific sharing/QR is reachable from Sessions. Saved tokens
   are checked against the authoritative store, expiry/revocation and event/session
   ownership. Browsing does not create tokens or change manifests.

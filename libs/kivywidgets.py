@@ -182,6 +182,9 @@ class KivyCamera(Image):
                 self.canvas.ask_update()
             else:
                 self._reuse_texture = Texture.create(size=(w, h), colorfmt='bgr')
+                # OpenCV rows start at the top; GL texture rows start at the bottom.
+                # Flip once per allocation, not on each reused preview frame.
+                self._reuse_texture.flip_vertical()
                 self._reuse_texture.blit_buffer(im.tobytes(), colorfmt='bgr', bufferfmt='ubyte')
                 self.texture = self._reuse_texture
 

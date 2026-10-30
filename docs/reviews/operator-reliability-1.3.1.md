@@ -24,6 +24,11 @@ and native typing-repeat handling; dedicated real-widget regressions cover them.
   barrier-blocked saving with a live UI clock, offline failure/retry, manual mode
   and cancellation. Source run exited0 with all9 steps.
 
+Packaged screenshot inspection also exposed an inherited upside-down preview.
+The Kivy camera texture now flips its vertical coordinates once per allocation;
+a native red/green regression checks new, reused and resized preview textures.
+Saved original/collage bytes are unaffected.
+
 ## Packaging and final evidence
 
 Final artifact commit/checksums and freshly observed final test counts are appended
