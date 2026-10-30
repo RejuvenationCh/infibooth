@@ -234,6 +234,7 @@ class OperatorCaptureController:
     def _start_countdown(self, source):
         self._cancel_timer()
         self._pending_source = source
+        self.selected_source = source
         self.error = None
         self.countdown = self._countdown_seconds(source)
         self.phase = 'countdown'

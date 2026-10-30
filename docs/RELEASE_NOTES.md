@@ -1,5 +1,26 @@
 # InfiBooth release / installation notes
 
+## 1.3.2 — physical-camera operator checks (2026-10-31)
+
+Real Sony ZV-E10 testing of the packaged 1.3.1 app passed three-shot automatic
+capture, one originals-preserving retake, three separately triggered manual shots,
+both saves, session QR and byte-identical host-side download. Real mouse input
+exposed button callbacks that scripted direct-method checks had missed.
+
+- Edit frame, Retake and Cancel session accept Kivy button-release arguments.
+  Existing session guards and confirmation flows still apply.
+- Countdown retains the live preview and labels the upcoming photo correctly.
+- Operator startup expands undersized windows and enforces the previously verified
+  minimum 1024x700 size, preventing controls from overlapping the setup row.
+
+The supplied Halloween artwork was embedded unchanged in a 1080x1920 three-photo
+test layout. It is RGB with opaque white windows: background placement works, but
+preserving decorations over photos requires a transparent foreground export.
+No camera exposure/settings, original artwork or camera-card files were altered.
+Developer ID signing/notarization remain pending; local ad-hoc signature integrity
+is distinct from Gatekeeper approval. Final build and physical acceptance evidence
+are recorded in `docs/reviews/hardware-halloween-1.3.2.md` after verification.
+
 ## 1.3.1 — operator reliability fixes (2026-10-31)
 
 Repairs the six findings from the independent 70f7838 audit without changing

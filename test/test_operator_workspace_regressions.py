@@ -250,3 +250,80 @@ def test_saving_pending_page_resize_preserves_scaled_selected_geometry(monkeypat
         editor._shutdown_preview()
         import shutil
         shutil.rmtree(root)
+
+
+@pytest.mark.parametrize('unfinished', [False, True])
+def test_edit_frame_button_release_opens_editor_or_guards_session(workspace, unfinished):
+    app, clock, screen = workspace
+    if unfinished:
+        _partial(app, clock, screen)
+    button = next(widget for widget in screen._capture_view.walk()
+                  if getattr(widget, 'text', '') == 'Edit frame')
+    button.dispatch('on_release')
+    if unfinished:
+        assert screen._guard_overlay is not None
+        assert app.transitions == []
+        assert screen.controller.session.status == 'active'
+    else:
+        assert app.transitions == ['layout_editor']
+
+
+def test_countdown_keeps_live_preview_visible(workspace):
+    app, clock, screen = workspace
+    app.countdown_default = 5
+    screen.controller.begin(0, mode='manual')
+    screen.controller.capture_next()
+    view = screen._capture_view
+    view._refresh()
+    assert screen.controller.phase == 'countdown'
+    assert view.camera.opacity == 1
+    assert view.review_image.opacity == 0
+    assert view.overlay_label.opacity == 1
+    assert '5' in view.overlay_label.text
+
+
+def test_operator_entry_expands_undersized_window(workspace):
+    from kivy.core.window import Window
+    app, clock, screen = workspace
+    previous = Window.size
+    try:
+        Window.size = (800, 600)
+        screen.on_entry()
+        assert Window.width >= 1024
+        assert Window.height >= 700
+        assert Window.minimum_width >= 1024
+        assert Window.minimum_height >= 700
+    finally:
+        Window.size = previous
+
+
+def test_retake_button_release_triggers_selected_capture(workspace):
+    app, clock, screen = workspace
+    _partial(app, clock, screen)
+    view = screen._capture_view
+    assert not view.retake_button.disabled
+    view.retake_button.dispatch('on_release')
+    assert app.capture_running
+    assert app.captures_started == [0, 0]
+
+
+def test_cancel_button_release_opens_confirmation(workspace):
+    app, clock, screen = workspace
+    _partial(app, clock, screen)
+    view = screen._capture_view
+    view.cancel_button.dispatch('on_release')
+    assert view._overlay is not None
+    assert screen.controller.session.status == 'active'
+
+
+def test_automatic_countdown_labels_the_upcoming_photo(workspace):
+    app, clock, screen = workspace
+    app.countdown_default = 5
+    screen.controller.begin(0, mode='auto')
+    screen.controller.start_sequence()
+    clock.advance(5)
+    app.complete_capture()
+    clock.advance(.1)
+    screen._capture_view._refresh()
+    assert screen.controller.phase == 'countdown'
+    assert screen._capture_view.overlay_label.text.startswith('Photo 2\n')

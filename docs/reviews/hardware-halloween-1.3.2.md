@@ -1,0 +1,54 @@
+# Sony / Halloween physical acceptance — 2026-10-31
+
+User authorized camera testing after connecting the Sony. No camera settings or
+card files changed; all shutter captures are preserved. Google Drive remains deferred.
+
+## Baseline physical test: packaged 1.3.1 build 01c17bf
+
+- Read-only discovery: Sony ZV-E10 (Control), USB usb:000,001.
+- Delivered self-contained app `--camera-check` with isolated data: frozen true,
+  preview 512x340, still 3008x2000 (792033 bytes), released true, exit 0.
+- Native app keyboard and real mouse controls: automatic sequence 3 photos,
+  retake third photo; original three hashes unchanged, selection [0,1,3],
+  status completed, real renderer collage 1080x1920.
+- Second session: manual mode remained paused after each shot; three deliberate
+  triggers, selection [0,1,2], status completed, collage saved.
+- Native Sessions view and QR popup opened for the selected completed session.
+  Host-side LAN page/photo/download all HTTP200; download bytes equal collage.
+  No phone scan or remote network access is claimed.
+- Eight physical shutter releases: camera-check one, auto three plus one retake,
+  manual three. No additional shutter release came from opening the editor.
+- Original PNG is 1080x1920 RGB, with opaque white photo spaces, SHA256
+  `0d3d9601e78469458c12df8d4eac83b946261321bdf777bdb2a4dba42f953b89`.
+  Embedded unchanged as a locked background; 3 independent photo layers
+  860x486 at (52,271), (166,797), (52,1323). Decorative objects crossing the
+  white rectangles are covered by photos; correct foreground overlap requires
+  a transparent artwork export. This is an explicitly labelled background test.
+- Photos are dark with current camera/lighting conditions. No exposure or
+  autofocus/quality settings were changed and no auto-exposure fix is claimed.
+
+## UI defects exposed and fixed for 1.3.2
+
+Clicking Edit frame after saving caused an uncaught TypeError because the bound
+method did not accept Kivy's button instance. The same binding defect was
+reproduced for Retake and Cancel session. All three now accept event arguments;
+shared session protection is preserved.
+
+The countdown intentionally set camera opacity to zero, hiding the live feed.
+It now retains the feed under the existing countdown. The controller selects
+the upcoming source at countdown start so the photo number matches the shot,
+including retakes.
+
+The default 800x600 window let fixed-height controls overlap setup. Workspace
+entry expands to at least 1024x700 and sets that native minimum; larger window
+sizes remain unchanged. These sizes were the existing verified layout target.
+
+Seven native regressions were observed failing first (three button handlers,
+including idle/active Edit frame; countdown preview, upcoming number and
+minimum window). They passed after the scoped fixes. Independent narrow
+review found no actionable issues; 70 focused tests passed, 7 artifact-gated skipped.
+
+## Final 1.3.2 artifact evidence
+
+Pending clean build, copied-artifact checks and repeat real-mouse/physical-camera
+verification. Baseline hardware evidence above is not presented as final-build evidence.

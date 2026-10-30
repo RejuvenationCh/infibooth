@@ -506,7 +506,7 @@ class CaptureWorkspaceView(BoxLayout):
             self.overlay_label.text = f'{snapshot.get("retaking") and "Retaking" or "Photo"} {selected + 1}\n{countdown}'
             self.overlay_label.opacity = 1
             self.review_image.opacity = 0
-            self.camera.opacity = 0
+            self.camera.opacity = 1
         elif busy:
             self.overlay_label.text = 'Saving…' if phase == 'saving' else 'Capturing…'
             self.overlay_label.opacity = 1
@@ -648,7 +648,7 @@ class CaptureWorkspaceView(BoxLayout):
             pass
         self._refresh()
 
-    def _retake(self):
+    def _retake(self, *_args):
         snapshot = self._snapshot()
         selected = snapshot.get('selected_source')
         controller = self.workspace.controller
@@ -718,10 +718,10 @@ class CaptureWorkspaceView(BoxLayout):
         self.preview_caption.text = 'Live camera preview'
         self.live_button.opacity = 0
 
-    def _edit_frame(self):
+    def _edit_frame(self, *_args):
         self.workspace.open_editor('frames')
 
-    def _cancel(self):
+    def _cancel(self, *_args):
         if self._overlay is not None:
             return
         controller = self.workspace.controller
@@ -936,6 +936,11 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
 
     # -- lifecycle ---------------------------------------------------------
     def on_entry(self, kwargs={}):
+        # The operator controls are designed and verified at 1024x700 or larger.
+        # Kivy's 800x600 default otherwise lets the session column overlap setup.
+        Window.minimum_width = 1024
+        Window.minimum_height = 700
+        Window.size = (max(Window.width, 1024), max(Window.height, 700))
         from libs.operator_capture import OperatorCaptureController
         if self.controller is None:
             self.controller = OperatorCaptureController(self.app, Clock)
