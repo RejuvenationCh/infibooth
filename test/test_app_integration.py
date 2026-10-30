@@ -132,6 +132,9 @@ class FakeDevices:
             'flash_fn': flash_fn,
             'preserve_original_path': preserve_original_path,
         }
+        os.makedirs(os.path.dirname(os.path.abspath(output_name)), exist_ok=True)
+        with open(output_name, 'wb') as handle:
+            handle.write(b'fake-jpeg')
 
 
 class FakeSession:
@@ -147,6 +150,14 @@ class FakeSession:
     def next_original_path(self, index, ext='jpg'):
         self.calls.append(('original', index))
         return os.path.join('/originals', f'{index:02d}.{ext}')
+
+    def next_working_path(self, index, ext='jpg'):
+        self.calls.append(('working', index))
+        base = getattr(self, 'working_dir', '/working')
+        return os.path.join(base, f'{index:02d}.{ext}')
+
+    def add_capture(self, original, working=None, source=None, take=None):
+        self.calls.append(('capture', original, working, source, take))
 
     def output_path(self, name):
         return os.path.join(self.output_dir, name)
@@ -260,6 +271,8 @@ def test_start_session_without_store_is_legacy_noop(tmp_path):
 
 def test_trigger_shot_preserves_original_and_increments_serial(tmp_path):
     session = FakeSession()
+    session.working_dir = str(tmp_path / 'working')
+    os.makedirs(session.working_dir)
     app = _session_app(tmp_path, FakeSessionStore(), _active_session=session, ringled=None)
     app._session_tmp_directory = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
     os.makedirs(app._session_tmp_directory)

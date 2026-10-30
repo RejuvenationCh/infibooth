@@ -150,6 +150,7 @@ class ScreenMgr(ScreenManager):
     DIAGNOSTIC = 'diagnostic'
     LAYOUT_EDITOR = 'layout_editor'
     EVENT_EDITOR = 'event_editor'
+    OPERATOR_WORKSPACE = 'operator_workspace'
 
     def __init__(self, app, **kwargs):
         Logger.info('ScreenMgr: __init__().')
@@ -157,6 +158,7 @@ class ScreenMgr(ScreenManager):
         self.app = app
         from libs.layout_editor import LayoutEditorScreen
         from libs.event_editor import EventEditorScreen
+        from libs.operator_workspace import OperatorWorkspaceScreen
         self.pb_screens = {
             self.START              : StartScreen(app, name=self.START),
             self.SELECT_FORMAT      : SelectFormatScreen(app, name=self.SELECT_FORMAT),
@@ -170,6 +172,7 @@ class ScreenMgr(ScreenManager):
             self.DIAGNOSTIC         : DiagnosticScreen(app, name=self.DIAGNOSTIC),
             self.LAYOUT_EDITOR      : LayoutEditorScreen(app, name=self.LAYOUT_EDITOR),
             self.EVENT_EDITOR       : EventEditorScreen(app, name=self.EVENT_EDITOR),
+            self.OPERATOR_WORKSPACE : OperatorWorkspaceScreen(app, name=self.OPERATOR_WORKSPACE),
         }
         for screen in self.pb_screens.values(): self.add_widget(screen)
 
@@ -178,6 +181,13 @@ class ScreenMgr(ScreenManager):
         Window.bind(on_key_down=self._on_key_down)
 
     def _on_key_down(self, window, keycode, scancode, codepoint, modifiers):
+        # Operator/editor screens own their focus-aware shortcuts; the legacy kiosk
+        # ESC-home and global Space behavior must not fire over them.
+        if self.current in (self.OPERATOR_WORKSPACE, self.LAYOUT_EDITOR, self.EVENT_EDITOR):
+            if self.current == self.OPERATOR_WORKSPACE and keycode in (13, 32):
+                action = getattr(self.current_screen, 'on_keyboard_action', None)
+                return bool(action and action())
+            return False
         if keycode == 27:  # ESC: kiosk keyboard back/home, never quit Kivy.
             if self.current != self.START:
                 self.app.transition_to(self.START)

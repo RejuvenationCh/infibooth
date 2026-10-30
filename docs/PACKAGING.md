@@ -170,6 +170,22 @@ session-safety and the end-to-end event → layout → activation → rendered-o
 JSON reports plus preview/render artifacts and exit 0 only when every step passes. Existing data
 roots must be copied/isolated for verification; the checks never touch camera originals.
 
+### Operator workspace acceptance
+
+The packaged app can exercise the operator workflow with a synthetic camera and isolated
+data (never a real camera or user library):
+
+```bash
+PHOTOBOOTH_DATA_ROOT=$(mktemp -d) "$APP/Contents/MacOS/InfiBooth" --operator-check "$(mktemp -d)"
+PHOTOBOOTH_DATA_ROOT=$(mktemp -d) "$APP/Contents/MacOS/InfiBooth" --operator-screenshot "$(mktemp -d)"
+```
+
+`--operator-check` drives the real Kivy workspace/controller through automatic and manual
+capture, selected-source retake, injected save failure + offline retry, completion and
+session cancellation, writing `operator-check.json`. `--operator-screenshot` writes native
+screenshots at 1280×800 and 1024×700. Both use a clearly synthetic camera; physical-camera
+evidence must be recorded separately against the exact artifact.
+
 ### In-app desktop editor check
 
 The packaged app can drive its real in-app layout editor headlessly (window opens, scripted GUI

@@ -1014,14 +1014,6 @@ class LayerRow(BoxLayout):
             color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
             width=dp(50), height=dp(23), font_size=FONT_TINY)
         actions.add_widget(self.lock_button)
-        actions.add_widget(_make_button(
-            'UP', lambda *_: self.editor.reorder_selected_layer(self.layer_id, +1),
-            color=screens.SHARE_COLOR, width=dp(38), height=dp(23),
-            font_size=FONT_TINY))
-        actions.add_widget(_make_button(
-            'DN', lambda *_: self.editor.reorder_selected_layer(self.layer_id, -1),
-            color=screens.SHARE_COLOR, width=dp(38), height=dp(23),
-            font_size=FONT_TINY))
         actions.add_widget(_label('', size_hint=(1, 1)))
         actions.add_widget(_LayerDragHandle(editor, layer.id))
         self.add_widget(actions)
@@ -1115,8 +1107,8 @@ class LayoutEditorScreen(screens.ColorScreen):
             'BACK', self.on_back, color=screens.HOME_COLOR, width=dp(60),
             height=CONTROL_HEIGHT))
         self.toolbar.add_widget(_label(
-            'FRAME EDITOR', height=TOOLBAR_HEIGHT, font_size=FONT_LARGE, bold=True,
-            color=_tint(ACCENT_COLOR), width=dp(116)))
+            'FRAMES', height=TOOLBAR_HEIGHT, font_size=FONT_NORMAL, bold=True,
+            color=_tint(ACCENT_COLOR), width=dp(64)))
         for text, callback, color, width in (
             ('+ PHOTO', self.on_add_photo, screens.CONFIRM_COLOR, dp(78)),
             ('+ IMAGE', self.on_add_image, screens.CONFIRM_COLOR, dp(82)),
@@ -1161,7 +1153,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def _build_left_pane(self):
         """Left: document identity, page settings, named layer list, file actions."""
-        pane = BoxLayout(orientation='vertical', size_hint=(0.25, 1),
+        pane = BoxLayout(orientation='vertical', size_hint=(0.28, 1),
                          spacing=dp(3), padding=(dp(3), dp(2)))
         self._panel_background(pane)
         self.state_label = _label('', height=dp(30), font_size=FONT_TINY,
@@ -1189,16 +1181,17 @@ class LayoutEditorScreen(screens.ColorScreen):
             'SET', self.on_apply_page, color=screens.HOME_COLOR, width=dp(42),
             height=dp(26), font_size=FONT_TINY))
         pane.add_widget(page_row)
-        preset_row = self._row(height=dp(28))
-        preset_row.add_widget(_make_button(
+        preset_grid = GridLayout(cols=2, size_hint_y=None, height=dp(56),
+                                 spacing=dp(3))
+        preset_grid.add_widget(_make_button(
             'STRIP 2x6', lambda *_: self.on_preset('strip'),
             color=screens.HOME_COLOR, width=dp(88), height=dp(26),
             font_size=FONT_TINY))
-        preset_row.add_widget(_make_button(
+        preset_grid.add_widget(_make_button(
             'FULL PAGE', lambda *_: self.on_preset('fullpage'),
             color=screens.HOME_COLOR, width=dp(82), height=dp(26),
             font_size=FONT_TINY))
-        pane.add_widget(preset_row)
+        pane.add_widget(preset_grid)
         dup_row = self._row(height=dp(26))
         self.dup_h_button = _make_button(
             'DUP H OFF', lambda *_: self.toggle_duplicate('h'),
@@ -1270,7 +1263,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def _build_canvas_pane(self):
         """Centre: live renderer proof, the existing EditorCanvas and view tools."""
-        pane = BoxLayout(orientation='vertical', size_hint=(0.44, 1),
+        pane = BoxLayout(orientation='vertical', size_hint=(0.40, 1),
                          spacing=dp(3))
         info = BoxLayout(size_hint=(1, None), height=dp(24), spacing=dp(6))
         self.canvas_info_label = _label('', font_size=FONT_TINY, height=dp(24))
@@ -1329,7 +1322,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def _build_right_pane(self):
         """Right: contextual inspector + selection arrange actions only."""
-        container = BoxLayout(orientation='vertical', size_hint=(0.31, 1),
+        container = BoxLayout(orientation='vertical', size_hint=(0.32, 1),
                               spacing=dp(3), padding=(dp(3), dp(2)))
         self._panel_background(container)
         scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)

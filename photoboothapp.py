@@ -28,8 +28,11 @@ _CAMERA_CHECK = '--camera-check' in sys.argv
 _RECOVERY_WRITE = '--recovery-check-write' in sys.argv
 _RECOVERY_READ = '--recovery-check-read' in sys.argv
 _LIVE_SESSION_CHECK = '--live-session-check' in sys.argv
+_OPERATOR_CHECK = '--operator-check' in sys.argv
+_OPERATOR_SCREENSHOT = '--operator-screenshot' in sys.argv
 if (_EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE
-        or _RECOVERY_READ or _LIVE_SESSION_CHECK):
+        or _RECOVERY_READ or _LIVE_SESSION_CHECK or _OPERATOR_CHECK
+        or _OPERATOR_SCREENSHOT):
     os.environ['KIVY_NO_ARGS'] = '1'
 
 
@@ -235,6 +238,11 @@ class PhotoboothApp(App):
         self._active_session = None
         self._session_tmp_directory = None
         self._capture_serial = 0
+        self._operator_format_idx = None
+        self._last_operator_capture = {
+            'running': False, 'source': None, 'capture_index': None,
+            'error': None,
+        }
         self._share_state = None
 
         # Create required directories
@@ -292,6 +300,16 @@ class PhotoboothApp(App):
         if _LIVE_SESSION_CHECK:
             self._requested_screen = ScreenMgr.START
             self._requested_kwargs = {}
+        if _OPERATOR_CHECK or _OPERATOR_SCREENSHOT:
+            self._requested_screen = ScreenMgr.OPERATOR_WORKSPACE
+            self._requested_kwargs = {}
+        # Normal operator launch: always the workspace. Camera absence is shown there
+        # (authoring/history/saving stay available); disk-critical keeps maintenance.
+        if not (_EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE
+                or _RECOVERY_READ or _LIVE_SESSION_CHECK):
+            if not self.is_disk_space_critical():
+                self._requested_screen = ScreenMgr.OPERATOR_WORKSPACE
+                self._requested_kwargs = {}
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -310,6 +328,7 @@ class PhotoboothApp(App):
         # such as the desktop layout editor need a real parent size.
         self.sm.size = Window.size
         Window.bind(size=self._on_window_size_changed)
+        Window.bind(on_request_close=self._on_request_close)
         if _EDITOR_CHECK:
             self._editor_check_dir = _editor_check_output_dir()
             Clock.schedule_once(self._start_editor_check, 0.8)
@@ -326,6 +345,12 @@ class PhotoboothApp(App):
         if _LIVE_SESSION_CHECK:
             self._live_session_check_dir = _editor_check_output_dir('--live-session-check')
             Clock.schedule_once(self._start_live_session_check, 1.0)
+        if _OPERATOR_CHECK:
+            self._operator_check_dir = _editor_check_output_dir('--operator-check')
+            Clock.schedule_once(self._start_operator_check, 1.0)
+        if _OPERATOR_SCREENSHOT:
+            self._operator_screenshot_dir = _editor_check_output_dir('--operator-screenshot')
+            Clock.schedule_once(self._start_operator_screenshots, 1.0)
         quit_after = os.environ.get('PHOTOBOOTH_AUTO_QUIT_SECONDS', '').strip()
         if quit_after:
             try:
@@ -337,6 +362,28 @@ class PhotoboothApp(App):
     def _on_window_size_changed(self, window, size):
         if getattr(self, 'sm', None) is not None:
             self.sm.size = size
+
+    def _start_operator_screenshots(self, dt):
+        try:
+            from libs.operator_screenshot_mode import run_operator_screenshots
+            run_operator_screenshots(self, self._operator_screenshot_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: operator screenshots failed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+            Clock.schedule_once(lambda _dt: self.stop(), 0.3)
+
+    def _start_operator_check(self, dt):
+        Logger.info('PhotoboothApp: starting operator workspace fake-camera check in %s',
+                    self._operator_check_dir)
+        try:
+            from libs.operator_check_mode import run_operator_check
+            run_operator_check(self, self._operator_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: operator check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+            Clock.schedule_once(lambda _dt: self.stop(), 0.3)
 
     def _start_live_session_check(self, dt):
         Logger.info('PhotoboothApp: starting live session check in %s', self._live_session_check_dir)
@@ -418,6 +465,7 @@ class PhotoboothApp(App):
                 Logger.warning('PhotoboothApp: shutdown snapshot failed: %s', exc)
 
             cleanup_steps = (
+                ('operator workspace', getattr(self, '_shutdown_operator_workspace', None)),
                 ('active session', getattr(self, 'abandon_active_session', None)),
                 ('ringled', getattr(getattr(self, 'ringled', None), 'clear', None)),
                 ('delivery worker', getattr(getattr(self, 'delivery_worker', None), 'stop', None)),
@@ -581,6 +629,54 @@ class PhotoboothApp(App):
             Logger.info('PhotoboothApp: reloaded %s layouts', len(self.print_formats))
         except Exception as exc:
             Logger.warning('PhotoboothApp: could not reload layouts: %s', exc)
+
+    def _shutdown_operator_workspace(self):
+        if getattr(self, 'sm', None) is None:
+            return
+        screen = self.sm.get_screen(ScreenMgr.OPERATOR_WORKSPACE)
+        controller = getattr(screen, 'controller', None)
+        if controller is not None:
+            controller.close()
+        view = getattr(screen, '_capture_view', None)
+        if view is not None:
+            try:
+                view.on_exit()
+            except Exception:
+                pass
+
+    def _on_request_close(self, *args):
+        """One loss-prevention boundary for window close and Cmd+Q."""
+        if getattr(self, 'sm', None) is None:
+            return False
+        screen = self.sm.current_screen
+        handler = getattr(screen, '_on_request_close', None)
+        if callable(handler):
+            return bool(handler(*args))
+        if self.sm.current == ScreenMgr.LAYOUT_EDITOR:
+            model = getattr(screen, 'model', None)
+            if model is not None and getattr(model, 'dirty', False):
+                screen.set_status('Unsaved frame changes: save or use Back before quitting.',
+                                  error=True)
+                screen._confirm_if_dirty(lambda: Clock.schedule_once(lambda _dt: self.stop(), 0))
+                return True
+        if self.sm.current == ScreenMgr.EVENT_EDITOR:
+            checker = getattr(screen, 'has_unsaved_changes', None)
+            if callable(checker) and checker():
+                screen.set_status('Unsaved event changes: save or use Back before quitting.',
+                                  error=True)
+                screen._confirm_if_unsaved(lambda: Clock.schedule_once(lambda _dt: self.stop(), 0))
+                return True
+        return False
+
+    def operator_reload_layouts(self):
+        self.reload_layouts()
+
+    def get_operator_selected_event_id(self):
+        return (getattr(self, '_operator_selected_event_id', None)
+                or (getattr(self, 'active_event', None) or {}).get('id'))
+
+    def return_to_operator_workspace(self):
+        self.transition_to(ScreenMgr.OPERATOR_WORKSPACE)
 
     def open_layout_from_event_setup(self, filename=None):
         """Edit-layout action from the native event screen.
@@ -1054,6 +1150,160 @@ class PhotoboothApp(App):
             self._active_session = None
             self._session_tmp_directory = None
 
+    # -- operator workspace adapters ---------------------------------------
+
+    def get_operator_capture_mode(self):
+        from libs.operator_preferences import read_capture_mode
+        return read_capture_mode(app_paths.config_path())
+
+    def set_operator_capture_mode(self, mode):
+        from libs.operator_preferences import write_capture_mode
+        return write_capture_mode(app_paths.config_path(), mode)
+
+    def operator_select_event(self, event_id):
+        """Intentionally activate the event chosen in the operator workspace."""
+        if self.has_active_session():
+            raise RuntimeError('Finish or cancel the current session before changing events.')
+        if self.event_store is None:
+            raise RuntimeError('Event storage is unavailable.')
+        self.event_store.set_active_event_id(event_id)
+        self.refresh_active_event()
+        self.reload_layouts()
+        return self.active_event
+
+    def operator_begin_session(self, format_idx):
+        """Start a session and freeze the exact layout contents for its lifetime."""
+        session = self.start_session(format_idx)
+        template = self.print_formats[format_idx]
+        try:
+            from libs.operator_session import freeze_layout_for_session
+            freeze_layout_for_session(session, app_paths.templates_dir() / template.get_filename())
+        except Exception:
+            try:
+                self.abandon_active_session()
+            except Exception:
+                Logger.exception('PhotoboothApp: could not abandon unfrozen operator session')
+            raise
+        self._operator_format_idx = int(format_idx)
+        return session
+
+    def operator_capture(self, session, source):
+        """Start exactly one unique physical capture for a logical source."""
+        if session is not self._active_session or session.status != 'active':
+            raise RuntimeError('No active operator session owns this capture.')
+        if self.has_background_processes():
+            raise RuntimeError('A capture operation is already running.')
+        source = int(source)
+        if source < 0:
+            raise ValueError('source must be non-negative')
+        format_idx = self._operator_format_idx
+        if format_idx is None:
+            raise RuntimeError('No operator format is active.')
+        aspect_ratio = self.get_format_aspect_ratio(format_idx)
+        flash_callback = self.ringled.flash if self.ringled else None
+        serial = self._capture_serial
+        self._capture_serial += 1
+        output_name = os.path.join(self._session_tmp_directory, f'capture-{serial:02d}.jpg')
+        preserve_original_path = session.next_original_path(serial)
+        generation = session.generation
+        self._last_operator_capture = {
+            'running': True, 'source': source, 'capture_index': None, 'error': None,
+        }
+        self._start_background_process(
+            'shot', self._operator_capture_shot, session, generation, serial, source,
+            output_name, aspect_ratio, flash_callback, preserve_original_path,
+        )
+
+    def _operator_capture_shot(self, session, generation, serial, source, output_name,
+                               aspect_ratio, flash_callback, preserve_original_path):
+        try:
+            self._capture_shot(
+                session, generation, serial, output_name, aspect_ratio, flash_callback,
+                preserve_original_path, source=source)
+            self._last_operator_capture.update({
+                'capture_index': max(0, len(session.data.get('captures') or []) - 1),
+                'error': None,
+            })
+        except Exception as exc:
+            self._last_operator_capture['error'] = str(exc) or exc.__class__.__name__
+            raise
+        finally:
+            self._last_operator_capture['running'] = False
+
+    def operator_capture_state(self):
+        state = self._get_process_state()
+        last = dict(getattr(self, '_last_operator_capture', {}) or {})
+        running = bool(last.get('running'))
+        if state.get('kind') == 'shot' and state.get('finished_at') is None and self.has_background_processes():
+            running = True
+        error = state.get('error') if state.get('kind') == 'shot' else None
+        return {
+            'running': running,
+            'error': error or last.get('error'),
+            'capture_index': last.get('capture_index'),
+            'source': last.get('source'),
+        }
+
+    def operator_select_paths(self, session):
+        paths = session.selection_paths()
+        return [str(path) for path in paths]
+
+    def operator_finish_session(self, session, output_paths=None):
+        """Render frozen layout from current selections and commit once; retry-safe.
+
+        On failure the active session, captures and selections remain intact.
+        """
+        if session is not self._active_session or session.status != 'active':
+            raise RuntimeError('No active session is available to finish.')
+        if session.layout_path() is None:
+            raise RuntimeError('The session has no frozen layout to render.')
+        if not session.selection_paths():
+            raise RuntimeError('No captured photos are selected for rendering.')
+        from libs.operator_session import render_frozen_collage
+
+        staging = session.output_path('collage.tmp.jpg')
+        try:
+            render_frozen_collage(session, staging, for_print=True)
+            target = session.output_path('collage.jpg')
+            os.replace(staging, target)
+            for sidecar in (staging.with_name(staging.stem + '_small.jpg'),
+                            staging.with_name(staging.stem + '_print.jpg')):
+                try:
+                    if sidecar.exists():
+                        sidecar.unlink()
+                except OSError:
+                    pass
+            session.add_output('collage', target)
+            session.complete()
+        except Exception:
+            try:
+                if os.path.exists(staging):
+                    os.unlink(staging)
+            except OSError:
+                pass
+            raise
+        self._share_state = self._build_share_state(session)
+        self.last_saved_session_directory = str(session.directory)
+        outputs = [dict(entry) for entry in session.data.get('outputs') or []]
+        session_id = session.id
+        self._active_session = None
+        self._session_tmp_directory = None
+        self._operator_format_idx = None
+        self._capture_serial = 0
+        self._apply_pending_layout_reload()
+        return {'session_id': session_id, 'outputs': outputs,
+                'share_state': self._share_state}
+
+    def operator_cancel_session(self, session):
+        if session is not self._active_session:
+            return False
+        if self.has_background_processes():
+            raise RuntimeError('Settle the running capture before cancelling.')
+        self.abandon_active_session()
+        self._operator_format_idx = None
+        self._capture_serial = 0
+        return True
+
     def retake_session(self, format_idx):
         """A review-screen retake starts a fresh session; prior originals stay on disk."""
         state = getattr(self, '_share_state', None) or {}
@@ -1068,7 +1318,7 @@ class PhotoboothApp(App):
         return self.start_session(format_idx)
 
     def _capture_shot(self, session, generation, serial, output_name, aspect_ratio, flash_fn,
-                      preserve_original_path):
+                      preserve_original_path, source=None):
         # A stale capture must not reach the camera or promote its frame anywhere.
         session.guard(generation)
         self.devices.capture(
@@ -1082,9 +1332,17 @@ class PhotoboothApp(App):
             working_target = session.next_working_path(serial)
             os.makedirs(os.path.dirname(working_target), exist_ok=True)
             shutil.copy2(output_name, working_target)
-            session.add_capture(preserve_original_path, working_target)
+            if source is None:
+                session.add_capture(preserve_original_path, working_target)
+            else:
+                session.add_capture(preserve_original_path, working_target,
+                                    source=int(source), take=int(serial) + 1)
+                capture_index = len(session.data.get('captures') or []) - 1
+                session.set_source_selection(int(source), capture_index)
         except Exception as exc:
-            Logger.warning('PhotoboothApp: could not register capture in session: %s', exc)
+            # A capture is not durable/successful until manifest registration succeeds.
+            Logger.error('PhotoboothApp: could not register capture in session: %s', exc)
+            raise
 
     def _current_tmp_directory(self):
         return getattr(self, '_session_tmp_directory', None) or self.tmp_directory

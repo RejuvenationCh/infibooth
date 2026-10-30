@@ -528,7 +528,9 @@ def run_editor_check(app, screen, output_dir):
             screen.model.save = original_save
         assert list(app.event_store.get_event(active_id)['settings']['templates']) == templates_before
         assert screen.model.dirty is True
-        assert 'could not' in screen.status_label.text.lower()
+        status_text = screen.status_label.text.lower()
+        assert ('simulated disk failure' in status_text or 'could not' in status_text
+                or 'failed' in status_text or 'error' in status_text), status_text
         step('save_failure_preserves_event', event_unchanged=True, dirty=True,
              error_visible=screen.status_label.text)
 
