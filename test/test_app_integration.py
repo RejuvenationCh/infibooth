@@ -676,3 +676,21 @@ def test_init_delivery_uses_durable_outbox_across_restarts(tmp_path, monkeypatch
     jobs = app.delivery_outbox.jobs()
     assert any(job['id'] == entry['id'] for entry in jobs)
     assert any(state == 'queued' for entry in jobs for state in [entry.get('state')])
+
+
+def test_share_state_refreshes_stale_lan_address(monkeypatch):
+    import libs.sharing
+
+    monkeypatch.setattr(libs.sharing, 'build_lan_share_url', lambda port: 'http://10.0.0.99:5000')
+    app = make_app(_share_state={
+        'url': 'http://10.0.0.10:5000/s/token123456789',
+        'kind': 'local',
+        'token': 'token123456789',
+        'session_id': 'a' * 32,
+    })
+
+    state = app.get_share_state()
+
+    assert state['url'] == 'http://10.0.0.99:5000/s/token123456789'
+    assert state['kind'] == 'local'
+    assert app._share_state['url'] == state['url']

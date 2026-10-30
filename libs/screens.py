@@ -2625,6 +2625,22 @@ class ReviewScreen(ColorScreen):
         self._save_collage()
         if hasattr(self, 'qr_popup') and self.qr_popup.parent:
             return
+        if self.app.has_pending_photo_tasks():
+            # The guest link only exists after the session is saved; wait instead of
+            # showing a misleading "not configured" popup.
+            Clock.schedule_interval(self._open_share_when_saved, 0.2)
+            return
+        self._open_share_popup()
+
+    def _open_share_when_saved(self, dt):
+        if self.app.has_pending_photo_tasks():
+            return True
+        self._open_share_popup()
+        return False
+
+    def _open_share_popup(self):
+        if hasattr(self, 'qr_popup') and self.qr_popup.parent:
+            return
         self.qr_popup = QRCodePopup(share_state=self.app.get_share_state(), on_dismiss=self._dismiss_qr_popup)
         self.layout.add_widget(self.qr_popup)
 

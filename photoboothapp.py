@@ -351,14 +351,28 @@ class PhotoboothApp(App):
     def get_share_state(self):
         """Guest link state for the review/share popup; never fake a configured link."""
         state = getattr(self, '_share_state', None)
-        if state:
-            return dict(state)
-        return {
-            'url': None,
-            'kind': 'unconfigured',
-            'session_id': None,
-            'reason': self.t('qr.unavailable'),
-        }
+        if not state:
+            return {
+                'url': None,
+                'kind': 'unconfigured',
+                'session_id': None,
+                'reason': self.t('qr.unavailable'),
+            }
+        state = dict(state)
+        if state.get('url') and state.get('kind') == 'local' and state.get('token'):
+            # A LAN address can change (Wi-Fi switch/DHCP); rebuild the same token's link.
+            try:
+                from libs.sharing import build_lan_share_url, session_share_url
+                base = build_lan_share_url(self.WEB_PORT)
+                if base:
+                    fresh = session_share_url(base, state['token'])
+                    if fresh != state['url']:
+                        Logger.info('PhotoboothApp: refreshed LAN share link after address change')
+                        state['url'] = fresh
+                        self._share_state = dict(state)
+            except Exception as exc:
+                Logger.debug('PhotoboothApp: LAN share link refresh failed: %s', exc)
+        return state
 
     def _build_devices(self):
         """Single construction path so camera selection is preserved everywhere."""
