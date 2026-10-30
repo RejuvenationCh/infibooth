@@ -940,7 +940,10 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         # Kivy's 800x600 default otherwise lets the session column overlap setup.
         Window.minimum_width = 1024
         Window.minimum_height = 700
-        Window.size = (max(Window.width, 1024), max(Window.height, 700))
+        # Kivy's size getter uses drawable pixels on Retina, but its setter
+        # accepts native window points. Preserve the native units on re-entry.
+        width, height = Window.system_size
+        Window.size = (max(width, 1024), max(height, 700))
         from libs.operator_capture import OperatorCaptureController
         if self.controller is None:
             self.controller = OperatorCaptureController(self.app, Clock)

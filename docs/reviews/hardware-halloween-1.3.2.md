@@ -43,10 +43,17 @@ The default 800x600 window let fixed-height controls overlap setup. Workspace
 entry expands to at least 1024x700 and sets that native minimum; larger window
 sizes remain unchanged. These sizes were the existing verified layout target.
 
-Seven native regressions were observed failing first (three button handlers,
+Eight native regressions were observed failing first (three button handlers,
 including idle/active Edit frame; countdown preview, upcoming number and
-minimum window). They passed after the scoped fixes. Independent narrow
+minimum window, plus Retina re-entry). They passed after the scoped fixes. Independent narrow
 review found no actionable issues; 70 focused tests passed, 7 artifact-gated skipped.
+
+A first 1.3.2 native run exposed a Retina sizing error in the minimum-size fix:
+Kivy reads drawable pixels through width/height but accepts native points through
+the size setter. The policy now reads system_size (native points), preserving
+larger windows across re-entry. A density2 regression was observed RED (1280
+points grew to5120 after two entries) before the fix. The intermediate build
+f1072ad is superseded; only the corrected build is delivered.
 
 ## Final 1.3.2 artifact evidence
 

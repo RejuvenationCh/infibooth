@@ -327,3 +327,38 @@ def test_automatic_countdown_labels_the_upcoming_photo(workspace):
     screen._capture_view._refresh()
     assert screen.controller.phase == 'countdown'
     assert screen._capture_view.overlay_label.text.startswith('Photo 2\n')
+
+
+def test_operator_reentry_preserves_retina_window_points(workspace, monkeypatch):
+    import libs.operator_workspace as module
+    app, clock, screen = workspace
+
+    class RetinaWindow:
+        # Kivy: system_size is native points; width/height and size getter are
+        # drawable pixels, while assigning size accepts native points.
+        system_size = (1280, 800)
+        minimum_width = 0
+        minimum_height = 0
+
+        @property
+        def width(self):
+            return self.system_size[0] * 2
+
+        @property
+        def height(self):
+            return self.system_size[1] * 2
+
+        @property
+        def size(self):
+            return (self.width, self.height)
+
+        @size.setter
+        def size(self, value):
+            self.system_size = tuple(value)
+
+    window = RetinaWindow()
+    monkeypatch.setattr(module, 'Window', window)
+    monkeypatch.setattr(screen, '_show_capture', lambda: None)
+    screen.on_entry()
+    screen.on_entry()
+    assert window.system_size == (1280, 800)
