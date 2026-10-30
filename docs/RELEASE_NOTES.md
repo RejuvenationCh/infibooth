@@ -17,13 +17,14 @@ editor capabilities; native Events, Sessions and Camera views; camera absence al
 authoring and saving completed sessions, and there is no webcam fallback. No
 browser/webview; no sharing/video/GIF/AI/printing expansion.
 
-Release artifacts (built from clean HEAD `8f6d02b`,
-`8f6d02bffbddaa094d7d16582570dfb165ea7fc1`; tree clean):
+Release artifacts (built from clean HEAD `45cc40b` —
+`45cc40b02e3713ac645096095fcb3015f628539e`, the final idle-capture
+button/frame-count fix plus refreshed screenshots; tree clean):
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `InfiBooth-1.3.0-arm64.dmg` | 107,438,173 bytes (102 MB) | `44cfe0ccd3dc234518c14216e99400af182721eb64f56b9ddec5ac7a8e3a4651` |
-| `InfiBooth-1.3.0-arm64.zip` | 97,730,186 bytes (93 MiB) | `2bd7e0b91f6ff8053135b6967cd3eb2b6dab01887663f98960784b31e8441cd1` |
+| `InfiBooth-1.3.0-arm64.dmg` | 107,436,752 bytes (102 MB) | `ac88990490a624df8c92e844703c3df5fac7015f448bd13af6f112bc7186db1e` |
+| `InfiBooth-1.3.0-arm64.zip` | 97,729,967 bytes (93 MiB) | `dd36f0ffa9c15fcfc47e99d92fff11f7c77a0b776572fbbaf04623f9d8ac3f1e` |
 | `InfiBooth.app` (built, not distributed directly) | 220 MB | bundle inside the DMG/ZIP |
 
 Also in `dist/`: `InfiBooth-1.3.0-arm64-SHA256SUMS.txt`, stable `SHA256SUMS`,
@@ -31,9 +32,9 @@ versioned + generic `build-metadata.json`, `InfiBooth-1.3.0-arm64-signing.txt`.
 `shasum -a 256 -c` passed for both archives.
 
 Embedded provenance: `CFBundleShortVersionString`/`CFBundleVersion` = 1.3.0,
-`InfiBoothBuildID` = 8f6d02b, `CFBundleIdentifier` = local.photobooth.app, icon
-`InfiBooth.icns`; metadata records build id 8f6d02b, git commit
-`8f6d02bffbddaa094d7d16582570dfb165ea7fc1` (clean), Python 3.12.14 arm64,
+`InfiBoothBuildID` = 45cc40b, `CFBundleIdentifier` = local.photobooth.app, icon
+`InfiBooth.icns`; metadata records build id 45cc40b, git commit
+`45cc40b02e3713ac645096095fcb3015f628539e` (clean), Python 3.12.14 arm64,
 PyInstaller 6.22.3 + hooks 2026.9, macOS 27.0.1 and the dependency versions.
 The operator modules (`operator_workspace`, `operator_capture`, `operator_session`,
 `operator_views`, `operator_check_mode`, `operator_screenshot_mode`,
@@ -50,7 +51,9 @@ offline, cancel; no physical camera or user data), `--operator-screenshot DIR`
 `--editor-check DIR` and `--desktop-check DIR`. Local packaging evidence:
 `--operator-check` from a copy outside the checkout exited 0 with `"ok": true`
 (3-capture auto session, retake with old originals unchanged, 600x1800 offline
-save retry, manual session, cancel) and `--operator-screenshot` exited 0 with both
+save retry, manual session, cancel); this final build also enables
+Start sequence/Capture-first in idle using the selected frame's real capture count
+and ships refreshed operator-workspace screenshots and `--operator-screenshot` exited 0 with both
 PNG sizes plus `operator-screenshots.json`. These synthetic runs are packaging
 evidence, not the operator acceptance report.
 

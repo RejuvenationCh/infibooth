@@ -120,7 +120,7 @@ metadata, icon presence, resource/data allowlists, absence of real-photo hashes 
 private config, checksums, DMG integrity and no source-checkout linkage in Mach-O
 load commands.
 
-### Operator-workspace build (InfiBooth 1.3.0, code HEAD `8f6d02b`)
+### Operator-workspace build (InfiBooth 1.3.0, final code HEAD `45cc40b`)
 
 - `libs/version.py` is bumped to `APP_VERSION = '1.3.0'` and remains the single
   source used by the runtime app, the spec, and the build/DMG scripts; plist
@@ -133,21 +133,24 @@ load commands.
 - The bundle allowlist is unchanged. Tests assert that no prototype, test, reference,
   screenshot, DCIM/log or private user data is bundled, and that no real-photo hashes
   from the local library appear in the artifact.
-- Built from clean HEAD `8f6d02b` (`8f6d02bffbddaa094d7d16582570dfb165ea7fc1`):
-  `build_app.sh` → exit 0 (220 MB app, version 1.3.0, build id 8f6d02b, icon and
+- Built from clean HEAD `45cc40b` (`45cc40b02e3713ac645096095fcb3015f628539e`, final
+  idle-capture/Start-sequence frame-count fix + refreshed screenshots):
+  `build_app.sh` → exit 0 (220 MB app, version 1.3.0, build id 45cc40b, icon and
   plist verified); `sign_app.sh` → exit 0 (ad-hoc, `codesign --verify --deep
   --strict` pass, `spctl --assess` rejected, notarization pending);
-  `build_dmg.sh` → exit 0 with `InfiBooth-1.3.0-arm64.dmg` 107,438,173 bytes,
-  `InfiBooth-1.3.0-arm64.zip` 97,730,186 bytes and SHA-256 values
-  `44cfe0cc…e3a4651` / `2bd7e0b9…e8441cd1` (`shasum -c` OK). The DMG was mounted
+  `build_dmg.sh` → exit 0 with `InfiBooth-1.3.0-arm64.dmg` 107,436,752 bytes,
+  `InfiBooth-1.3.0-arm64.zip` 97,729,967 bytes and SHA-256 values
+  `ac889904…186db1e` / `dd36f0ff…8ac3f1e` (`shasum -c` OK). The DMG was mounted
   read-only (`InfiBooth.app`, `Applications -> /Applications`, Read Me), writes
   rejected, and the packaged `--self-test` from the mounted image with a fresh
   `PHOTOBOOTH_DATA_ROOT` returned `ok: true`.
 - Packaged acceptance flags in this build: `--operator-check DIR` (synthetic
   fake-camera workflow) and `--operator-screenshot DIR` (native 1280x800/1024x700
   screenshots), alongside `--self-test`, `--editor-check DIR`, `--desktop-check DIR`.
-  A local synthetic run of `--operator-check` from a copy outside the checkout
-  exited 0 with `"ok": true`; `--operator-screenshot` exited 0 with both PNG sizes.
+  Final-artifact synthetic runs: `--operator-check` from a copy outside the checkout
+  exited 0 with `"ok": true` (3-capture auto session, retake with old originals
+  unchanged, 600x1800 offline save retry, manual session, cancel);
+  `--operator-screenshot` exited 0 with both PNG sizes.
 - Tests at this HEAD: full safe suite **1207 passed, 30 skipped**; packaging tests
   **24 passed** (release-artifact checks active). Physical Sony was not rerun for
   this artifact (camera not detected); hardware acceptance is separate evidence.
