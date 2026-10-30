@@ -73,3 +73,57 @@ Through `run-photobooth.command` with the Sony attached:
 - Sony USB Streaming (UVC) mode — intentionally separate, never used for stills.
 - Optional CUPS printing, USB export to a real stick, Intel Mac, packaged `.app`.
 - Long preview stability (thermal/USB), sleep/wake, Local Network permission prompts on a fresh launch.
+
+## Distribution-milestone re-verification (2026-10-30 21:05–21:15, USB `usb:001,001`)
+
+The user reconnected the camera for the distribution milestone. Same worktree/HEAD
+`49b5771`, same `config.ini` (`BACKEND=gphoto2`, `MODEL=Sony ZV-E10 (Control)`, blank
+`PORT`). USB port changed vs the earlier session (`usb:003,001` -> `usb:001,001`) and the
+blank `PORT` + model matching still selected the camera. Commands/outputs:
+
+```
+$ .venv/bin/python tools/camera_check.py --backend gphoto2
+python-gphoto2: available / libgphoto2: 2.5.34
+camera: Sony ZV-E10 (Control) at usb:001,001          (exit 0, no shutter)
+
+$ .venv/bin/python tools/camera_check.py --backend gphoto2       --model "Sony ZV-E10 (Control)" --capture-output "$(mktemp -d)/still.jpg"
+captured: /tmp/zve10-verify.16FgEu/still.jpg (1037430 bytes)
+selected backend: gphoto2 / model: Sony ZV-E10 (Control) / port: usb:001,001   (exit 0)
+
+$ (same command again on the existing path)          -> exit 3, file unchanged, no shutter
+```
+
+Physical evidence from this run:
+
+- USB: `ioreg` reports Sony `ZV-E10`, `idVendor` 1356 (0x054C), `idProduct` 3479 (0x0D97),
+  USB serial `D036806FBEB7`, USB 2.0 (480 Mbit/s). PTP summary: `ZV-E10`, Version 2.02,
+  serial `00000000000000003285284007323319`, Sony PTP Extensions.
+- Raw liveview: 3 consecutive preview JPEGs 63,407 / 63,299 / 63,286 bytes, decoded
+  1024x680, `close()` ok (no shutter).
+- Still: one shutter release via `tools/camera_check.py`; temp file 1,037,430 bytes,
+  baseline JPEG `3008x2000`, SOI/EOI valid, decoded `(2000, 3008, 3) uint8`. Camera
+  `imagesize` is `Small` (Large/Medium/Small setting), hence ~6 MP; camera setting not
+  changed. This PC-Remote transfer carried 0 EXIF keys (earlier session's still reported
+  Make/Model; not re-investigated). One shot was recorded on the camera card by PC Remote
+  and not deleted.
+- Selection + release through the app stack: explicit config settings and
+  `CameraSettings(backend='auto')` both produced `backend=gphoto2`,
+  `model=Sony ZV-E10 (Control)`, `port=usb:001,001`, `camera_ok=True`; `close()` ->
+  `released=True restart_required=False`; a subsequent reopen succeeded.
+- Busy/open-elsewhere (safe, no kill): holder process opened the camera for 8 s; a second
+  `DeviceUtils` attempt failed with `CameraBackendError`: "Could not claim the USB device
+  (-53). Close other applications using the camera (Sony Imaging Edge, Photos, PTPCamera),
+  check the USB cable, then retry. A busy or disconnected selected camera is never replaced
+  by the built-in webcam." Holder closed cleanly and a reopen then succeeded.
+
+Tool UX bug found (not a camera-backend bug, no edit made): camera_check errors printed via
+`print(..., file=sys.stderr)` are invisible on a CLI because importing the camera stack lets
+Kivy replace `sys.stderr` with `kivy.logger.ProcessingStream`; the overwrite refusal still
+returns exit 3 and leaves the file untouched, but the `error:` text is swallowed. Reported
+to Lead with a one-line fix proposal (`sys.__stderr__`).
+
+Remaining gaps after this run: packaged `dist/InfiBooth.app` detection/release with an
+isolated `PHOTOBOOTH_DATA_ROOT` (scheduled with Lead); packaged-app busy message; physical
+unplug/replug during preview/capture (requires user coordination, not attempted); phone LAN
+QR scan; AVFoundation webcam/UVC + TCC permission; USB export/printer/Intel; soak/thermal.
+No product code changed during this re-verification.
