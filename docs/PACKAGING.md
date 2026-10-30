@@ -47,15 +47,28 @@ cd /path/to/py-photobooth-simple-macos
 bash packaging/build_app.sh
 ```
 
-Output: `dist/InfiBooth.app` (git-ignored, about 220 MB, arm64, ad-hoc signed by
-PyInstaller with no Developer ID). The script checks that the interpreter exists,
-that PyInstaller is installed, removes stale `packaging/build`/`dist/InfiBooth.app`,
-runs `python -m PyInstaller --noconfirm --clean packaging/PhotoBooth.spec`, then
-verifies the executable exists and prints its architecture.
+Output: `dist/InfiBooth.app` (git-ignored, about 220 MB, arm64). The script checks
+that the interpreter and PyInstaller exist, removes only its own stale build
+outputs, regenerates the icon if it is missing, writes
+`dist/build-metadata.json` (version, build ID, git commit, Python/PyInstaller/
+dependency versions, build time), runs `python -m PyInstaller --noconfirm --clean
+packaging/PhotoBooth.spec`, then verifies the executable, the Info.plist version
+and build ID and the bundled icon before printing its architecture.
 
-`packaging/PhotoBooth.spec` is the source of truth for bundled data, the windowed
-`BUNDLE` layout, the Info.plist camera/local-network usage strings, and the custom
-runtime hook.
+Version and build identity are single-sourced in `libs/version.py`:
+`APP_VERSION` (currently `1.2.0`) and `PHOTOBOOTH_BUILD_ID` → `git describe
+--always --dirty`. `packaging/PhotoBooth.spec` bundles that metadata, the windowed
+`BUNDLE` layout, the `InfiBooth.icns` entry, the Info.plist camera/local-network
+usage strings and the custom runtime hook. The generated
+`assets/icons/InfiBooth.icns` / `InfiBooth-source.png` are original artwork from
+`packaging/make_icon.py` (deep-navy/gold palette, no third-party icon).
+
+After the app build, produce the signed release package:
+
+```bash
+bash packaging/sign_app.sh     # real Developer ID if configured, else ad-hoc + honest status
+bash packaging/build_dmg.sh    # DMG + app ZIP + SHA-256 checksums, mounted read-only self-test
+```
 
 ## Run
 
@@ -69,6 +82,43 @@ A local build is not quarantined, so Gatekeeper does not block it. No Terminal,
 browser, or development venv is needed; the booth window starts directly and the
 Flask sharing server still starts for guest downloads. The `run-photobooth.command`
 launcher remains the source-checkout development path.
+
+## Distribution package (versioned DMG, checksums, signing status)
+
+`packaging/build_dmg.sh` produces the copy-to-Applications DMG and the checksums:
+
+```
+dist/InfiBooth-1.2.0-arm64.dmg
+dist/InfiBooth-1.2.0-arm64.zip
+dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt   (+ dist/SHA256SUMS)
+dist/InfiBooth-1.2.0-arm64-signing.txt
+dist/build-metadata.json
+```
+
+The DMG contains `InfiBooth.app`, an `Applications` shortcut and a short
+`Read Me.txt`. The script mounts the DMG `-nobrowse -readonly`, checks those
+contents, and runs the packaged app's headless `--self-test` from the mounted
+image with a fresh `PHOTOBOOTH_DATA_ROOT`, which proves the bundle also works from
+a read-only location. It then writes SHA-256 checksums for the DMG and ZIP and
+detaches the image. Only its own staging/artifact files are replaced.
+
+`packaging/sign_app.sh` detects configured credentials honestly
+(`security find-identity -v -p codesigning`, `PHOTOBOOTH_CODESIGN_IDENTITY`): a
+real "Developer ID Application" identity is used with hardened runtime and
+timestamp; otherwise the app is re-signed **ad-hoc for local integrity only**, and
+`codesign --verify --deep --strict` plus the informational `spctl --assess` result
+are recorded in the signing-status file. Notarization only runs with a Developer ID
+signature and `PHOTOBOOTH_NOTARY_PROFILE` (`notarytool submit --wait` + `stapler
+staple`/`validate`). Gatekeeper is never disabled, quarantine is never stripped,
+no `sudo` is used. On this machine only a local self-signed identity exists, so
+Developer ID signing and notarization remain external, pending actions — see
+[RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+Release artifact tests in `test/test_packaging.py` skip until
+`dist/build-metadata.json` exists (i.e. the final GO rebuild), then verify version
+metadata, icon presence, resource/data allowlists, absence of real-photo hashes and
+private config, checksums, DMG integrity and no source-checkout linkage in Mach-O
+load commands.
 
 ### Desktop event/editor acceptance checks
 
@@ -118,6 +168,17 @@ PHOTOBOOTH_DATA_ROOT=$(mktemp -d) \
 
 The entry point disables Kivy's own argument parsing for this flag internally, so no
 environment variable is required.
+
+Other headless acceptance flags available from the packaged app (all with an
+isolated `PHOTOBOOTH_DATA_ROOT` when testing existing libraries):
+
+- `--editor-check DIR` — drives the real layered editor and writes report/render artifacts.
+- `--desktop-check DIR` — event creation/settings/assignment, preflight and rendered-output match.
+- `--camera-check DIR` — camera diagnostics (camera-eng runs this with the physical Sony).
+- `--recovery-check-write DIR` then a **fresh process** `--recovery-check-read DIR` with the same
+  data root — interrupted-save/recovery check (the write step exits abruptly on purpose).
+- `PHOTOBOOTH_AUTO_QUIT_SECONDS=5` — clean quit/restart checks; `PHOTOBOOTH_NO_DIALOG=1` — headless
+  second-instance checks. These are verification aids, not normal user settings.
 
 ## Final verification (InfiBooth, audit-fix build)
 

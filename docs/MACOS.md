@@ -156,31 +156,40 @@ is described next and in detail in [PACKAGING.md](PACKAGING.md).
 
 ## Packaged `.app`
 
-A self-contained local app can be built and run without the checkout, the dev
-`.venv`, or a Homebrew Python (unsigned and not notarized; local use only):
+A self-contained local app can be built without the checkout, the dev `.venv`, or
+a Homebrew Python (`InfiBooth.app`, arm64; ad-hoc signed locally, not notarized):
 
 ```bash
 .venv/bin/python -m pip install -r requirements-packaging.txt
-bash packaging/build_app.sh          # -> dist/InfiBooth.app (arm64, ~220 MB)
-open dist/InfiBooth.app
+bash packaging/build_app.sh          # -> dist/InfiBooth.app (version/build metadata + icon)
+bash packaging/sign_app.sh           # Developer ID if configured, else ad-hoc + honest status
+bash packaging/build_dmg.sh          # -> dist/InfiBooth-<version>-arm64.dmg + SHA-256 checksums
+open "dist/InfiBooth-<version>-arm64.dmg"
 ```
 
+Version/build identity come from `libs/version.py` and `git describe`; the DMG
+holds `InfiBooth.app`, an `Applications` shortcut and a Read Me, and its
+read-only-mounted app is self-tested before the checksums are written. Drag the
+app into Applications to install it.
+
 The bundle carries `assets/`, `web/`, `translations/`, the default templates and
-`config.ini`, Kivy/OpenCV/Flask and, when installed in the build venv, the
-optional gphoto2 binding with its libgphoto2/libusb dylibs and camera drivers.
-On first launch it seeds
+`config.ini`, the original InfiBooth icon, Kivy/OpenCV/Flask and, when installed in
+the build venv, the optional gphoto2 binding with its libgphoto2/libusb dylibs and
+camera drivers. On first launch it seeds
 `~/Library/Application Support/PhotoBooth/{config.ini,templates,logs,DCIM}` and
-never overwrites later user edits; `PHOTOBOOTH_DATA_ROOT` overrides that root.
-A headless self-test verifies config/template loading plus a synthetic v2 render
-without opening a window or camera:
+never overwrites later user edits; `PHOTOBOOTH_DATA_ROOT` overrides that root (the
+data root name is preserved from before the product rename). The app runs from a
+read-only bundle and does not write inside its own Contents directory. A headless
+self-test verifies config/template loading plus a synthetic v2 render without
+opening a window or camera:
 
 ```bash
 "dist/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test
 ```
 
-Build, launch and self-test evidence,
-the pending signing/permission checks, and troubleshooting are documented in
-[PACKAGING.md](PACKAGING.md).
+Build, launch, DMG and self-test evidence, the pending Developer ID/notarization
+and permission checks, and troubleshooting are documented in
+[PACKAGING.md](PACKAGING.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ## Editing layouts and events inside the app (no browser)
 

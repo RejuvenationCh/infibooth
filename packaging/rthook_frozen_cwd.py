@@ -6,6 +6,10 @@ some legacy relative resource paths (for example ``./assets/fonts/...``) resolve
 against the current working directory, so make the bundle root the working
 directory. Writable user data is addressed absolutely through ``libs.app_paths``
 and is not affected by this change.
+
+This hook must remain write-free: the app bundle is expected to be immutable and
+may be mounted read-only. Legacy package-relative lookups get their physical
+``libs`` anchor directory at build time from the PyInstaller spec.
 """
 
 import os
@@ -16,18 +20,8 @@ def _use_bundle_as_cwd() -> None:
     if not getattr(sys, 'frozen', False):
         return
     bundle_root = getattr(sys, '_MEIPASS', None)
-    if not bundle_root or not os.path.isdir(bundle_root):
-        return
-    os.chdir(bundle_root)
-    # Some legacy modules resolve bundled data relative to their own package
-    # directory (e.g. ``libs/template_collage.py`` loads
-    # ``<package>/../assets/icons/dummy*.png``). Pure-Python packages live in the
-    # PYZ archive, so create a physical ``libs`` directory to keep the ``..``
-    # traversal working inside the bundle.
-    try:
-        os.makedirs(os.path.join(bundle_root, 'libs'), exist_ok=True)
-    except OSError:
-        pass
+    if bundle_root and os.path.isdir(bundle_root):
+        os.chdir(bundle_root)
 
 
 _use_bundle_as_cwd()

@@ -3,17 +3,26 @@
 
 Read-only resources are bundled into the app; writable user data (config.ini,
 templates/, logs/, DCIM/) is created under ``~/Library/Application Support/
-InfiBooth`` at first launch by ``libs.app_paths.seed_user_data()``.
+PhotoBooth`` at first launch by ``libs.app_paths.seed_user_data()``. The data
+root name is deliberately preserved from before the product rename.
 
 Build with ``bash packaging/build_app.sh`` (uses ``.venv/bin/python``).
 """
 
+import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files
 
+sys.path.insert(0, str(Path(SPECPATH).resolve().parent.parent))
+from libs.version import APP_NAME, APP_VERSION, BUNDLE_ID, default_build_id  # noqa: E402
+
 SPEC_DIR = Path(SPECPATH).resolve()
 ROOT = SPEC_DIR.parent
+BUILD_ID = os.environ.get('PHOTOBOOTH_BUILD_ID', '').strip() or default_build_id(ROOT)
+ICON = ROOT / 'assets' / 'icons' / 'InfiBooth.icns'
+METADATA_JSON = ROOT / 'packaging' / 'build' / 'build-metadata.json'
 
 # Read-only resources copied to the bundle root (sys._MEIPASS at runtime).
 datas = [
@@ -24,12 +33,31 @@ datas = [
     (str(ROOT / 'config.ini'), '.'),
 ]
 
+if METADATA_JSON.is_file():
+    datas.append((str(METADATA_JSON), '.'))
+
+# Some legacy modules resolve bundled data relative to their own package
+# directory (``<package>/../assets/...``). Pure-Python packages live in the PYZ
+# archive, so a physical ``libs`` directory is provided at build time; the
+# running app never writes inside the bundle (read-only bundle support).
+BUNDLE_LIBS_ANCHOR = ROOT / 'packaging' / 'build' / 'bundle-libs'
+BUNDLE_LIBS_ANCHOR.mkdir(parents=True, exist_ok=True)
+(BUNDLE_LIBS_ANCHOR / 'bundle-resource-root.txt').write_text(
+    'Anchor for legacy package-relative resource lookups; generated at build time.\n'
+)
+datas.append((str(BUNDLE_LIBS_ANCHOR), 'libs'))
+
 binaries = []
 hiddenimports = [
-    'libs.app_paths', 'libs.layout_editor', 'libs.layout_editor_model', 'libs.layout_editor_check',
+    'libs.app_paths', 'libs.version',
+    'libs.layout_editor', 'libs.layout_editor_model', 'libs.layout_editor_check',
     'libs.layout_document', 'libs.layer_renderer', 'libs.font_resolver',
     'libs.editor_geometry', 'libs.editor_recovery',
     'libs.event_editor', 'libs.event_editor_model',
+    # Single-instance/camera-setup/headless-check modules: some are lazy-imported
+    # by the app entry point, so declare them explicitly for PyInstaller.
+    'libs.instance_lock', 'libs.camera_setup', 'libs.camera_setup_ui',
+    'libs.camera_check_mode', 'libs.recovery_check_mode',
 ]
 
 # Optional tethered-camera binding: bundle python-gphoto2, its bundled
@@ -73,7 +101,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='InfiBooth',
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -92,19 +120,21 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='InfiBooth',
+    name=APP_NAME,
 )
 
 app = BUNDLE(
     coll,
-    name='InfiBooth.app',
-    icon=None,
-    bundle_identifier='local.photobooth.app',
+    name=f'{APP_NAME}.app',
+    icon=str(ICON) if ICON.is_file() else None,
+    bundle_identifier=BUNDLE_ID,
     info_plist={
-        'CFBundleName': 'InfiBooth',
-        'CFBundleDisplayName': 'InfiBooth',
-        'CFBundleShortVersionString': '0.1.0',
-        'CFBundleVersion': '0.1.0',
+        'CFBundleName': APP_NAME,
+        'CFBundleDisplayName': APP_NAME,
+        'CFBundleShortVersionString': APP_VERSION,
+        'CFBundleVersion': APP_VERSION,
+        'InfiBoothBuildID': BUILD_ID,
+        'CFBundleGetInfoString': f'{APP_NAME} {APP_VERSION} ({BUILD_ID})',
         'LSApplicationCategoryType': 'public.app-category.photography',
         'LSMinimumSystemVersion': '13.0',
         'NSHighResolutionCapable': True,
