@@ -1518,11 +1518,9 @@ class LayoutEditorScreen(screens.ColorScreen):
             lambda: self.show_overlay(LayoutListOverlay(self)))
 
     def open_layout(self, filename):
-        try:
-            self.flush_pending_edits()
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
-            return False
+        # Opening discards the in-memory document, so pending inspector edits of
+        # the previous document are not applied (the unsaved-changes guard already
+        # ran in the UI); never let stale field text block a confirmed open.
         try:
             self.model.load(filename)
         except LayoutEditorError as exc:
