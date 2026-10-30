@@ -197,6 +197,8 @@ isolated `PHOTOBOOTH_DATA_ROOT` when testing existing libraries):
   data root — interrupted-save/recovery check (the write step exits abruptly on purpose).
 - `PHOTOBOOTH_AUTO_QUIT_SECONDS=5` — clean quit/restart checks; `PHOTOBOOTH_NO_DIALOG=1` — headless
   second-instance checks. These are verification aids, not normal user settings.
+- `PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS` — acceptance-only hook to widen the shutdown window for the
+  instance-lock/ownership race check; not a user setting.
 
 ## Final verification (InfiBooth, audit-fix build)
 
@@ -230,11 +232,11 @@ InfiBooth rename; unsigned local arm64 build.
   duplicate-of-current-document, preview relative-artwork resolution with visible 400 errors, and a
   real-Chrome editor check (6/6). Evidence: `docs/reviews/audit-fixes-a54d907.md`.
 
-### Distribution build (InfiBooth 1.2.0, build `bbc5f1e` / code HEAD `605128c`)
+### Distribution build (InfiBooth 1.2.0, build `c4d5078` / code HEAD `aa276d3`)
 
 - `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app` 220 MB, executable
   `Mach-O 64-bit executable arm64`, `CFBundleShortVersionString`/`CFBundleVersion`
-  = 1.2.0, `InfiBoothBuildID` = bbc5f1e, `CFBundleIconFile` = `InfiBooth.icns`
+  = 1.2.0, `InfiBoothBuildID` = c4d5078, `CFBundleIconFile` = `InfiBooth.icns`
   (1024 px original artwork) present in `Contents/Resources/`; version and icon are
   post-build verified by the script and by `test/test_packaging.py`.
 - `bash packaging/sign_app.sh` → exit 0. Only a local self-signed identity exists,
@@ -243,8 +245,8 @@ InfiBooth rename; unsigned local arm64 build.
   `Signature=adhoc`, `spctl --assess` = rejected (expected, recorded honestly),
   notarization = pending. Status: `dist/InfiBooth-1.2.0-arm64-signing.txt`.
 - `bash packaging/build_dmg.sh` → exit 0:
-  `dist/InfiBooth-1.2.0-arm64.dmg` = 107,366,774 bytes,
-  `dist/InfiBooth-1.2.0-arm64.zip` = 97,618,254 bytes,
+  `dist/InfiBooth-1.2.0-arm64.dmg` = 107,363,270 bytes,
+  `dist/InfiBooth-1.2.0-arm64.zip` = 97,618,670 bytes,
   `dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt` (+ `dist/SHA256SUMS`) written and
   `shasum -a 256 -c` passes. DMG mounted `-nobrowse -readonly` with
   `InfiBooth.app`, `Applications -> /Applications` and `Read Me.txt`; mounting is
@@ -253,7 +255,7 @@ InfiBooth rename; unsigned local arm64 build.
   `frozen: true`, `resource_root` inside the mounted
   `InfiBooth.app/Contents/Frameworks`, templates loaded, `render_shape [900, 300, 3]`,
   `ok: true` — the bundle runs from a read-only image with no checkout/venv.
-- Tests at this HEAD: full safe suite **1133 passed, 11 skipped**; packaging tests
+- Tests at this HEAD: full safe suite **1138 passed, 11 skipped**; packaging tests
   **23 passed** (release-artifact checks active). SHA-256 values are also in
   [RELEASE_NOTES.md](RELEASE_NOTES.md).
 - Post-build acceptance (single-instance, read-only app-bundle, editor/desktop/
