@@ -99,6 +99,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -956,7 +957,8 @@ def _validate_assets(errors, assets):
         return {}
     if len(assets) > MAX_ASSETS:
         errors.append(f'assets must contain at most {MAX_ASSETS} entries (got {len(assets)})')
-    for asset_id, asset in assets.items():
+    # Bound validation work: inspect at most the allowed number of entries.
+    for asset_id, asset in itertools.islice(assets.items(), MAX_ASSETS):
         if not isinstance(asset_id, str) or not asset_id.strip():
             errors.append('asset ids must be non-empty strings')
         if not isinstance(asset, Mapping):
@@ -1145,6 +1147,8 @@ def _validate_document_inner(document):
         layers = []
     elif len(layers) > MAX_LAYERS:
         errors.append(f'layers must contain at most {MAX_LAYERS} entries (got {len(layers)})')
+        # Bound validation work: inspect at most MAX_LAYERS entries.
+        layers = layers[:MAX_LAYERS]
 
     seen_ids = set()
     for index, layer in enumerate(layers):
