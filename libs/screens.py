@@ -511,6 +511,16 @@ class DiagnosticScreen(ColorScreen):
         self.events_editor_button.bind(on_release=self.on_events_editor)
         wh_bind(self.events_editor_button, 'font_size', SMALL_FONT)
         actions.add_widget(self.events_editor_button)
+        self.camera_setup_button = RoundedButton(
+            text=app.t('diagnostic.camera_setup', default='CAMERA SETUP'),
+            background_color=CANCEL_COLOR,
+            font_size=SMALL_FONT(), bold=True, size_hint=(1, 1),
+            halign='center', valign='middle',
+        )
+        self.camera_setup_button.bind(size=self.camera_setup_button.setter('text_size'))
+        self.camera_setup_button.bind(on_release=self.on_camera_setup)
+        wh_bind(self.camera_setup_button, 'font_size', SMALL_FONT)
+        actions.add_widget(self.camera_setup_button)
         self.clear_jobs = RoundedButton(
             text=app.t('diagnostic.clear_jobs'), background_color=HOME_COLOR,
             font_size=SMALL_FONT(), bold=True, size_hint=(1, 1),
@@ -746,6 +756,15 @@ class DiagnosticScreen(ColorScreen):
     def on_events_editor(self, obj=None):
         Logger.info('DiagnosticScreen: opening event setup.')
         self.app.transition_to(ScreenMgr.EVENT_EDITOR)
+
+    def on_camera_setup(self, obj=None):
+        Logger.info('DiagnosticScreen: opening camera setup.')
+        try:
+            from libs.camera_setup_ui import CameraSetupOverlay
+        except Exception as exc:
+            Logger.error('DiagnosticScreen: camera setup UI unavailable: %s', exc)
+            return
+        self.add_widget(CameraSetupOverlay(self, self.app))
 
     def on_restart(self, obj=None):
         if self._restart_armed:
@@ -1199,6 +1218,20 @@ class ErrorScreen(ColorScreen):
         self.btn_events.bind(on_release=self.on_events_editor)
         self.actions.add_widget(self.btn_events)
 
+        self.btn_camera_setup = RoundedButton(
+            text=app.t('error.camera_setup', default='CAMERA SETUP'),
+            size_hint=(1, 1),
+            background_color=HOME_COLOR,
+            font_size=SMALL_FONT(),
+            bold=True,
+            halign='center',
+            valign='middle',
+        )
+        wh_bind(self.btn_camera_setup, 'font_size', SMALL_FONT)
+        self.btn_camera_setup.bind(size=self.btn_camera_setup.setter('text_size'))
+        self.btn_camera_setup.bind(on_release=self.on_camera_setup)
+        self.actions.add_widget(self.btn_camera_setup)
+
         layout.add_widget(self.actions)
 
         self.add_widget(layout)
@@ -1220,6 +1253,8 @@ class ErrorScreen(ColorScreen):
         self.btn_edit_layout.disabled = False
         self.btn_events.opacity = 1
         self.btn_events.disabled = False
+        self.btn_camera_setup.opacity = 1
+        self.btn_camera_setup.disabled = False
         self.actions.opacity = 1
 
     def on_exit(self, kwargs={}):
@@ -1242,6 +1277,10 @@ class ErrorScreen(ColorScreen):
     def on_events_editor(self, obj=None):
         Logger.info('ErrorScreen: opening event setup.')
         self.app.transition_to(ScreenMgr.EVENT_EDITOR)
+
+    def on_camera_setup(self, obj=None):
+        Logger.info('ErrorScreen: opening diagnostics for camera setup.')
+        self.app.transition_to(ScreenMgr.DIAGNOSTIC)
 
     def on_keyboard_action(self):
         Logger.info('ErrorScreen: on_keyboard_action().')
@@ -2141,6 +2180,23 @@ class ConfirmCaptureScreen(ColorScreen):
         Logger.info('ConfirmCaptureScreen: on_exit().')
         self._stop_home_timeout()
 
+    def _stop_home_timeout(self):
+        """Idempotently cancel the inactivity timeout and its progress tick."""
+        clock = getattr(self, '_home_timeout_clock', None)
+        if clock is not None:
+            try:
+                Clock.unschedule(clock)
+            except Exception:
+                pass
+            self._home_timeout_clock = None
+        progress = getattr(self, '_home_progress_clock', None)
+        if progress is not None:
+            try:
+                Clock.unschedule(progress)
+            except Exception:
+                pass
+            self._home_progress_clock = None
+
     def _start_home_timeout(self):
         self._stop_home_timeout()
         self._home_timeout_started_at = Clock.get_boottime()
@@ -2710,6 +2766,23 @@ class ReviewScreen(ColorScreen):
 
     def _reset_timeout(self):
         self._start_home_timeout()
+
+    def _stop_home_timeout(self):
+        """Idempotently cancel the inactivity timeout and its progress tick."""
+        clock = getattr(self, '_home_timeout_clock', None)
+        if clock is not None:
+            try:
+                Clock.unschedule(clock)
+            except Exception:
+                pass
+            self._home_timeout_clock = None
+        progress = getattr(self, '_home_progress_clock', None)
+        if progress is not None:
+            try:
+                Clock.unschedule(progress)
+            except Exception:
+                pass
+            self._home_progress_clock = None
 
     def _start_home_timeout(self):
         self._stop_home_timeout()

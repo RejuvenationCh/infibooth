@@ -43,6 +43,25 @@ def run_desktop_check(app, output_dir):
         step('operator_action_start_screen_events', opened_events=True,
              camera_present=app.devices is not None)
 
+        # Camera setup path exists on the error/diagnostic screens without blocking authoring.
+        app.transition_to(ScreenMgr.ERROR, message='camera absent (desktop check)')
+        error_screen = app.sm.get_screen(ScreenMgr.ERROR)
+        assert hasattr(error_screen, 'btn_camera_setup')
+        assert hasattr(error_screen, 'btn_edit_layout') and hasattr(error_screen, 'btn_events')
+        error_screen.on_camera_setup()
+        assert app.sm.current == ScreenMgr.DIAGNOSTIC
+        diagnostic = app.sm.get_screen(ScreenMgr.DIAGNOSTIC)
+        assert hasattr(diagnostic, 'camera_setup_button')
+        diagnostic.on_camera_setup()
+        overlays = [child for child in diagnostic.children
+                    if type(child).__name__ == 'CameraSetupOverlay']
+        assert overlays, 'camera setup overlay did not open'
+        overlays[0].close()
+        app.transition_to(ScreenMgr.EVENT_EDITOR)
+        screen = app.sm.get_screen(ScreenMgr.EVENT_EDITOR)
+        step('camera_setup_path_available', error_action=True, diagnostics_action=True,
+             overlay_opened=True, authoring_available=True)
+
         # Real-widget smoke over the event screen internals.
         smoke = screen.scripted_check()
         assert smoke.get('ok'), smoke
@@ -85,6 +104,32 @@ def run_desktop_check(app, output_dir):
              name=event['name'], timing={key: settings[key] for key in timing},
              branding_title=event['branding']['title'])
 
+        # New event with NO layout: Edit Layout must open a blank native editor and
+        # pending event fields must survive the round trip (audit findings 2-3).
+        screen._selected_layout = None
+        screen.timing_inputs['countdown_first'].text = '11'
+        screen.branding_inputs['title'].text = 'Pending Title'
+        assert screen.has_unsaved_changes() is True
+        screen.on_edit_layout()
+        assert app.sm.current == ScreenMgr.LAYOUT_EDITOR
+        blank_editor = app.sm.get_screen(ScreenMgr.LAYOUT_EDITOR)
+        assert blank_editor.model.filename is None
+        assert blank_editor.model.document.layers == []
+        app.transition_to(ScreenMgr.EVENT_EDITOR)
+        screen._refresh_all()
+        screen._load_form_from_model()
+        assert screen.timing_inputs['countdown_first'].text == '11'
+        assert screen.branding_inputs['title'].text == 'Pending Title'
+        step('new_event_edit_layout_blank_and_pending_settings', blank_editor=True,
+             pending_countdown=screen.timing_inputs['countdown_first'].text,
+             pending_title=screen.branding_inputs['title'].text)
+        # Restore the intended settings for the rest of the acceptance flow.
+        for field, value in timing.items():
+            screen.timing_inputs[field].text = value
+        screen.branding_inputs['title'].text = 'Packaged Gala'
+        screen.apply_form_to_model()
+        assert screen.save_current() is True
+
         # Layout assignment through the real toggle + persistence.
         available = [entry['filename'] for entry in screen.model.available_layouts()]
         assert 'strip.json' in available
@@ -107,20 +152,36 @@ def run_desktop_check(app, output_dir):
              confirm=app.get_confirm_timeout(), review=app.get_review_timeout())
 
         # Camera absence blocks launching capture only; authoring stays usable.
+        # Exercise the policy explicitly even when a physical camera is attached.
+        real_camera = app.get_camera_status()
+        unavailable = {'available': False,
+                       'message': 'The selected Sony camera is not available (camera-absent check).'}
         preflight = screen.model.preflight(
-            camera_status=app.get_camera_status(),
+            camera_status=unavailable,
             storage_status=app.get_storage_status(),
             printer_status=app.get_printer_status(),
         )
         assert preflight['can_author'] is True
         assert preflight['can_launch'] is False
         assert any(issue['code'] == 'camera_unavailable' for issue in preflight['issues'])
+        original_camera_provider = screen.camera_status
+        screen.camera_status = lambda: dict(unavailable)
         before_launch = app.get_active_session()
-        assert screen.launch_booth() is False
+        try:
+            assert screen.launch_booth() is False
+        finally:
+            screen.camera_status = original_camera_provider
         assert app.get_active_session() is before_launch
         step('camera_absent_preflight_blocks_launch_only',
              can_author=preflight['can_author'], can_launch=preflight['can_launch'],
-             blockers=preflight['launch_blockers'], launched=False)
+             blockers=preflight['launch_blockers'], launched=False,
+             physical_camera_available=bool(real_camera.get('available')))
+        if real_camera.get('available'):
+            live = screen.model.preflight(
+                camera_status=real_camera, storage_status=app.get_storage_status(),
+                printer_status=app.get_printer_status())
+            step('physical_camera_preflight', can_launch=live['can_launch'],
+                 model=real_camera.get('model'), backend=real_camera.get('backend'))
 
         # Active guest session: event edits/activation must not mutate the running session.
         fake_session = type('FrozenSession', (), {'id': 'frozen-check', 'status': 'active'})()

@@ -1,0 +1,140 @@
+"""In-app camera setup: read/validate/write the existing [Camera] config section.
+
+Stdlib-only so it can be tested and used before Kivy/native camera imports. The
+selection is explicit: an absent configured Sony raises an actionable error and is
+never replaced by the built-in webcam.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+from libs.camera_settings import CameraSettings, validate_camera_settings
+
+CAMERA_FIELDS = ('BACKEND', 'MODEL', 'PORT', 'OPENCV_INDEX')
+DEFAULT_BACKEND = 'gphoto2'
+
+
+def _camera_section_bounds(lines):
+    start = None
+    end = len(lines)
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.lower() == '[camera]':
+            start = index
+            continue
+        if start is not None and stripped.startswith('[') and stripped.endswith(']'):
+            end = index
+            break
+    return start, end
+
+
+def read_camera_settings(config_path):
+    """Read the current [Camera] values without importing a camera library."""
+    path = Path(config_path)
+    values = {}
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+    except OSError:
+        lines = []
+    start, end = _camera_section_bounds(lines)
+    if start is not None:
+        for line in lines[start + 1:end]:
+            stripped = line.strip()
+            if not stripped or stripped.startswith(('#', ';')) or '=' not in stripped:
+                continue
+            key, value = stripped.split('=', 1)
+            key = key.strip().upper()
+            if key in CAMERA_FIELDS:
+                values[key] = value.strip()
+    backend = (values.get('BACKEND') or DEFAULT_BACKEND).lower()
+    model = values.get('MODEL') or None
+    port = values.get('PORT') or None
+    try:
+        opencv_index = int(values.get('OPENCV_INDEX') or -1)
+    except ValueError:
+        opencv_index = -1
+    return {
+        'backend': backend,
+        'model': model,
+        'port': port,
+        'opencv_index': opencv_index,
+    }
+
+
+def _format_value(value):
+    return '' if value is None else str(value).strip()
+
+
+def _serialize_camera_section(settings):
+    return [
+        '[Camera]\n',
+        '# Camera selection for preview AND capture. auto = one tethered gPhoto camera when\n',
+        '# present, otherwise the first OpenCV/AVFoundation webcam. Explicit gphoto2/model/port\n',
+        '# never silently falls back to the built-in camera (macOS port policy).\n',
+        f'BACKEND = {_format_value(settings.backend)}\n',
+        '# Optional libgphoto2 model, e.g. "Sony ZV-E10 (Control)". Leave empty to use the only camera.\n',
+        f'MODEL = {_format_value(settings.model)}\n',
+        '# Optional libgphoto2 USB port. Leave empty: a replugged camera may appear on a new port.\n',
+        f'PORT = {_format_value(settings.port)}\n',
+        '# OpenCV/AVFoundation device index for explicit webcam mode (-1 = automatic).\n',
+        f'OPENCV_INDEX = {int(settings.opencv_index)}\n',
+    ]
+
+
+def validate_setup_values(backend, model=None, port=None, opencv_index=-1):
+    """Validate UI values and return a frozen CameraSettings; raises CameraBackendError."""
+    return validate_camera_settings(CameraSettings(
+        backend=(backend or DEFAULT_BACKEND).strip().lower(),
+        model=model,
+        port=port,
+        opencv_index=opencv_index,
+    ))
+
+
+def save_camera_settings(config_path, settings):
+    """Atomically rewrite only the [Camera] section, preserving other sections/comments.
+
+    The original file is left untouched on any validation/write failure. The returned
+    dict is the normalized selection that should be applied at runtime.
+    """
+    settings = validate_setup_values(
+        settings.backend, settings.model, settings.port, settings.opencv_index)
+    path = Path(config_path)
+    try:
+        original = path.read_text(encoding='utf-8')
+    except OSError:
+        original = ''
+    lines = original.splitlines(keepends=True)
+    start, end = _camera_section_bounds(lines)
+    replacement = _serialize_camera_section(settings)
+    if start is None:
+        if lines and not lines[-1].endswith('\n'):
+            lines[-1] += '\n'
+        lines.append('\n')
+        lines.extend(replacement)
+    else:
+        lines = lines[:start] + replacement + lines[end:]
+    new_text = ''.join(lines)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(new_text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return {
+        'backend': settings.backend,
+        'model': settings.model,
+        'port': settings.port,
+        'opencv_index': settings.opencv_index,
+    }

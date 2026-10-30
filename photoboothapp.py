@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import signal
@@ -12,6 +13,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from libs import app_paths
+from libs.instance_lock import InstanceLock
 
 # The headless self-test must not be parsed by Kivy's argv handling (unknown option
 # aborts with exit 2 before our entry point runs). This env var disables Kivy args.
@@ -21,7 +23,10 @@ if '--self-test' in sys.argv:
 # Packaged GUI verification for the in-app desktop layout editor (no browser).
 _EDITOR_CHECK = '--editor-check' in sys.argv
 _DESKTOP_CHECK = '--desktop-check' in sys.argv
-if _EDITOR_CHECK or _DESKTOP_CHECK:
+_CAMERA_CHECK = '--camera-check' in sys.argv
+_RECOVERY_WRITE = '--recovery-check-write' in sys.argv
+_RECOVERY_READ = '--recovery-check-read' in sys.argv
+if _EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE or _RECOVERY_READ:
     os.environ['KIVY_NO_ARGS'] = '1'
 
 
@@ -98,6 +103,18 @@ class PhotoboothApp(App):
 
         # First run of the packaged app seeds config/templates into the writable data root.
         app_paths.seed_user_data()
+
+        # A second instance must not own the camera or write this library concurrently.
+        self._instance_lock = InstanceLock(app_paths.data_root() / '.infibooth.lock')
+        if not self._instance_lock.acquire():
+            owner = self._instance_lock.owner_pid()
+            message = (
+                'InfiBooth is already running. Close the other window before launching '
+                'again so one booth owns the camera and photo library.'
+            )
+            Logger.critical('PhotoboothApp: %s (owner pid=%s)', message, owner)
+            self._show_already_running(message)
+            raise SystemExit(2)
 
         # Load configuration
         config = Config()
@@ -261,6 +278,15 @@ class PhotoboothApp(App):
         if _DESKTOP_CHECK:
             self._requested_screen = ScreenMgr.START
             self._requested_kwargs = {}
+        if _CAMERA_CHECK:
+            self._requested_screen = ScreenMgr.START
+            self._requested_kwargs = {}
+        if _RECOVERY_WRITE:
+            self._requested_screen = ScreenMgr.LAYOUT_EDITOR
+            self._requested_kwargs = {}
+        if _RECOVERY_READ:
+            self._requested_screen = ScreenMgr.START
+            self._requested_kwargs = {}
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -285,11 +311,49 @@ class PhotoboothApp(App):
         if _DESKTOP_CHECK:
             self._desktop_check_dir = _editor_check_output_dir('--desktop-check')
             Clock.schedule_once(self._start_desktop_check, 0.8)
+        if _CAMERA_CHECK:
+            self._camera_check_dir = _editor_check_output_dir('--camera-check')
+            Clock.schedule_once(self._start_camera_check, 1.0)
+        if _RECOVERY_WRITE or _RECOVERY_READ:
+            flag = '--recovery-check-write' if _RECOVERY_WRITE else '--recovery-check-read'
+            self._recovery_check_dir = _editor_check_output_dir(flag)
+            Clock.schedule_once(self._start_recovery_check, 1.0)
+        quit_after = os.environ.get('PHOTOBOOTH_AUTO_QUIT_SECONDS', '').strip()
+        if quit_after:
+            try:
+                Clock.schedule_once(lambda _dt: self.stop(), max(0.5, float(quit_after)))
+            except ValueError:
+                Logger.warning('PhotoboothApp: invalid PHOTOBOOTH_AUTO_QUIT_SECONDS=%r', quit_after)
         return self.sm
 
     def _on_window_size_changed(self, window, size):
         if getattr(self, 'sm', None) is not None:
             self.sm.size = size
+
+    def _start_recovery_check(self, dt):
+        try:
+            if _RECOVERY_WRITE:
+                from libs.recovery_check_mode import run_recovery_write
+                self.exit_code = run_recovery_write(self, self._recovery_check_dir)
+            else:
+                from libs.recovery_check_mode import run_recovery_read
+                self.exit_code = run_recovery_read(self, self._recovery_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: recovery check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+        Clock.schedule_once(lambda _dt: self.stop(), 0.3)
+
+    def _start_camera_check(self, dt):
+        Logger.info('PhotoboothApp: starting packaged camera check in %s', self._camera_check_dir)
+        try:
+            from libs.camera_check_mode import run_camera_check
+            self.exit_code = run_camera_check(self, self._camera_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: camera check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+        Clock.schedule_once(lambda _dt: self.stop(), 0.3)
 
     def _start_desktop_check(self, dt):
         Logger.info('PhotoboothApp: starting desktop event/editor check in %s', self._desktop_check_dir)
@@ -319,6 +383,9 @@ class PhotoboothApp(App):
 
     def on_stop(self):
         self._log_runtime_snapshot('shutdown')
+        lock = getattr(self, '_instance_lock', None)
+        if lock is not None:
+            lock.release()
         self.abandon_active_session()
         if self.ringled:
             self.ringled.clear()
@@ -472,13 +539,25 @@ class PhotoboothApp(App):
             Logger.warning('PhotoboothApp: could not reload layouts: %s', exc)
 
     def open_layout_from_event_setup(self, filename=None):
-        """Edit-layout action from the native event screen."""
+        """Edit-layout action from the native event screen.
+
+        With an assigned layout, open it. With none (new event), open a blank native
+        editor instead of failing; the operator can author and save the first layout.
+        """
         self.transition_to(ScreenMgr.LAYOUT_EDITOR)
         editor = self.sm.get_screen(ScreenMgr.LAYOUT_EDITOR)
-        opener = getattr(editor, 'open_layout', None)
-        if filename and callable(opener):
-            opener(filename)
+        if filename:
+            opener = getattr(editor, 'open_layout', None)
+            if callable(opener):
+                opener(filename)
             return filename
+        blank = getattr(editor, 'open_blank_for_event', None)
+        if callable(blank):
+            blank()
+        else:
+            new_layout = getattr(editor, '_new_layout', None)
+            if callable(new_layout):
+                new_layout()
         return None
 
     def launch_booth_from_event_setup(self):
@@ -630,13 +709,11 @@ class PhotoboothApp(App):
                 self.SHARE,
             )
         else:
-            Logger.error('PhotoboothApp: Web server failed to start; gallery and admin are unavailable')
-            self._requested_screen = ScreenMgr.ERROR
-            self._requested_kwargs = {
-                'message': self.t('web.port_error', port=self.WEB_PORT),
-                'show_continue': True,
-                'show_restart': True,
-            }
+            # Optional sharing/guest pages must never prevent local authoring or capture.
+            Logger.warning(
+                'PhotoboothApp: Web server failed to start on port %s; local photos and '
+                'authoring continue, sharing/admin are unavailable.', self.WEB_PORT)
+            self.WEB_SERVER_ERROR = self.t('web.port_error', port=self.WEB_PORT)
 
     def _ensure_active_event(self):
         """Create a first event from current settings; select the operator's event."""
@@ -1295,6 +1372,71 @@ class PhotoboothApp(App):
 
     def get_print_limit_info(self):
         return self.stats_store.get_print_limit_info()
+
+    @staticmethod
+    def _show_already_running(message):
+        """Best-effort native notice for a second launch (no terminal required)."""
+        if os.environ.get('PHOTOBOOTH_NO_DIALOG') == '1':
+            return
+        if not (hasattr(sys, 'frozen') and sys.platform == 'darwin'):
+            return
+        try:
+            escaped = message.replace('\\', '\\\\').replace('"', '\\"')
+            subprocess.run(
+                ['osascript', '-e',
+                 f'display dialog "{escaped}" buttons {{"OK"}} default button "OK" '
+                 f'with icon caution with title "InfiBooth"'],
+                timeout=8, check=False,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:  # a dialog failure must not hide the lock reason
+            Logger.warning('PhotoboothApp: could not display already-running notice: %s', exc)
+
+    def apply_camera_settings(self, settings):
+        """Persist a validated camera selection and reopen the selected device.
+
+        Never falls back to the built-in camera; failure leaves the previous config
+        file semantics intact (camera_setup.save_camera_settings is atomic) and reports
+        an actionable message while authoring stays available.
+        """
+        from libs.camera_setup import save_camera_settings
+        from libs.camera_settings import CameraSettings
+
+        try:
+            saved = save_camera_settings(app_paths.config_path(), settings)
+        except Exception as exc:
+            return False, f'Could not save camera settings: {exc}'
+        try:
+            self._camera_settings = CameraSettings(
+                backend=saved['backend'], model=saved['model'],
+                port=saved['port'], opencv_index=saved['opencv_index'])
+            self._camera_settings_error = None
+        except Exception as exc:
+            return False, f'Invalid camera selection: {exc}'
+
+        lock = getattr(self, '_device_reconnect_lock', None)
+        try:
+            if lock is not None:
+                lock.acquire()
+            old_devices = getattr(self, 'devices', None)
+            if old_devices is not None:
+                old_devices.close()
+                self.devices = None
+            self.devices = self._build_devices()
+            self._camera_init_error = None
+            status = self.get_camera_status()
+            return bool(status.get('available')), status.get('message') or 'Camera ready.'
+        except Exception as exc:
+            self.devices = None
+            self._camera_init_error = str(exc) or exc.__class__.__name__
+            Logger.error('PhotoboothApp: camera setup failed: %s', exc)
+            return False, f'Camera selected but unavailable: {exc}'
+        finally:
+            try:
+                if lock is not None:
+                    lock.release()
+            except Exception:
+                pass
 
     def get_active_session(self):
         session = getattr(self, '_active_session', None)

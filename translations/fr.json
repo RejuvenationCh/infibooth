@@ -146,5 +146,7 @@
   "diagnostic.edit_layout": "MISE EN PAGE",
   "session.empty_layout": "Ajoutez au moins un emplacement photo à cette mise en page avant de démarrer une session.",
   "diagnostic.events": "ÉVÉNEMENTS",
-  "error.events": "ÉVÉNEMENTS"
+  "error.events": "ÉVÉNEMENTS",
+  "diagnostic.camera_setup": "CONFIG CAMÉRA",
+  "error.camera_setup": "CONFIG CAMÉRA"
 }

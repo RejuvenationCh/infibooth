@@ -1513,6 +1513,11 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.schedule_preview()
         self.set_status('New layered layout created')
 
+    def open_blank_for_event(self):
+        """New-event Edit Layout: start a blank draft, respecting unsaved changes."""
+        self.set_status('New layout: add photos/text/artwork, then save and assign it to the event.')
+        self._confirm_if_dirty(self._new_layout)
+
     def on_open_picker(self, *args):
         self._confirm_if_dirty(
             lambda: self.show_overlay(LayoutListOverlay(self)))
