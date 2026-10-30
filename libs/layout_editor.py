@@ -1970,6 +1970,24 @@ class LayoutEditorScreen(screens.ColorScreen):
             return
         self.on_canvas_changed(numeric=True)
 
+    # -- compatibility aliases for the scripted packaged check ---------------
+
+    def on_add_slot(self, *args):
+        return self.on_add_photo(*args)
+
+    def on_duplicate_slot(self, *args):
+        return self.on_duplicate_layer(*args)
+
+    def on_delete_slot(self, *args):
+        return self.on_delete_layer(*args)
+
+    def select_slot(self, index):
+        """Select the photo layer at ``index`` within the layer stack (checks only)."""
+        photos = [layer for layer in self.model.document.photo_layers()]
+        if 0 <= int(index) < len(photos):
+            return self.select_layer(photos[int(index)].id)
+        return False
+
     # -- arrange ------------------------------------------------------------
 
     def on_align(self, edge):
@@ -1987,6 +2005,18 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.set_status(f'Distributed selection ({axis})')
 
     # -- inspector ----------------------------------------------------------
+
+    @property
+    def geometry_inputs(self):
+        """Compatibility view for scripted checks: geometry inspector fields."""
+        return {key: self._inspector[key]
+                for key in ('x', 'y', 'width', 'height') if key in self._inspector}
+
+    @property
+    def crop_inputs(self):
+        """Compatibility view for scripted checks: photo crop inspector fields."""
+        return {key: self._inspector[key]
+                for key in ('crop_x', 'crop_y', 'zoom') if key in self._inspector}
 
     def _inspector_field(self, label, key, value='', width=dp(72)):
         row = self._row()
