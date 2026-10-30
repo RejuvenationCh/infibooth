@@ -1040,3 +1040,118 @@ def test_new_event_with_dirty_form_requires_confirmation(tmp_path):
         assert screen.model.draft['settings']['countdown_first'] == 11
     finally:
         screen.on_exit()
+
+
+# ---------------------------------------------------------------------------
+# External frame assignment reconciliation (frame editor Save & use)
+# ---------------------------------------------------------------------------
+
+def _two_events(tmp_path):
+    model, store, templates = make_model(tmp_path)
+    first = store.create_event('Gala One')
+    second = store.create_event('Gala Two')
+    store.set_active_event_id(first['id'])
+    write_layout(templates, 'frame-a.json', v2_layout(name='Frame A'))
+    write_layout(templates, 'frame-b.json', v2_layout(name='Frame B'))
+    return model, store, templates, first, second
+
+
+def test_reconcile_layout_assignment_keeps_open_draft_pending_fields(tmp_path):
+    model, store, _templates, first, _second = _two_events(tmp_path)
+    model.select_event(first['id'])
+    model.set_timing(countdown_first=11)
+    model.set_branding(title='Draft Title')
+    assert model.dirty is True
+
+    result = model.reconcile_layout_assignment(first['id'], 'frame-a.json')
+    assert result['draft_updated'] is True
+    assert result['event_name'] == 'Gala One'
+    # Assignment is in the draft AND in the stored event.
+    assert 'frame-a.json' in model.draft['settings']['templates']
+    stored = store.get_event(first['id'])
+    assert 'frame-a.json' in stored['settings']['templates']
+    # Unrelated pending draft fields survived; the stored event keeps the old
+    # values until the operator saves the draft.
+    assert model.draft['settings']['countdown_first'] == 11
+    assert model.draft['branding']['title'] == 'Draft Title'
+    assert effective_timing(stored['settings'])['countdown_first'] == 5
+    assert model.dirty is True  # unrelated pending edits still unsaved
+
+    assert model.save() is not None
+    saved = store.get_event(first['id'])
+    assert saved['settings']['countdown_first'] == 11
+    assert saved['branding']['title'] == 'Draft Title'
+    assert 'frame-a.json' in saved['settings']['templates']
+    assert model.dirty is False
+
+
+def test_reconcile_layout_assignment_can_target_another_event(tmp_path):
+    model, store, _templates, first, second = _two_events(tmp_path)
+    model.select_event(first['id'])
+    model.set_timing(countdown_first=9)
+    draft_before = copy.deepcopy(model.draft)
+    baseline_before = copy.deepcopy(model.baseline)
+
+    result = model.reconcile_layout_assignment(second['id'], 'frame-b.json')
+    assert result['draft_updated'] is False
+    assert 'frame-b.json' in store.get_event(second['id'])['settings']['templates']
+    assert 'frame-b.json' not in store.get_event(first['id'])['settings']['templates']
+    # The open draft for the other event is completely untouched.
+    assert model.draft == draft_before
+    assert model.baseline == baseline_before
+
+
+def test_reconcile_assignment_is_clean_when_draft_has_no_other_edits(tmp_path):
+    model, _store, _templates, first, _second = _two_events(tmp_path)
+    model.select_event(first['id'])
+    assert model.dirty is False
+    model.reconcile_layout_assignment(first['id'], 'frame-a.json')
+    assert model.dirty is False
+    assert model.draft['settings']['templates'] == ['frame-a.json']
+
+
+def test_older_draft_save_does_not_revert_external_assignment(tmp_path):
+    model, store, _templates, first, _second = _two_events(tmp_path)
+    model.select_event(first['id'])
+    model.set_timing(countdown_first=12)
+    assert model.dirty is True
+    # Frame editor / another operator path assigns a frame to the stored event
+    # while this older draft is still open (no reconciliation call on this model).
+    other = EventEditorModel(event_store=store, templates_dir=model.templates_dir)
+    other.reconcile_layout_assignment(first['id'], 'frame-a.json')
+    assert 'frame-a.json' in store.get_event(first['id'])['settings']['templates']
+
+    model.save()
+    saved = store.get_event(first['id'])
+    assert 'frame-a.json' in saved['settings']['templates']
+    assert saved['settings']['countdown_first'] == 12
+
+
+def test_reconcile_preserves_pending_assignment_adds_and_removals(tmp_path):
+    model, store, _templates, first, _second = _two_events(tmp_path)
+    # Saved event already has frame-a; operator drafts its removal plus frame-b.
+    other = EventEditorModel(event_store=store, templates_dir=model.templates_dir)
+    other.reconcile_layout_assignment(first['id'], 'frame-a.json')
+    model.select_event(first['id'])
+    model.unassign_layout('frame-a.json')
+    model.assign_layout('frame-b.json')
+    assert model.draft['settings']['templates'] == ['frame-b.json']
+
+    model.reconcile_layout_assignment(first['id'], 'frame-b.json')
+    # Draft removals stay removed; the explicit target and pending add survive.
+    assert model.draft['settings']['templates'] == ['frame-b.json']
+    assert 'frame-a.json' in store.get_event(first['id'])['settings']['templates']
+
+    model.save()
+    saved = store.get_event(first['id'])
+    assert saved['settings']['templates'] == ['frame-b.json']
+
+
+def test_reconcile_rejects_invalid_filename_and_missing_event(tmp_path):
+    model, _store, _templates, first, _second = _two_events(tmp_path)
+    model.select_event(first['id'])
+    with pytest.raises(EventEditorError):
+        model.reconcile_layout_assignment(first['id'], '../escape.json')
+    with pytest.raises(EventEditorError):
+        model.reconcile_layout_assignment('missing-event-id', 'frame-a.json')
+    assert model.draft['settings']['templates'] == []

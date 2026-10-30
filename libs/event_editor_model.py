@@ -327,6 +327,110 @@ class EventEditorModel:
 
         return self._apply_draft_change(mutate, error_prefix='Invalid layout assignment')
 
+    # -- external frame-assignment reconciliation -------------------------
+
+    def reconcile_layout_assignment(self, event_id, filename):
+        """Persist a frame assignment and merge it into an open event draft.
+
+        Used by the frame editor's *Save & use for event*: the stored event
+        receives the assignment immediately. When this model holds an open draft
+        for the same event, only ``settings.templates`` is reconciled (draft and
+        baseline); all unrelated pending fields are preserved and later saving
+        that draft cannot revert the assignment. Drafts for other events are
+        untouched. Pending unsaved assignment edits in the draft are kept (a
+        frame the operator removed is not silently re-added unless it is the
+        explicit target of this call or was assigned externally after the
+        baseline).
+        """
+        store = self._require_store()
+        filename = validate_layout_filename(filename)
+        try:
+            stored = store.get_event(event_id)
+        except FileNotFoundError as exc:
+            raise EventEditorError('That event no longer exists.') from exc
+        except ValueError as exc:
+            raise EventEditorError(f'That event file is invalid: {exc}') from exc
+
+        candidate = copy.deepcopy(stored)
+        templates = candidate.setdefault('settings', {}).setdefault('templates', [])
+        if filename not in templates:
+            templates.append(filename)
+        try:
+            validated = validate_event(candidate)
+        except ValueError as exc:
+            raise EventEditorError(f'Invalid layout assignment: {exc}') from exc
+        try:
+            saved = store.save_event(validated)
+        except FileNotFoundError as exc:
+            raise EventEditorError('That event no longer exists.') from exc
+        except ValueError as exc:
+            raise EventEditorError(f'Invalid event settings: {exc}') from exc
+        except Exception as exc:
+            raise EventEditorError(f'Could not assign the layout: {exc}') from exc
+
+        saved_templates = list((saved.get('settings') or {}).get('templates') or [])
+        draft_updated = (self.draft is not None
+                         and self.current_event_id == saved.get('id'))
+        if draft_updated:
+            baseline = self.baseline if isinstance(self.baseline, dict) else {}
+            baseline_templates = list(
+                ((baseline.get('settings') or {}).get('templates')) or [])
+            draft_templates = list(
+                ((self.draft.get('settings') or {}).get('templates')) or [])
+            merged = list(draft_templates)
+            for item in saved_templates:
+                # External additions since the draft baseline are merged; frames
+                # the operator removed only in the draft stay removed.
+                if item in baseline_templates:
+                    continue
+                if item not in merged:
+                    merged.append(item)
+            if filename not in merged:
+                merged.append(filename)
+            self.draft.setdefault('settings', {})['templates'] = merged
+            baseline_merged = list(baseline_templates)
+            for item in saved_templates:
+                if item not in baseline_merged:
+                    baseline_merged.append(item)
+            if filename not in baseline_merged:
+                baseline_merged.append(filename)
+            if isinstance(self.baseline, dict):
+                self.baseline.setdefault('settings', {})['templates'] = baseline_merged
+        return {
+            'event_id': saved.get('id'),
+            'event_name': saved.get('name') or saved.get('id'),
+            'filename': filename,
+            'templates': saved_templates,
+            'draft_updated': draft_updated,
+        }
+
+    def _merge_external_assignments(self):
+        """Merge frame assignments made elsewhere after this draft was loaded.
+
+        Prevents saving an older draft from silently reverting a frame assigned
+        from the editor or another path; only external *additions* are merged,
+        so an operator's deliberate pending removal is not resurrected.
+        """
+        if self.draft is None or self.current_event_id is None:
+            return False
+        try:
+            stored = self._require_store().get_event(self.current_event_id)
+        except Exception:
+            return False
+        baseline = self.baseline if isinstance(self.baseline, dict) else {}
+        baseline_templates = list(((baseline.get('settings') or {}).get('templates')) or [])
+        stored_templates = list(((stored.get('settings') or {}).get('templates')) or [])
+        draft_templates = list(((self.draft.get('settings') or {}).get('templates')) or [])
+        changed = False
+        for item in stored_templates:
+            if item in baseline_templates or item in draft_templates:
+                continue
+            draft_templates.append(item)
+            changed = True
+        if changed:
+            self.draft.setdefault('settings', {})['templates'] = draft_templates
+        return changed
+
     def effective_timing(self, event=None):
         event = event if isinstance(event, dict) else self.draft
         settings = (event or {}).get('settings') or {}
@@ -339,6 +443,7 @@ class EventEditorModel:
         if self.draft is None:
             raise EventEditorError('Select or create an event first.')
         store = self._require_store()
+        self._merge_external_assignments()
         try:
             validated = validate_event(self.draft)
         except ValueError as exc:

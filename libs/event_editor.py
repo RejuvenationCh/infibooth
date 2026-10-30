@@ -686,6 +686,27 @@ class EventEditorScreen(screens.ColorScreen):
             return False
         return True
 
+    def reconcile_layout_assignment(self, event_id, filename):
+        """Frame editor Save & use: assign a saved frame without losing form edits.
+
+        Only the assignment is reconciled; unrelated pending event fields in the
+        draft/form stay untouched (the form is not reloaded), and saving this
+        draft later keeps the assignment.
+        """
+        try:
+            result = self.model.reconcile_layout_assignment(event_id, filename)
+        except EventEditorError as exc:
+            self.set_status(str(exc), error=True)
+            raise
+        if self.model.current_event_id == event_id:
+            self._refresh_layouts()
+            self._refresh_preflight()
+            if self._selected_layout is None:
+                self._selected_layout = filename
+        self.set_status(
+            f"Frame {filename} assigned to {result['event_name']}; pending event fields kept.")
+        return result
+
     def on_edit_layout(self, *args):
         # Flush pending timing/branding edits first so the layout-editor round trip
         # keeps them; invalid fields block navigation with the value left intact.
@@ -802,10 +823,23 @@ class EventEditorScreen(screens.ColorScreen):
         for overlay in list(self._overlays):
             self.dismiss_overlay(overlay)
 
+    def return_screen_id(self):
+        """Back target: the operator workspace when the shell opened the editor."""
+        workspace = getattr(screens.ScreenMgr, 'OPERATOR_WORKSPACE', None)
+        if workspace is not None and getattr(
+                self.app, '_operator_return_screen', None) == workspace:
+            return workspace
+        return screens.ScreenMgr.START
+
+    @property
+    def selected_event_id(self):
+        """The event draft currently open in this screen (shell integration)."""
+        return getattr(self.model, 'current_event_id', None)
+
     def on_back(self, *args):
         self._confirm_if_unsaved(
-            lambda: self.app.transition_to(screens.ScreenMgr.START),
-            message='Discard unsaved event changes and return to the start screen?',
+            lambda: self.app.transition_to(self.return_screen_id()),
+            message='Discard unsaved event changes and return to the previous screen?',
         )
 
     def on_keyboard_action(self):
