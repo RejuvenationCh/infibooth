@@ -311,14 +311,27 @@ class PhotoboothApp(App):
         return path if os.path.exists(path) else None
 
     def get_shots_to_take(self, format=0):
-        return self.print_formats[format].get_photos_required()
+        """Number of unique camera captures a layout needs (repeated slots share one)."""
+        template = self.print_formats[format]
+        capture_count = getattr(template, 'get_capture_count', None)
+        if callable(capture_count):
+            return int(capture_count())
+        return template.get_photos_required()
 
     def get_layout_previews(self, format=0):
         return [f.get_preview() for f in self.print_formats]
 
     def get_format_aspect_ratio(self, format_idx):
-        """Get the aspect ratio (width/height) for the given format."""
-        return self.print_formats[format_idx].get_aspect_ratio()
+        """Aspect ratio used for preview/capture; None keeps the full camera frame.
+
+        Layout v2 exports slots with independent crop transforms, so captures must stay
+        full-frame (no first-slot crop). Legacy templates keep their existing behaviour.
+        """
+        template = self.print_formats[format_idx]
+        capture_ratio = getattr(template, 'get_capture_aspect_ratio', None)
+        if callable(capture_ratio):
+            return capture_ratio()
+        return template.get_aspect_ratio()
 
     def get_event_branding(self):
         """Branding for the active event; empty title means use the default label."""
@@ -926,7 +939,7 @@ class PhotoboothApp(App):
         if not self.ensure_disk_space_or_maintenance():
             raise RuntimeError('Photo storage is almost full')
         aspect_ratio = self.get_format_aspect_ratio(format_idx)
-        Logger.info('PhotoboothApp: shot request idx=%s format=%s aspect_ratio=%.4f', shot_idx, format_idx, aspect_ratio)
+        Logger.info('PhotoboothApp: shot request idx=%s format=%s aspect_ratio=%s', shot_idx, format_idx, aspect_ratio)
         self._log_disk_space('before_shot')
         flash_callback = self.ringled.flash if self.ringled else None
         session = getattr(self, '_active_session', None)

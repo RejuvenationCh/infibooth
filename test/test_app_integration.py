@@ -837,3 +837,39 @@ def test_request_camera_reconnect_refuses_restart_required_handle(monkeypatch):
     assert app._device_reconnecting is False
     assert built == []
     assert app.devices is not None
+
+
+# --- Layout v2 capture-flow hooks (fallback + v2 template) -------------------
+
+class FakeV2Format(FakeFormat):
+    def __init__(self, filename, photos=6, capture_count=3, capture_aspect=None):
+        super().__init__(filename, photos=photos)
+        self._capture_count = capture_count
+        self._capture_aspect = capture_aspect
+
+    def get_capture_count(self):
+        return self._capture_count
+
+    def get_capture_aspect_ratio(self):
+        return self._capture_aspect
+
+
+def test_shots_to_take_uses_unique_capture_count():
+    app = make_app(print_formats=[FakeV2Format('six_slots.json', photos=6, capture_count=3)])
+    assert app.get_shots_to_take(0) == 3
+
+
+def test_shots_to_take_falls_back_to_legacy_slot_count():
+    app = make_app(print_formats=[FakeFormat('legacy.json', photos=3)])
+    assert app.get_shots_to_take(0) == 3
+
+
+def test_capture_aspect_is_none_for_v2_and_legacy_float_otherwise():
+    app = make_app(
+        print_formats=[
+            FakeV2Format('v2.json', capture_aspect=None),
+            FakeFormat('legacy.json'),
+        ],
+    )
+    assert app.get_format_aspect_ratio(0) is None
+    assert app.get_format_aspect_ratio(1) == 1.0

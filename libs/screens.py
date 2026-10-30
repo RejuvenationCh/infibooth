@@ -940,7 +940,7 @@ class SelectFormatScreen(ColorScreen):
         card.add_widget(name_label)
         
         # Number of photos
-        num_photos = format_template.get_photos_required()
+        num_photos = self.app.get_shots_to_take(format_idx)
         photos_label = ResizeLabel(
             text=self.app.t('select_format.photos_many' if num_photos > 1 else 'select_format.photos_one', count=num_photos),
             size_hint=(1, 0.1),
