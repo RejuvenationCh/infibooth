@@ -807,3 +807,33 @@ def test_session_device_info_records_detected_port(tmp_path):
 
     assert info['port'] == 'usb:001,004'
     assert info['model'] == 'Sony ZV-E10 (Control)'
+
+
+def test_request_camera_reconnect_refuses_restart_required_handle(monkeypatch):
+    import threading
+    import time
+
+    built = []
+
+    class StuckPrevious:
+        restart_required = True
+
+        def close(self):
+            return None
+
+    app = make_app(
+        devices=StuckPrevious(),
+        _build_devices=lambda: built.append(1) or object(),
+        _device_reconnect_lock=threading.Lock(),
+        _device_reconnecting=False,
+        _device_reconnect_last_attempt=0,
+    )
+
+    app.request_camera_reconnect()
+    deadline = time.monotonic() + 5
+    while app._device_reconnecting and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert app._device_reconnecting is False
+    assert built == []
+    assert app.devices is not None

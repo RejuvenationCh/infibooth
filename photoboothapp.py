@@ -1042,6 +1042,14 @@ class PhotoboothApp(App):
                     if old_devices is not None:
                         # A disconnected gPhoto/Picamera handle must be released first.
                         old_devices.close()
+                        if getattr(old_devices, 'restart_required', False):
+                            # The old handle may still own the native camera; building a
+                            # replacement would create two owners of one physical device.
+                            Logger.error(
+                                'PhotoboothApp: camera reconnect blocked: previous handle '
+                                'requires an application restart'
+                            )
+                            return
                     replacement = self._build_devices()
                     self.devices = replacement
                     Logger.info('PhotoboothApp: camera reconnected')
