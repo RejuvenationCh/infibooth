@@ -1,6 +1,6 @@
 # InfiBooth release / installation notes
 
-## 1.3.0 — operator workspace (packaging prepared; final artifacts pending integration GO)
+## 1.3.0 — operator workspace (built and locally verified 2026-10-31)
 
 Version 1.3.0 is the approved operator-workspace release. `libs/version.py` is the
 single source for version/build identity (`APP_VERSION = '1.3.0'`, build id from a
@@ -17,22 +17,51 @@ editor capabilities; native Events, Sessions and Camera views; camera absence al
 authoring and saving completed sessions, and there is no webcam fallback. No
 browser/webview; no sharing/video/GIF/AI/printing expansion.
 
-Packaging state (prepared — not yet an artifact claim):
-- `packaging/PhotoBooth.spec` declares the operator modules as hidden imports
-  (`libs.operator_workspace`, `libs.operator_capture_screen`, `libs.operator_capture`,
-  `libs.operator_session`, `libs.operator_views`) and adds each only when present at
-  build time, printing a warning otherwise.
-- The bundle still contains only `assets/`, `web/`, `translations/`, default
-  templates, default `config.ini`, gphoto2 native data and generated build metadata:
-  no prototype, test, reference, screenshot, DCIM/log or private user data.
-- The `InfiBooth-1.3.0-arm64.dmg`/`.zip`, SHA-256 checksums, embedded build metadata
-  and signing-status file are rebuilt from the Lead's final clean HEAD at GO. No
-  1.3.0 artifact, checksum, screenshot or acceptance result is claimed before that
-  build; operator-workspace packaged acceptance flags are documented once the Lead
-  defines them and are not invented here.
-- Signing truth for 1.3.0 is unchanged: ad-hoc local signature only (no Developer ID
-  or notarization credentials on this machine), Gatekeeper never bypassed; external
-  distribution remains pending external credentials.
+Release artifacts (built from clean HEAD `8f6d02b`,
+`8f6d02bffbddaa094d7d16582570dfb165ea7fc1`; tree clean):
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `InfiBooth-1.3.0-arm64.dmg` | 107,438,173 bytes (102 MB) | `44cfe0ccd3dc234518c14216e99400af182721eb64f56b9ddec5ac7a8e3a4651` |
+| `InfiBooth-1.3.0-arm64.zip` | 97,730,186 bytes (93 MiB) | `2bd7e0b91f6ff8053135b6967cd3eb2b6dab01887663f98960784b31e8441cd1` |
+| `InfiBooth.app` (built, not distributed directly) | 220 MB | bundle inside the DMG/ZIP |
+
+Also in `dist/`: `InfiBooth-1.3.0-arm64-SHA256SUMS.txt`, stable `SHA256SUMS`,
+versioned + generic `build-metadata.json`, `InfiBooth-1.3.0-arm64-signing.txt`.
+`shasum -a 256 -c` passed for both archives.
+
+Embedded provenance: `CFBundleShortVersionString`/`CFBundleVersion` = 1.3.0,
+`InfiBoothBuildID` = 8f6d02b, `CFBundleIdentifier` = local.photobooth.app, icon
+`InfiBooth.icns`; metadata records build id 8f6d02b, git commit
+`8f6d02bffbddaa094d7d16582570dfb165ea7fc1` (clean), Python 3.12.14 arm64,
+PyInstaller 6.22.3 + hooks 2026.9, macOS 27.0.1 and the dependency versions.
+The operator modules (`operator_workspace`, `operator_capture`, `operator_session`,
+`operator_views`, `operator_check_mode`, `operator_screenshot_mode`,
+`operator_preferences`) are bundled via the spec's explicit list plus
+`libs/operator_*.py` auto-discovery; no prototype/test/reference/screenshot/private
+user data is included (assets, web, translations, default templates/config.ini,
+gphoto2 native data and build metadata only).
+
+Packaged acceptance flags available from the built app (run with an isolated
+`PHOTOBOOTH_DATA_ROOT`): `--operator-check DIR` (synthetic fake-camera full
+workflow: auto/manual capture, retake with originals preserved, save-failure retry
+offline, cancel; no physical camera or user data), `--operator-screenshot DIR`
+(native 1280x800 and 1024x700 screenshots), plus the existing `--self-test`,
+`--editor-check DIR` and `--desktop-check DIR`. Local packaging evidence:
+`--operator-check` from a copy outside the checkout exited 0 with `"ok": true`
+(3-capture auto session, retake with old originals unchanged, 600x1800 offline
+save retry, manual session, cancel) and `--operator-screenshot` exited 0 with both
+PNG sizes plus `operator-screenshots.json`. These synthetic runs are packaging
+evidence, not the operator acceptance report.
+
+Signing truth: ad-hoc local signature only (no Developer ID or notarization
+credentials on this machine); `codesign --verify --deep --strict` passes,
+`spctl --assess` is rejected (recorded honestly, not bypassed), notarization
+pending. Gatekeeper untouched; external distribution remains pending credentials.
+
+No physical Sony run was performed for this artifact (camera not detected); do not
+read this package as hardware acceptance. `LSMinimumSystemVersion` remains 13.0
+while the build host is macOS 27.0.1.
 
 ## 1.2.0 — previous release (built and locally verified 2026-10-30)
 

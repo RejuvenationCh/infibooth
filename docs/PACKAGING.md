@@ -120,7 +120,7 @@ metadata, icon presence, resource/data allowlists, absence of real-photo hashes 
 private config, checksums, DMG integrity and no source-checkout linkage in Mach-O
 load commands.
 
-### Operator-workspace packaging (1.3.0, prepared — final build pending Lead GO)
+### Operator-workspace build (InfiBooth 1.3.0, code HEAD `8f6d02b`)
 
 - `libs/version.py` is bumped to `APP_VERSION = '1.3.0'` and remains the single
   source used by the runtime app, the spec, and the build/DMG scripts; plist
@@ -133,10 +133,24 @@ load commands.
 - The bundle allowlist is unchanged. Tests assert that no prototype, test, reference,
   screenshot, DCIM/log or private user data is bundled, and that no real-photo hashes
   from the local library appear in the artifact.
-- Build commands are unchanged (`bash packaging/build_app.sh` → `sign_app.sh` →
-  `build_dmg.sh`). The final 1.3.0 app/DMG/ZIP/checksums/metadata are produced after
-  the Lead's final HEAD and GO; operator-workspace packaged acceptance flags are
-  defined by the Lead and documented with that build.
+- Built from clean HEAD `8f6d02b` (`8f6d02bffbddaa094d7d16582570dfb165ea7fc1`):
+  `build_app.sh` → exit 0 (220 MB app, version 1.3.0, build id 8f6d02b, icon and
+  plist verified); `sign_app.sh` → exit 0 (ad-hoc, `codesign --verify --deep
+  --strict` pass, `spctl --assess` rejected, notarization pending);
+  `build_dmg.sh` → exit 0 with `InfiBooth-1.3.0-arm64.dmg` 107,438,173 bytes,
+  `InfiBooth-1.3.0-arm64.zip` 97,730,186 bytes and SHA-256 values
+  `44cfe0cc…e3a4651` / `2bd7e0b9…e8441cd1` (`shasum -c` OK). The DMG was mounted
+  read-only (`InfiBooth.app`, `Applications -> /Applications`, Read Me), writes
+  rejected, and the packaged `--self-test` from the mounted image with a fresh
+  `PHOTOBOOTH_DATA_ROOT` returned `ok: true`.
+- Packaged acceptance flags in this build: `--operator-check DIR` (synthetic
+  fake-camera workflow) and `--operator-screenshot DIR` (native 1280x800/1024x700
+  screenshots), alongside `--self-test`, `--editor-check DIR`, `--desktop-check DIR`.
+  A local synthetic run of `--operator-check` from a copy outside the checkout
+  exited 0 with `"ok": true`; `--operator-screenshot` exited 0 with both PNG sizes.
+- Tests at this HEAD: full safe suite **1207 passed, 30 skipped**; packaging tests
+  **24 passed** (release-artifact checks active). Physical Sony was not rerun for
+  this artifact (camera not detected); hardware acceptance is separate evidence.
 - Signing remains ad-hoc only unless a real Developer ID/notary profile is configured;
   the actual `codesign`/`spctl` results are recorded honestly. No notarization or
   frictionless external-distribution claim is made for this local build.
@@ -236,6 +250,9 @@ isolated `PHOTOBOOTH_DATA_ROOT` when testing existing libraries):
   second-instance checks. These are verification aids, not normal user settings.
 - `PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS` — acceptance-only hook to widen the shutdown window for the
   instance-lock/ownership race check; not a user setting.
+- `--operator-check DIR` — synthetic fake-camera operator-workspace workflow (auto/manual capture,
+  retake with originals preserved, save-failure retry offline, cancel); no physical camera/user data.
+- `--operator-screenshot DIR` — native operator workspace screenshots at 1280x800 and 1024x700.
 
 ## Final verification (InfiBooth, audit-fix build)
 
