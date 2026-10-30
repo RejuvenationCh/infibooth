@@ -45,6 +45,19 @@ _CAMERA_BUSY_HINT = (
     'selected camera is never replaced by the built-in webcam.'
 )
 
+
+class CameraReleaseError(CameraBackendError):
+    """A camera handle could not be released safely.
+
+    When ``restart_required`` is True a native operation may still own the
+    hardware: callers must not construct a second camera owner until the app is
+    restarted. ``DeviceUtils.close`` records this in ``restart_required``.
+    """
+
+    def __init__(self, message, restart_required=True):
+        super().__init__(message)
+        self.restart_required = bool(restart_required)
+
 # Per-manufacturer capture settings. Every entry is optional: a missing or
 # read-only widget produces a diagnostic and never blocks the actual capture.
 _DSLR_SETTING_PLANS = {
@@ -713,7 +726,7 @@ class Gphoto2Camera(CaptureDevice):
         # in-flight call to finish instead of freeing the handle under it.
         acquired = self._camera_lock.acquire(timeout=self._CLOSE_WAIT_TIMEOUT)
         if not acquired:
-            raise CameraBackendError(
+            raise CameraReleaseError(
                 'Camera is still busy in a native operation; the native handle was '
                 'not released. The app needs a restart after the operation finishes.')
         try:
@@ -722,7 +735,9 @@ class Gphoto2Camera(CaptureDevice):
             try:
                 native.close()
             except Exception as exc:
-                Logger.warning('Gphoto2Camera: could not close camera cleanly: %s', exc)
+                raise CameraReleaseError(
+                    'Gphoto2Camera: could not close the camera cleanly; a restart '
+                    f'is required before opening it again: {exc}') from exc
         finally:
             self._camera_lock.release()
 
@@ -1008,6 +1023,10 @@ class DeviceUtils:
         self._model = None
         self._port = None
         self._camera_settings = None
+        # Release accounting for callers that must not build a second camera
+        # owner after a failed close (e.g. app reset/recovery paths).
+        self.released = False
+        self.restart_required = False
         if camera_settings is not None:
             self._camera_settings = validate_camera_settings(camera_settings)
         self._printer = self._build_printer(printer_name)
@@ -1333,6 +1352,15 @@ class DeviceUtils:
         return self._printer.get_print_status(task_id)
 
     def close(self):
+        """Best-effort close of managed cameras.
+
+        Never raises: close failures are logged and reported via ``released``
+        (True only when every camera handle was released) and
+        ``restart_required`` (sticky; True when a handle may still be owned by a
+        native call, so a new camera must not be constructed).
+        """
+        released = True
+        restart_required = False
         closed = []
         for device in (self._preview, self._capture):
             if device is None or any(device is done for done in closed):
@@ -1341,4 +1369,10 @@ class DeviceUtils:
             try:
                 device.close()
             except Exception as e:
+                released = False
+                if getattr(e, 'restart_required', False):
+                    restart_required = True
                 Logger.warning('DeviceUtils: could not close device cleanly: %s', e)
+        self.restart_required = bool(
+            getattr(self, 'restart_required', False) or restart_required)
+        self.released = bool(released and not self.restart_required)

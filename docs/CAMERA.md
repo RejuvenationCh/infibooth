@@ -98,10 +98,16 @@ passes one `CameraSettings` object through startup, reconnect and
   backend survives). Preview itself is not re-opened in place.
 - `Gphoto2Camera.close()` is idempotent and waits for an in-flight native call
   before releasing the handle. Python cannot cancel a blocked C call, so a
-  camera stuck inside libgphoto2 makes `close()` raise a restart-required error
-  instead of pretending the handle was released. That limitation is unchanged:
-  the health check detects preview failures, it does not force-cancel a blocked
-  native call.
+  camera stuck inside libgphoto2 raises `CameraReleaseError` (a
+  `CameraBackendError` with `.restart_required`) instead of pretending the
+  handle was released. That limitation is unchanged: the health check detects
+  preview failures, it does not force-cancel a blocked native call.
+- `DeviceUtils.close()` is best-effort and never raises. It records `released`
+  (True only when every managed camera handle was released) and the sticky
+  `restart_required` flag (True when a close failed as restart-required, i.e. a
+  native call may still own the camera). App reset/recovery code must check
+  `restart_required` and refuse to build a second camera owner; retry the close
+  later instead.
 
 ## Diagnostics tool
 
@@ -151,6 +157,7 @@ serialization, in-flight close and stale-result rejection.
 | AVFoundation explicit index (incl. > 2), negotiated dims/FPS read-back | Implemented, mock-tested |
 | Sony/Canon/Nikon capability-safe settings; RAW-only JPEG error | Implemented, mock-tested |
 | preview/capture serialization, close safety, stale-result rejection | Implemented, mock-tested |
+| `DeviceUtils.released` / `restart_required` accounting + `CameraReleaseError` (no second owner after a failed close) | Implemented, mock-tested |
 | gPhoto preview-failure health detection (idle unplug surfaced to diagnostics) | Implemented, mock-tested |
 | `tools/camera_check.py` listing/capture/refusal/release | Implemented, mock-tested; gPhoto2 version/candidate discovery smoke-run on this Mac with no camera attached |
 | **Sony ZV-E10 PC Remote preview + camera-produced still from the same camera** | **Unverified — no camera attached** |

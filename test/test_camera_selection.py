@@ -59,6 +59,7 @@ FakeGphotoModule.GPhoto2DependencyError = type(
 
 class FakeDevice:
     instances = []
+    close_error = None
 
     def __init__(self, *args, **kwargs):
         self.init_args = args
@@ -89,6 +90,8 @@ class FakeDevice:
 
     def close(self):
         self.closed += 1
+        if type(self).close_error is not None:
+            raise type(self).close_error
 
 
 class FakeGphoto2Camera(FakeDevice):
@@ -131,7 +134,10 @@ def cameras(monkeypatch):
     for fake in fakes.values():
         fake.instances = []
     FakeGphoto2Camera.fail_with = None
+    FakeGphoto2Camera.close_error = None
     FakeCv2Camera.fail_with = None
+    FakeCv2Camera.close_error = None
+    FakePicamera2Camera.close_error = None
     fake_gp = FakeGphotoModule()
 
     monkeypatch.setattr(device_utils, 'gp', fake_gp)
@@ -505,3 +511,68 @@ def test_opencv_capture_preserves_raw_frame_before_crop(tmp_path, fake_video_cap
     assert raw.shape[:2] == (40, 60)
     assert working.shape[:2] == (40, 40)
     camera.close()
+
+
+# --- device release reporting (M2) -------------------------------------------
+
+
+def test_device_close_reports_handle_released(cameras):
+    fake_gp, fakes = cameras
+    fake_gp.detected = []
+    devices = _build(camera_settings=CameraSettings(backend='opencv'))
+
+    assert devices.released is False
+    assert devices.restart_required is False
+
+    devices.close()
+
+    assert devices.released is True
+    assert devices.restart_required is False
+
+
+def test_device_close_reports_restart_required_when_handle_is_not_released(cameras):
+    fake_gp, fakes = cameras
+    fake_gp.detected = []
+    FakeCv2Camera.close_error = device_utils.CameraReleaseError(
+        'camera is still busy in a native operation; restart required')
+    devices = _build(camera_settings=CameraSettings(backend='opencv'))
+
+    devices.close()  # best effort: must not raise
+
+    assert devices.released is False
+    assert devices.restart_required is True
+
+
+def test_device_close_plain_error_is_not_a_restart_requirement(cameras):
+    fake_gp, fakes = cameras
+    fake_gp.detected = []
+    FakeCv2Camera.close_error = RuntimeError('release bug')
+    devices = _build(camera_settings=CameraSettings(backend='opencv'))
+
+    devices.close()
+
+    assert devices.released is False
+    assert devices.restart_required is False
+
+
+def test_device_restart_required_stays_sticky_after_retry(cameras):
+    fake_gp, fakes = cameras
+    fake_gp.detected = []
+    FakeCv2Camera.close_error = device_utils.CameraReleaseError('busy')
+    devices = _build(camera_settings=CameraSettings(backend='opencv'))
+    devices.close()
+    assert devices.restart_required is True
+
+    FakeCv2Camera.close_error = None
+    devices.close()
+
+    assert devices.restart_required is True
+    assert devices.released is False
+
+
+def test_camera_release_error_is_a_camera_backend_error():
+    error = device_utils.CameraReleaseError('camera busy')
+
+    assert isinstance(error, CameraBackendError)
+    assert error.restart_required is True
+    assert device_utils.CameraReleaseError('x', restart_required=False).restart_required is False
