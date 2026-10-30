@@ -162,6 +162,7 @@ def test_packaging_targets_operator_workspace_130():
         'libs.operator_capture',
         'libs.operator_session',
         'libs.operator_views',
+        'libs.operator_preferences',
     )
     for module in operator_modules:
         assert module in spec, f'spec operator hiddenimports missing {module}'
@@ -169,6 +170,8 @@ def test_packaging_targets_operator_workspace_130():
     assert 'OPERATOR_MODULES' in spec
     assert 'importlib.util.find_spec' in spec
     assert 'operator module missing at build time' in spec
+    # Any future operator_*.py module is picked up automatically at build time.
+    assert "glob('operator_*.py')" in spec
     # Version/checksum/DMG names are derived from libs.version, never hardcoded.
     build = BUILD_SCRIPT.read_text()
     dmg = DMG_SCRIPT.read_text()

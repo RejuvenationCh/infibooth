@@ -70,8 +70,15 @@ OPERATOR_MODULES = [
     'libs.operator_capture',
     'libs.operator_session',
     'libs.operator_views',
+    'libs.operator_preferences',
 ]
-for _module in OPERATOR_MODULES:
+# Also pick up any operator_*.py module that lands during the integration window.
+_operator_on_disk = sorted(
+    f'libs.{_path.stem}'
+    for _path in (ROOT / 'libs').glob('operator_*.py')
+    if _path.name != '__init__.py'
+)
+for _module in sorted(set(OPERATOR_MODULES) | set(_operator_on_disk)):
     try:
         _module_spec = importlib.util.find_spec(_module)
     except (ImportError, ModuleNotFoundError):
