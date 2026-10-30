@@ -115,8 +115,9 @@ def test_preview_requires_admin_session(tmp_path):
         json={'template': v2_template()},
     )
 
-    assert response.status_code == 302
-    assert '/admin/login' in response.headers['Location']
+    assert response.status_code == 401
+    assert response.get_json()['code'] == 'unauthorized'
+    assert response.get_data(as_text=True).strip().startswith('{')
 
 
 def test_preview_returns_png_at_exact_page_size(tmp_path):
@@ -310,7 +311,7 @@ def test_duplicate_requires_admin_and_rejects_unknown_or_traversal_names(tmp_pat
     (templates_directory / 'base.json').write_text(json.dumps(v2_template()), encoding='utf-8')
     client = server.app.test_client()
 
-    assert client.post('/api/templates/base.json/duplicate').status_code == 302
+    assert client.post('/api/templates/base.json/duplicate').status_code == 401
 
     login(client)
     assert client.post('/api/templates/missing.json/duplicate').status_code == 404
@@ -334,10 +335,13 @@ def test_editor_html_has_v2_controls_and_preview_hooks():
         'id="renderPreview"',
         'renderTemplatePreview',
         '/api/templates/preview',
-        '/duplicate',
+        'filename: null',
         'schema_version',
         'crop',
         'source',
+        'compactCaptureSources',
+        'usesExplicitSources',
+        'captureCountForNewSlot',
     ):
         assert marker in editor, marker
 
@@ -412,3 +416,176 @@ def test_preview_honours_repeated_sources_and_crop_centre(tmp_path):
     second = client.post('/api/templates/preview', json={'template': layout})
     assert second.status_code == 200
     assert second.get_data() != first.get_data(), 'crop/zoom change must alter the server render'
+
+
+def test_template_apis_require_admin_session(tmp_path):
+    server, templates_directory = make_server(tmp_path)
+    original = v2_template(name='Original layout')
+    original_path = templates_directory / 'existing.json'
+    original_path.write_text(json.dumps(original, indent=2) + '\n', encoding='utf-8')
+    original_bytes = original_path.read_bytes()
+    client = server.app.test_client()
+
+    for method, path, body in (
+        ('get', '/api/templates', None),
+        ('post', '/api/templates', {'template': v2_template(name='Anonymous create')}),
+        (
+            'post',
+            '/api/templates',
+            {'filename': 'existing.json', 'template': v2_template(name='Anonymous overwrite')},
+        ),
+        ('delete', '/api/templates/existing.json', None),
+        ('post', '/api/templates/preview', {'template': v2_template()}),
+        ('post', '/api/templates/existing.json/duplicate', None),
+    ):
+        response = getattr(client, method)(path, json=body) if body is not None else getattr(client, method)(path)
+        assert response.status_code == 401, (method, path)
+        assert response.get_json()['code'] == 'unauthorized'
+
+    # No anonymous write, overwrite, duplicate or delete side effect.
+    assert original_path.read_bytes() == original_bytes
+    assert sorted(path.name for path in templates_directory.glob('*.json')) == ['existing.json']
+
+    login(client)
+    assert client.get('/api/templates').status_code == 200
+    saved = client.post(
+        '/api/templates',
+        json={'filename': 'existing.json', 'template': v2_template(name='Authenticated overwrite')},
+    )
+    assert saved.status_code == 200
+    assert json.loads(original_path.read_text(encoding='utf-8'))['name'] == 'Authenticated overwrite'
+    assert client.delete('/api/templates/existing.json').status_code == 200
+    assert not original_path.exists()
+
+
+def test_template_mutations_reject_cross_origin_requests(tmp_path):
+    server, templates_directory = make_server(tmp_path)
+    original_path = templates_directory / 'existing.json'
+    original_path.write_text(json.dumps(v2_template()), encoding='utf-8')
+    original_bytes = original_path.read_bytes()
+    client = server.app.test_client()
+    login(client)
+    evil_origin = {'Origin': 'http://evil.example'}
+
+    responses = (
+        client.post('/api/templates', json={'template': v2_template(name='Evil')}, headers=evil_origin),
+        client.post(
+            '/api/templates',
+            json={'filename': 'existing.json', 'template': v2_template(name='Evil')},
+            headers=evil_origin,
+        ),
+        client.delete('/api/templates/existing.json', headers=evil_origin),
+        client.post('/api/templates/preview', json={'template': v2_template()}, headers=evil_origin),
+        client.post('/api/templates/existing.json/duplicate', headers=evil_origin),
+    )
+
+    for response in responses:
+        assert response.status_code == 403
+        assert response.get_json()['code'] == 'forbidden_origin'
+    assert original_path.read_bytes() == original_bytes
+    assert sorted(path.name for path in templates_directory.glob('*.json')) == ['existing.json']
+
+
+def write_solid_png(path, color_bgr=(0, 190, 0), size=60):
+    image = np.zeros((size, size, 3), dtype=np.uint8)
+    image[:, :] = color_bgr
+    assert cv2.imwrite(str(path), image)
+    return path
+
+
+def background_only_template(background, name='Relative artwork layout'):
+    return {
+        'schema_version': 2,
+        'name': name,
+        'description': 'background-only layout',
+        'page': {'width': 300, 'height': 400},
+        'photos': [],
+        'background': background,
+        'foreground': None,
+        'print_params': {'PageSize': 'w288h432', 'print-scaling': 'fit'},
+    }
+
+
+def test_preview_resolves_relative_artwork_and_matches_final_render(tmp_path):
+    server, templates_directory = make_server(tmp_path)
+    write_solid_png(templates_directory / 'audit-art.png')
+    client = server.app.test_client()
+    login(client)
+    template = background_only_template('audit-art.png')
+
+    preview = client.post('/api/templates/preview', json={'template': template})
+
+    assert preview.status_code == 200, preview.get_json()
+    image = decode_png(preview)
+    assert image.shape[0] == 400
+    assert image.shape[1] == 300
+    center_pixel = image[200, 150][:3]
+    assert tuple(int(channel) for channel in center_pixel) == (0, 190, 0)
+
+    saved = client.post('/api/templates', json={'filename': 'art.json', 'template': template})
+    assert saved.status_code == 200
+
+    from libs.template_collage import TemplateCollage
+
+    final_render = TemplateCollage(str(templates_directory / 'art.json')).assemble([])
+    assert final_render.shape == image.shape
+    assert np.array_equal(image[:, :, :3], final_render)
+
+
+def test_preview_reports_missing_relative_artwork(tmp_path):
+    server, templates_directory = make_server(tmp_path)
+    client = server.app.test_client()
+    login(client)
+    template = background_only_template('missing-art.png')
+
+    response = client.post('/api/templates/preview', json={'template': template})
+
+    assert response.status_code == 400
+    payload = response.get_json()
+    assert payload['error']
+    assert any('missing-art.png' in message for message in payload['errors'])
+    assert any('missing-art.png' in reference for reference in payload['missing'])
+
+
+def test_preview_rejects_artwork_outside_allowed_roots(tmp_path):
+    server, _ = make_server(tmp_path)
+    client = server.app.test_client()
+    login(client)
+    outside = tmp_path / 'outside-art.png'
+    write_solid_png(outside)
+    template = background_only_template(str(outside))
+
+    response = client.post('/api/templates/preview', json={'template': template})
+
+    assert response.status_code == 400
+    assert any('outside' in message.lower() or 'allowed' in message.lower() for message in response.get_json()['errors'])
+
+
+def test_web_server_sets_bounded_layout_request_guard(tmp_path):
+    from libs import layout_schema
+
+    server, _ = make_server(tmp_path)
+
+    assert server.app.config['MAX_CONTENT_LENGTH'] == layout_schema.max_layout_bytes()
+
+
+def test_authenticated_save_fast_fails_hostile_source_index(tmp_path):
+    import time
+
+    from libs import layout_schema
+
+    server, templates_directory = make_server(tmp_path)
+    client = server.app.test_client()
+    login(client)
+    hostile = v2_template()
+    hostile['photos'][0]['source'] = 10 ** 12
+
+    started = time.monotonic()
+    response = client.post('/api/templates', json={'template': hostile})
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == 400
+    assert response.get_json()['errors']
+    assert elapsed < 2.0, f'bounded validation took {elapsed:.2f}s'
+    assert list(templates_directory.glob('*.json')) == []
+    assert layout_schema.capture_limit() < 10 ** 12

@@ -95,10 +95,10 @@ class WebServer:
             'title': 'Global',
             'description': 'General application behavior and admin access.',
             'fields': (
-                {'section': 'Global', 'option': 'FULLSCREEN', 'label': 'Fullscreen', 'control': 'checkbox', 'help': 'Launch PhotoBooth in fullscreen kiosk mode.'},
+                {'section': 'Global', 'option': 'FULLSCREEN', 'label': 'Fullscreen', 'control': 'checkbox', 'help': 'Launch InfiBooth in fullscreen kiosk mode.'},
                 {'section': 'Global', 'option': 'SHARE', 'label': 'Share buttons', 'control': 'checkbox', 'help': 'Display web sharing actions in the booth interface.'},
                 {'section': 'Global', 'option': 'RINGLED', 'label': 'Ring LED', 'control': 'checkbox', 'help': 'Enable the SPI ring light hardware.'},
-                {'section': 'Global', 'option': 'LANGUAGE', 'label': 'Language', 'control': 'select', 'choices': (('fr', 'Français'), ('en', 'English')), 'help': 'Choose the UI language used by the PhotoBooth application.'},
+                {'section': 'Global', 'option': 'LANGUAGE', 'label': 'Language', 'control': 'select', 'choices': (('fr', 'Français'), ('en', 'English')), 'help': 'Choose the UI language used by the InfiBooth application.'},
                 {'section': 'Global', 'option': 'ADMIN_PASSWORD', 'label': 'Admin password', 'control': 'password', 'placeholder': 'Leave blank to keep current password', 'help': 'Enter a new password, or type None to disable admin login.'},
             ),
         },
@@ -115,7 +115,7 @@ class WebServer:
             'description': 'Customize the waiting screen background and title styling.',
             'fields': (
                 {'section': 'StartScreen', 'option': 'TEXT_COLOR', 'label': 'Text color', 'control': 'text', 'default': START_SCREEN_TEXT_COLOR_DEFAULT, 'placeholder': '#FFFFFF', 'help': 'Hex color for the title, touch icon and version text.'},
-                {'section': 'StartScreen', 'option': 'SHOW_TITLE', 'label': 'Show title', 'control': 'checkbox', 'default': START_SCREEN_SHOW_TITLE_DEFAULT, 'help': 'Display the PHOTO BOOTH title on the waiting screen.'},
+                {'section': 'StartScreen', 'option': 'SHOW_TITLE', 'label': 'Show title', 'control': 'checkbox', 'default': START_SCREEN_SHOW_TITLE_DEFAULT, 'help': 'Display the INFIBOOTH title on the waiting screen.'},
                 {'section': 'StartScreen', 'option': 'SHOW_INSTRUCTIONS', 'label': 'Show instructions', 'control': 'checkbox', 'default': START_SCREEN_SHOW_INSTRUCTIONS_DEFAULT, 'help': 'Display the TAP TO START instruction on the waiting screen.'},
             ),
         },
@@ -229,6 +229,15 @@ class WebServer:
             SESSION_COOKIE_HTTPONLY=True,
             SESSION_COOKIE_SAMESITE='Lax',
         )
+        # Bound layout request bodies (audit finding 1 defense in depth); the
+        # authoritative bounded validation stays in libs.layout_schema.
+        try:
+            from libs.layout_schema import max_layout_bytes
+            layout_request_limit = int(max_layout_bytes())
+        except Exception:
+            layout_request_limit = 0
+        if layout_request_limit > 0:
+            self.app.config['MAX_CONTENT_LENGTH'] = layout_request_limit
         self.server_thread = None
         self.server = None
         self._server_lock = threading.Lock()
@@ -648,7 +657,7 @@ class WebServer:
             'default_image_url': '/api/admin/startscreen-preview-image?default=1',
             'has_custom_background': has_custom_background,
             'custom_background_path': configured_background_path if has_custom_background else '',
-            'text': 'PHOTO BOOTH',
+            'text': 'INFIBOOTH',
             'instructions_text': 'TAP TO START',
             'text_color': text_color,
             'show_title': show_title,
@@ -935,7 +944,7 @@ class WebServer:
                 'default_image_url': '/api/admin/startscreen-preview-image?default=1',
                 'has_custom_background': False,
                 'custom_background_path': '',
-                'text': 'PHOTO BOOTH',
+                'text': 'INFIBOOTH',
                 'instructions_text': 'TAP TO START',
                 'text_color': self.START_SCREEN_TEXT_COLOR_DEFAULT,
                 'show_title': self.START_SCREEN_SHOW_TITLE_DEFAULT,
@@ -1289,7 +1298,7 @@ class WebServer:
         title = (
             self._safe_branding_text(branding.get('title'))
             or event_name
-            or 'Your PhotoBooth photo'
+            or 'Your InfiBooth photo'
         )
         accent_color = branding.get('accent_color')
         if not isinstance(accent_color, str) or not self.GUEST_ACCENT_PATTERN.fullmatch(accent_color):
@@ -1375,7 +1384,7 @@ class WebServer:
             return 0
 
     def _whatsapp_handoff_url(self, link, event_title=''):
-        message = f'{event_title}: your photo is ready: {link}' if event_title else f'Your PhotoBooth photo is ready: {link}'
+        message = f'{event_title}: your photo is ready: {link}' if event_title else f'Your InfiBooth photo is ready: {link}'
         return 'https://wa.me/?text=' + quote(message, safe='')
 
     def _is_same_origin_request(self):
@@ -1690,6 +1699,66 @@ class WebServer:
             paths.append(path)
         return paths
 
+    def _allowed_artwork_roots(self):
+        roots = []
+        for root in (self.templates_directory, self.data_root):
+            try:
+                resolved = Path(root).resolve()
+            except Exception:
+                continue
+            if resolved not in roots:
+                roots.append(resolved)
+        return roots
+
+    def _is_inside_roots(self, path, roots):
+        try:
+            resolved = Path(path).resolve()
+        except Exception:
+            return False
+        return any(resolved == root or root in resolved.parents for root in roots)
+
+    def _prepare_preview_template(self, template_data):
+        """Return (template with resolved artwork paths, errors, missing refs).
+
+        A preview renders from a temporary directory, so relative artwork paths
+        must be resolved against the real template asset base (templates dir)
+        before rendering. Missing or disallowed artwork is reported instead of
+        returning a silently blank preview.
+        """
+        prepared = json.loads(json.dumps(template_data, ensure_ascii=False))
+        allowed_roots = self._allowed_artwork_roots()
+        templates_root = Path(self.templates_directory).resolve()
+        errors = []
+        missing = []
+
+        for layer in ('background', 'foreground'):
+            reference = prepared.get(layer)
+            if not isinstance(reference, str) or not reference.strip():
+                continue
+            reference = reference.strip()
+            if reference.startswith('data:'):
+                continue
+
+            candidate = Path(reference).expanduser()
+            if candidate.is_absolute():
+                if not self._is_inside_roots(candidate, allowed_roots):
+                    errors.append(f'{layer}: artwork path is outside the allowed template/data directories')
+                    continue
+                resolved = candidate.resolve()
+            else:
+                resolved = (templates_root / candidate).resolve()
+                if resolved != templates_root and templates_root not in resolved.parents:
+                    errors.append(f'{layer}: artwork path is outside the templates directory')
+                    continue
+
+            if not resolved.is_file():
+                missing.append(f'{layer}: {reference}')
+                errors.append(f'{layer}: artwork not found ({reference})')
+                continue
+            prepared[layer] = str(resolved)
+
+        return prepared, errors, missing
+
     def _render_template_preview(self, template_data):
         """Render a template through the real TemplateCollage at page size."""
         import tempfile
@@ -1821,12 +1890,22 @@ class WebServer:
 
         @self.app.route('/api/templates', methods=['GET'])
         def list_templates():
-            """List templates stored on disk."""
+            """List templates stored on disk (operator-only layout data)."""
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
             return jsonify({'templates': self._load_template_definitions()})
 
         @self.app.route('/api/templates', methods=['POST'])
         def save_template():
-            """Save a template into the templates directory."""
+            """Save a template into the templates directory (operator-only)."""
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict):
                 return jsonify({'error': 'Invalid JSON payload'}), 400
@@ -1866,7 +1945,14 @@ class WebServer:
 
         @self.app.route('/api/templates/<path:filename>', methods=['DELETE'])
         def delete_template(filename):
-            """Delete a stored template from the templates directory."""
+            """Delete a stored template from the templates directory (operator-only)."""
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+
             safe_filename = self._sanitize_template_filename(filename)
             template_path = os.path.join(self.templates_directory, safe_filename)
 
@@ -1884,9 +1970,12 @@ class WebServer:
         @self.app.route('/api/templates/preview', methods=['POST'])
         def preview_template():
             """Render the posted template through TemplateCollage as a PNG."""
-            auth_redirect = self._require_admin_auth()
-            if auth_redirect is not None:
-                return auth_redirect
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict):
@@ -1922,8 +2011,18 @@ class WebServer:
                     'errors': ['Preview page size is out of range.'],
                 }), 400
 
+            prepared_template, artwork_errors, missing_artwork = self._prepare_preview_template(template_data)
+            if artwork_errors:
+                error_payload = {
+                    'error': 'Template artwork could not be resolved.',
+                    'errors': artwork_errors,
+                }
+                if missing_artwork:
+                    error_payload['missing'] = missing_artwork
+                return jsonify(error_payload), 400
+
             try:
-                preview_png = self._render_template_preview(template_data)
+                preview_png = self._render_template_preview(prepared_template)
             except Exception as exc:
                 Logger.error(f'WebServer: Template preview failed: {exc}')
                 return jsonify({
@@ -1939,9 +2038,12 @@ class WebServer:
         @self.app.route('/api/templates/<filename>/duplicate', methods=['POST'])
         def duplicate_template(filename):
             """Copy a stored template to a new unique file; original untouched."""
-            auth_redirect = self._require_admin_auth()
-            if auth_redirect is not None:
-                return auth_redirect
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             safe_filename = self._sanitize_template_filename(filename)
             template_path = os.path.join(self.templates_directory, safe_filename)

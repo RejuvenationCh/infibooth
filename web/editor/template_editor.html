@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Photo Booth Template Editor</title>
+    <title>InfiBooth Template Editor</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
     <style>
         body {
@@ -647,6 +647,37 @@
             });
         }
 
+        function usesExplicitSources(template) {
+            if (!template || !Array.isArray(template.photos)) return false;
+            if (template.schema_version === 2) return true;
+            return template.photos.some((photo) => (
+                Number.isInteger(photo.source) || (photo.crop && typeof photo.crop === 'object')
+            ));
+        }
+
+        function compactCaptureSources(template) {
+            // Remap the sorted unique capture sources to dense 0..n-1 so normal
+            // add/delete/reassign edits always produce a saveable v2 layout while
+            // repeated-photo relationships and slot order are preserved.
+            if (!template || !Array.isArray(template.photos)) return;
+            if (!usesExplicitSources(template)) return;
+
+            template.schema_version = 2;
+            const uniqueSources = Array.from(new Set(
+                template.photos.map((photo, index) => getEffectiveSource(photo, index))
+            )).sort((left, right) => left - right);
+            const sourceMapping = new Map(uniqueSources.map((source, denseIndex) => [source, denseIndex]));
+
+            template.photos.forEach((photo, index) => {
+                photo.source = sourceMapping.get(getEffectiveSource(photo, index));
+                photo.crop = normalizeCrop(photo.crop);
+            });
+        }
+
+        function captureCountForNewSlot(template) {
+            return getCaptureCount(template);
+        }
+
         async function init() {
             templates = [
                 {
@@ -1081,6 +1112,7 @@
             const photo = template.photos[selectedFrameIndex];
             ensureTemplateV2(template);
             photo.source = parseInt(document.getElementById('frameSource').value, 10) || 0;
+            compactCaptureSources(template);
             renderCanvas();
         }
 
@@ -1332,13 +1364,23 @@
             const template = templates[currentTemplateIndex];
             const centerX = Math.floor(template.page.width / 2 - 150);
             const centerY = Math.floor(template.page.height / 2 - 150);
-
-            template.photos.push({
+            const explicitSources = usesExplicitSources(template);
+            const newSlot = {
                 x: snapToGrid(centerX),
                 y: snapToGrid(centerY),
                 width: 300,
                 height: 300
-            });
+            };
+
+            if (explicitSources) {
+                // A new slot must use a valid capture source: the next capture
+                // index, never the slot count (repeated slots may exist).
+                newSlot.source = captureCountForNewSlot(template);
+                newSlot.crop = { x: 0.5, y: 0.5, zoom: 1.0 };
+            }
+
+            template.photos.push(newSlot);
+            compactCaptureSources(template);
 
             selectedFrameIndex = template.photos.length - 1;
             renderCanvas();
@@ -1347,7 +1389,9 @@
         function deleteSelectedFrame() {
             if (selectedFrameIndex < 0 || currentTemplateIndex < 0) return;
 
-            templates[currentTemplateIndex].photos.splice(selectedFrameIndex, 1);
+            const template = templates[currentTemplateIndex];
+            template.photos.splice(selectedFrameIndex, 1);
+            compactCaptureSources(template);
             selectedFrameIndex = -1;
             renderCanvas();
         }
@@ -1481,33 +1525,48 @@
         });
 
         async function duplicateTemplate(index) {
-            const sourceFilename = templateSourceFiles[index];
-            if (sourceFilename) {
-                try {
-                    const response = await fetch(`/api/templates/${encodeURIComponent(sourceFilename)}/duplicate`, {
-                        method: 'POST'
-                    });
-                    const payload = await response.json();
-                    if (!response.ok) {
-                        throw new Error(payload.error || `HTTP ${response.status}`);
-                    }
-                    templates.push(payload.template);
-                    templateSourceFiles.push(payload.filename || null);
-                    renderTemplateList();
-                    selectTemplate(templates.length - 1);
-                    return;
-                } catch (error) {
-                    alert('Error duplicating template on server: ' + error.message);
-                    return;
-                }
+            // Duplicate the CURRENT in-memory document (including unsaved edits),
+            // never the last stored file. A fresh unique filename is created by
+            // the server when filename is omitted.
+            const sourceTemplate = templates[index];
+            if (!sourceTemplate) return;
+
+            const duplicate = JSON.parse(JSON.stringify(sourceTemplate));
+            const sourceName = (typeof duplicate.name === 'string' && duplicate.name.trim())
+                ? duplicate.name.trim()
+                : 'Template';
+            duplicate.name = `${sourceName} (copy)`;
+            if (duplicate.schema_version === 2) {
+                ensureTemplateV2(duplicate);
+                compactCaptureSources(duplicate);
             }
 
-            const template = JSON.parse(JSON.stringify(templates[index]));
-            template.name = template.name + ' (copy)';
-            templates.push(template);
-            templateSourceFiles.push(null);
-            renderTemplateList();
-            selectTemplate(templates.length - 1);
+            try {
+                const response = await fetch('/api/templates', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        filename: null,
+                        template: duplicate
+                    })
+                });
+                const payload = await response.json();
+                if (!response.ok) {
+                    const details = Array.isArray(payload.errors) && payload.errors.length
+                        ? ' ' + payload.errors.join(' ')
+                        : '';
+                    throw new Error((payload.error || `HTTP ${response.status}`) + details);
+                }
+
+                templates.push(duplicate);
+                templateSourceFiles.push(payload.filename || null);
+                renderTemplateList();
+                selectTemplate(templates.length - 1);
+            } catch (error) {
+                alert('Error duplicating template: ' + error.message);
+            }
         }
 
         function deleteTemplate(index) {
@@ -1619,6 +1678,7 @@
 
             if (template.schema_version === 2) {
                 ensureTemplateV2(template);
+                compactCaptureSources(template);
             }
 
             try {
@@ -1654,6 +1714,7 @@
             const template = templates[currentTemplateIndex];
             if (template.schema_version === 2) {
                 ensureTemplateV2(template);
+                compactCaptureSources(template);
             }
 
             const panel = document.getElementById('previewPanel');
