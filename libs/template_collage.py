@@ -6,6 +6,7 @@ import tempfile
 import numpy as np
 from kivy.logger import Logger
 
+from libs import layout_schema
 from libs.file_utils import FileUtils
 
 
@@ -30,13 +31,32 @@ class TemplateCollage:
         # Load template
         with open(template_path, 'r') as f:
             self._template = json.load(f)
-        
+
+        # Normalized view: legacy v1 documents migrate in memory (source = slot
+        # index, centred crop at zoom 1.0). Template files are never rewritten.
+        self._layout = layout_schema.normalize_layout(self._template)
+        try:
+            self._schema_version = layout_schema.detect_schema_version(self._template)
+        except (TypeError, ValueError) as exc:
+            Logger.warning(f'TemplateCollage: {template_path}: {exc}; treating as layout v2')
+            self._schema_version = layout_schema.SCHEMA_VERSION
+        self._is_v2 = self._schema_version >= layout_schema.SCHEMA_VERSION
+
+        validation_errors = layout_schema.validate_layout(self._template)
+        if validation_errors:
+            Logger.warning(
+                f'TemplateCollage: template {template_path} has validation errors: '
+                f'{validation_errors}'
+            )
+
         # Cache template properties
         self._name = self._template.get('name', 'Unnamed Template')
         self._description = self._template.get('description', '')
-        self._page_width = self._template['page']['width']
-        self._page_height = self._template['page']['height']
-        self._photos = self._template['photos']
+        self._page_width = self._layout['page']['width']
+        self._page_height = self._layout['page']['height']
+        self._photos = self._layout['photos']
+        self._capture_count = layout_schema.get_capture_count(self._template)
+        self._slot_sources = layout_schema.get_slot_sources(self._template)
         self._print_params = self._template.get('print_params', {})
         self._margin_percent = self._template.get('margin_percent', 5)
         self._duplicate_horizontal = self._template.get('duplicate_horizontal', False)
@@ -76,8 +96,41 @@ class TemplateCollage:
         return os.path.basename(self._template_path)
     
     def get_photos_required(self):
-        """Return the number of photos required."""
+        """Return the number of photo slots (legacy API).
+
+        Layout v2 slots may reuse a capture, so the number of camera captures is
+        :meth:`get_capture_count`; this legacy method still returns the slot
+        count for existing callers/templates.
+        """
         return len(self._photos)
+
+    def get_capture_count(self):
+        """Return the number of unique camera captures the layout needs.
+
+        Capture count is ``max(source) + 1`` over the slots, so six slots using
+        captures 0,1,2,0,1,2 need three captures. Legacy templates behave as
+        before: one capture per slot.
+        """
+        return self._capture_count
+
+    def get_capture_aspect_ratio(self):
+        """Return the aspect ratio captures/previews should use.
+
+        Layout v2 slots crop independently, so this returns ``None`` to keep the
+        full camera frame; legacy templates keep the first-slot ratio used by the
+        existing capture flow.
+        """
+        if self._is_v2:
+            return None
+        return self.get_aspect_ratio()
+
+    def get_slot_count(self):
+        """Return the number of photo slots in the layout."""
+        return len(self._photos)
+
+    def get_slot_sources(self):
+        """Return the capture index used by each slot, in slot order."""
+        return list(self._slot_sources)
     
     def get_aspect_ratio(self):
         """
@@ -171,8 +224,9 @@ class TemplateCollage:
         if self._preview_cache is not None:
             return self._preview_cache
         
-        # Use dummy images for preview
-        num_photos = self.get_photos_required()
+        # Use dummy images for preview: one per unique capture (repeated slot
+        # sources share the same dummy, exactly like the real capture flow).
+        num_photos = self.get_capture_count()
         image_paths = [self._dummies[min(i, len(self._dummies) - 1)] for i in range(num_photos)]
         
         # Generate collage
@@ -191,17 +245,20 @@ class TemplateCollage:
         """
         Assemble photos into a collage based on the template.
         Simple approach: create canvas, apply background, paste photos (clipping if needed), apply foreground.
-        
+
         Args:
-            image_paths: List of paths to input images
+            image_paths: Capture image paths indexed by capture source (length >=
+                get_capture_count()). Repeated slot sources re-use the same capture.
             output_path: Optional path to save the output
             for_print: If True, apply duplication for printing. If False (default), don't duplicate.
             
         Returns:
-            The assembled collage as a numpy array
+            The assembled collage as a numpy array, exactly page.width x page.height
+            (before optional print duplication).
         """
         Logger.info(f'TemplateCollage: assemble({len(image_paths)} images)')
-        
+        image_paths = list(image_paths or [])
+
         # Step 1: Create canvas with white background
         canvas = np.full((self._page_height, self._page_width, 3), 255, dtype=np.uint8)
         
@@ -212,25 +269,47 @@ class TemplateCollage:
                 bg = cv2.resize(bg, (self._page_width, self._page_height), interpolation=cv2.INTER_AREA)
                 canvas = bg
         
-        # Step 3: Place each photo according to template (clip if needed)
-        for i, photo_spec in enumerate(self._photos):
-            if i >= len(image_paths):
-                break
-                
-            # Load image
-            img = cv2.imread(image_paths[i], cv2.IMREAD_COLOR)
+        # Step 3: Place each photo according to template (clip if needed).
+        # image_paths is indexed by capture source; repeated sources draw the
+        # same capture in several slots without extra captures.
+        loaded_images = {}
+        for index, photo_spec in enumerate(self._photos):
+            source = photo_spec.get('source', index)
+            if not isinstance(source, int) or isinstance(source, bool) or source < 0:
+                source = index
+            if source >= len(image_paths):
+                Logger.warning(
+                    f'TemplateCollage: slot {index} references capture {source} but only '
+                    f'{len(image_paths)} image(s) were provided'
+                )
+                continue
+
+            image_path = image_paths[source]
+            if image_path not in loaded_images:
+                loaded_images[image_path] = cv2.imread(image_path, cv2.IMREAD_COLOR)
+            img = loaded_images[image_path]
             if img is None:
-                Logger.warning(f'Could not load image: {image_paths[i]}')
+                Logger.warning(f'Could not load image: {image_path}')
                 continue
             
             # Get photo specifications
-            x = photo_spec['x']
-            y = photo_spec['y']
-            width = photo_spec['width']
-            height = photo_spec['height']
-            
-            # Resize and crop image to target dimensions
-            img_resized = FileUtils.resize_and_crop(img, (height, width))
+            x = int(photo_spec['x'])
+            y = int(photo_spec['y'])
+            width = int(photo_spec['width'])
+            height = int(photo_spec['height'])
+            if width <= 0 or height <= 0 or x < 0 or y < 0:
+                Logger.warning(f'TemplateCollage: slot {index} has invalid geometry: {photo_spec}')
+                continue
+
+            # Crop in source pixels around the slot's normalized centre/zoom, then
+            # resize to the slot size (default centre/zoom == legacy cover crop).
+            crop = photo_spec.get('crop') or layout_schema.DEFAULT_CROP
+            img_resized = FileUtils.resize_and_crop_zoom(
+                img,
+                (height, width),
+                centre=(crop.get('x', 0.5), crop.get('y', 0.5)),
+                zoom=crop.get('zoom', 1.0),
+            )
             
             # Calculate actual dimensions we can paste (clip to canvas boundaries)
             paste_height = min(height, self._page_height - y, img_resized.shape[0])
@@ -308,19 +387,35 @@ class TemplateCollage:
         return image
 
 
-def load_templates(templates_dir='templates'):
+def load_templates(templates_dir=None):
     """
     Load all template files from a directory.
-    
+
     Args:
-        templates_dir: Directory containing template JSON files
-        
+        templates_dir: Optional directory containing template JSON files.
+            Relative values resolve from the repo root as before (explicit
+            argument behaviour is unchanged). ``None`` uses
+            ``libs.app_paths.templates_dir()``: the repo ``templates/`` in
+            development, ``~/Library/Application Support/PhotoBooth/templates``
+            in the packaged .app, so the booth and the web editor read the same
+            writable template directory.
+
     Returns:
         List of TemplateCollage instances
     """
     templates = []
     module_dir = os.path.dirname(os.path.abspath(__file__))
-    templates_path = os.path.join(module_dir, '..', templates_dir)
+
+    if templates_dir is None:
+        try:
+            # Lazy import: app_paths is stdlib-only but optional for old installs.
+            from libs.app_paths import templates_dir as default_templates_dir
+            templates_path = os.fspath(default_templates_dir())
+        except Exception as exc:
+            Logger.warning(f'Could not resolve default templates directory: {exc}')
+            templates_path = os.path.join(module_dir, '..', 'templates')
+    else:
+        templates_path = os.path.join(module_dir, '..', templates_dir)
     
     if not os.path.exists(templates_path):
         Logger.warning(f'Templates directory not found: {templates_path}')

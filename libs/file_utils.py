@@ -1,3 +1,4 @@
+import math
 import os
 import tempfile
 import cv2
@@ -158,6 +159,84 @@ class FileUtils:
             # Crop first, then resize (more efficient)
             cropped = image[crop_y:crop_y + crop_height, :]
             return cv2.resize(cropped, (target_width, target_height), interpolation=cv2.INTER_AREA)
+
+    @staticmethod
+    def resize_and_crop_zoom(image, target_size, centre=(0.5, 0.5), zoom=1.0):
+        """Cover-crop around a normalized centre with zoom, then resize to target.
+
+        Layout v2 photo slots carry a normalized crop centre and a zoom:
+        ``crop.x``/``crop.y`` are the crop-window centre in normalized source
+        coordinates (0..1, 0.5 = centre) and ``crop.zoom`` >= 1.0 scales the
+        "cover" window (1.0 = the smallest window that still covers the slot).
+
+        The window is computed in source pixels using the target aspect ratio,
+        clipped to the image bounds, then resized to exactly ``target_size``
+        with the same single-pass INTER_AREA quality as
+        :meth:`resize_and_crop`.
+
+        The default centre/zoom delegates to :meth:`resize_and_crop`, so legacy
+        slots without crop settings stay pixel-identical.
+
+        Args:
+            image: Input image (numpy array)
+            target_size: Tuple (height, width) - exact target dimensions
+            centre: Tuple (x, y) normalized crop centre in the source image
+            zoom: Crop zoom factor, must be >= 1.0
+
+        Returns:
+            Image with exactly the target dimensions
+        """
+        if target_size[0] is None and target_size[1] is None:
+            return image
+
+        target_height, target_width = target_size
+        if target_height is None or target_width is None:
+            # Partial target sizes keep the existing resize-only behaviour.
+            return FileUtils.resize_and_crop(image, target_size)
+
+        target_height = int(target_height)
+        target_width = int(target_width)
+        if target_height <= 0 or target_width <= 0:
+            raise ValueError(f'target size must be positive, got {target_size!r}')
+
+        centre_x = 0.5 if centre is None else float(centre[0])
+        centre_y = 0.5 if centre is None else float(centre[1])
+        zoom = 1.0 if zoom is None else float(zoom)
+        if not math.isfinite(zoom) or zoom < 1.0:
+            raise ValueError(f'zoom must be >= 1.0, got {zoom!r}')
+        centre_x = min(1.0, max(0.0, centre_x))
+        centre_y = min(1.0, max(0.0, centre_y))
+
+        if centre_x == 0.5 and centre_y == 0.5 and zoom == 1.0:
+            # Pixel-identical to the legacy cover crop for existing templates.
+            return FileUtils.resize_and_crop(image, (target_height, target_width))
+
+        img_height, img_width = image.shape[:2]
+        if img_height <= 0 or img_width <= 0:
+            raise ValueError(f'image has no pixels: {image.shape!r}')
+
+        # Smallest source window that still covers the target ("cover").
+        if img_width / img_height > target_width / target_height:
+            scale = target_height / img_height
+            window_width = target_width / scale
+            window_height = float(img_height)
+        else:
+            scale = target_width / img_width
+            window_width = float(img_width)
+            window_height = target_height / scale
+
+        window_width = max(1.0, window_width / zoom)
+        window_height = max(1.0, window_height / zoom)
+
+        crop_width = max(1, min(img_width, int(round(window_width))))
+        crop_height = max(1, min(img_height, int(round(window_height))))
+        crop_x = int(round(centre_x * img_width - crop_width / 2.0))
+        crop_y = int(round(centre_y * img_height - crop_height / 2.0))
+        crop_x = max(0, min(img_width - crop_width, crop_x))
+        crop_y = max(0, min(img_height - crop_height, crop_y))
+
+        cropped = image[crop_y:crop_y + crop_height, crop_x:crop_x + crop_width]
+        return cv2.resize(cropped, (target_width, target_height), interpolation=cv2.INTER_AREA)
 
     @staticmethod
     def zoom(im, zoom=(1.0, 0, 0)):
