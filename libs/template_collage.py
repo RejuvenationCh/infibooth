@@ -6,6 +6,7 @@ import tempfile
 import numpy as np
 from kivy.logger import Logger
 
+from libs import layout_document
 from libs import layout_schema
 from libs.file_utils import FileUtils
 
@@ -31,6 +32,45 @@ class TemplateCollage:
         # Load template
         with open(template_path, 'r') as f:
             self._template = json.load(f)
+
+        # Preview/dummy resources shared by the legacy and v3 rendering paths.
+        # Load dummy images for preview
+        self._dummies = [
+            os.path.join(self._module_dir, '../assets/icons/dummy0.png'),
+            os.path.join(self._module_dir, '../assets/icons/dummy1.png'),
+            os.path.join(self._module_dir, '../assets/icons/dummy2.png'),
+            os.path.join(self._module_dir, '../assets/icons/dummy3.png')
+        ]
+
+        # Cache for preview image (generate once)
+        self._preview_cache = None
+
+        # Cache for loaded background/foreground images
+        self._background_cache = None
+        self._foreground_cache = None
+        self._foreground_resized_cache = None
+        self._foreground_alpha_cache = None
+        self._last_render_warnings = []
+
+        # Layered schema v3 documents are parsed by the document adapter and
+        # rendered by libs.layer_renderer via _assemble_v3. Unknown future
+        # versions fail visibly (load_document raises) instead of being
+        # silently reinterpreted. Legacy v1/v2 rendering below is unchanged.
+        self._is_v3 = False
+        self._document = None
+        try:
+            detected_version = layout_document.detect_version(self._template)
+        except (TypeError, ValueError) as exc:
+            Logger.warning(f'TemplateCollage: {template_path}: {exc}; treating as layout v2')
+            detected_version = None
+
+        if detected_version is not None and detected_version >= layout_document.SCHEMA_VERSION:
+            self._document = layout_document.load_document(
+                self._template, source_filename=template_path
+            )
+            self._is_v3 = True
+            self._init_v3()
+            return
 
         # Normalized view: legacy v1 documents migrate in memory (source = slot
         # index, centred crop at zoom 1.0). Template files are never rewritten.
@@ -65,23 +105,39 @@ class TemplateCollage:
         # Store background and foreground (can be base64 or file path)
         self._background = self._template.get('background')
         self._foreground = self._template.get('foreground')
-        
-        # Load dummy images for preview
-        self._dummies = [
-            os.path.join(self._module_dir, '../assets/icons/dummy0.png'),
-            os.path.join(self._module_dir, '../assets/icons/dummy1.png'),
-            os.path.join(self._module_dir, '../assets/icons/dummy2.png'),
-            os.path.join(self._module_dir, '../assets/icons/dummy3.png')
+
+    def _init_v3(self):
+        """Cache v3 document metadata while keeping the public getter contract."""
+        document = self._document
+        self._schema_version = layout_document.SCHEMA_VERSION
+        self._is_v2 = False
+        page = document.page
+        self._name = document.name or os.path.splitext(os.path.basename(self._template_path))[0]
+        self._description = document.description or ''
+        self._page_width = int(page.width)
+        self._page_height = int(page.height)
+        self._page_dpi = int(page.dpi)
+        self._photo_layers = [
+            layer for layer in document.layers if getattr(layer, 'type', None) == 'photo'
         ]
-        
-        # Cache for preview image (generate once)
-        self._preview_cache = None
-        
-        # Cache for loaded background/foreground images
-        self._background_cache = None
-        self._foreground_cache = None
-        self._foreground_resized_cache = None
-        self._foreground_alpha_cache = None
+        # Slots are layers in v3; the legacy _photos list is only used by the
+        # v1/v2 rendering path. Capture metadata comes from the document adapter.
+        self._photos = []
+        self._capture_count = layout_document.capture_count(document)
+        self._slot_sources = layout_document.capture_sources(document)
+        self._print_params = dict(document.print_params)
+        self._duplicate_horizontal = bool(document.duplicate_horizontal)
+        self._duplicate_vertical = bool(document.duplicate_vertical)
+        self._margin_percent = self._template.get('margin_percent', 5)
+        self._background = None
+        self._foreground = None
+
+        validation_errors = layout_document.validate_document(document)
+        if validation_errors:
+            Logger.warning(
+                f'TemplateCollage: template {self._template_path} has validation errors: '
+                f'{validation_errors}'
+            )
     
     def get_name(self):
         """Return the template name."""
@@ -100,8 +156,11 @@ class TemplateCollage:
 
         Layout v2 slots may reuse a capture, so the number of camera captures is
         :meth:`get_capture_count`; this legacy method still returns the slot
-        count for existing callers/templates.
+        count for existing callers/templates. Layered v3 documents expose one
+        slot per photo layer (decorative image/text layers create no captures).
         """
+        if self._is_v3:
+            return len(self._photo_layers)
         return len(self._photos)
 
     def get_capture_count(self):
@@ -116,16 +175,18 @@ class TemplateCollage:
     def get_capture_aspect_ratio(self):
         """Return the aspect ratio captures/previews should use.
 
-        Layout v2 slots crop independently, so this returns ``None`` to keep the
-        full camera frame; legacy templates keep the first-slot ratio used by the
-        existing capture flow.
+        Layout v2/v3 slots crop independently, so this returns ``None`` to keep
+        the full camera frame; legacy templates keep the first-slot ratio used
+        by the existing capture flow.
         """
-        if self._is_v2:
+        if self._is_v2 or self._is_v3:
             return None
         return self.get_aspect_ratio()
 
     def get_slot_count(self):
         """Return the number of photo slots in the layout."""
+        if self._is_v3:
+            return len(self._photo_layers)
         return len(self._photos)
 
     def get_slot_sources(self):
@@ -138,6 +199,17 @@ class TemplateCollage:
         Used for camera preview and capture.
         Returns 1.0 for square, >1.0 for landscape, <1.0 for portrait.
         """
+        if self._is_v3:
+            if self._photo_layers:
+                layer = self._photo_layers[0]
+                try:
+                    width = float(layer.width)
+                    height = float(layer.height)
+                except (TypeError, ValueError):
+                    return 1.0
+                if width > 0 and height > 0:
+                    return width / height
+            return 1.0
         if len(self._photos) > 0:
             width = self._photos[0]['width']
             height = self._photos[0]['height']
@@ -259,6 +331,9 @@ class TemplateCollage:
         Logger.info(f'TemplateCollage: assemble({len(image_paths)} images)')
         image_paths = list(image_paths or [])
 
+        if self._is_v3:
+            return self._assemble_v3(image_paths, output_path=output_path, for_print=for_print)
+
         # Step 1: Create canvas with white background
         canvas = np.full((self._page_height, self._page_width, 3), 255, dtype=np.uint8)
         
@@ -347,7 +422,45 @@ class TemplateCollage:
                 Logger.info(f'TemplateCollage: Saved print version to {print_path}')
         
         return canvas
-    
+
+    def _assemble_v3(self, image_paths, output_path=None, for_print=False):
+        """Render a layered v3 document through the shared layer renderer.
+
+        Contract (docs/contracts/LAYOUT-V3.md section 2): the proof/preview and
+        the final export use this same renderer, so a lossless export equals the
+        proof exactly.  `render_document` never duplicates for print; the
+        existing duplication/second-file behaviour is preserved here.
+        """
+        from libs.layer_renderer import last_render_warnings, render_document
+
+        canvas = render_document(self._document, image_paths)
+        self._last_render_warnings = last_render_warnings()
+        for warning in self._last_render_warnings:
+            Logger.warning(f'TemplateCollage: {warning}')
+
+        # Step 5: Save base collage (without duplication for web gallery)
+        if output_path:
+            FileUtils.write_image(output_path, canvas)
+
+            # Create small preview
+            small = FileUtils.resize(canvas)
+            FileUtils.write_image(FileUtils.get_small_path(output_path), small)
+
+        # Step 6: Apply duplication for printing if needed
+        if for_print:
+            if self._duplicate_horizontal:
+                canvas = cv2.hconcat([canvas, canvas])
+            if self._duplicate_vertical:
+                canvas = cv2.vconcat([canvas, canvas])
+
+            # Save print version if different from base
+            if output_path and (self._duplicate_horizontal or self._duplicate_vertical):
+                print_path = output_path.replace('.jpg', '_print.jpg')
+                FileUtils.write_image(print_path, canvas)
+                Logger.info(f'TemplateCollage: Saved print version to {print_path}')
+
+        return canvas
+
     def _get_foreground_overlay(self):
         """Return the foreground resized once for this template's fixed canvas."""
         if self._foreground_resized_cache is None:
