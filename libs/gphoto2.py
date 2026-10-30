@@ -1,288 +1,431 @@
+"""Compatibility facade over the maintained ``python-gphoto2`` binding.
+
+``libs/device_utils.py`` and the camera check tool keep using the historical
+names (``cameraList``, ``camera``, ``cameraFile``, ``cameraConfig`` and
+``libgphoto2error``) while native lifetime and error handling are owned by the
+maintained binding. There is no ctypes/CDLL use and no camera access at import
+time: the binding is imported but no device is opened until ``camera()`` is
+constructed.
+
+Returned image bytes are copied into Python-owned ``bytes`` before any native
+file object is released, and paths are passed to libgphoto2 as UTF-8 strings.
+"""
+
 import os
-import time
-import ctypes
 
-RETRIES = 1
-GP_CAPTURE_IMAGE = 0
-GP_FILE_TYPE_NORMAL = 1
+_INSTALL_HINT = (
+    'python-gphoto2 is not installed or cannot be loaded. Install it with '
+    '`.venv/bin/python -m pip install python-gphoto2`, or select the opencv '
+    'backend for webcam-only operation.'
+)
 
-gp = ctypes.CDLL('libgphoto2.so')
-PTR = ctypes.pointer
-context = gp.gp_context_new()
 
-class libgphoto2error(Exception):
+class libgphoto2error(RuntimeError):
+    """libgphoto2 error code paired with a human readable message."""
+
     def __init__(self, result, message):
         self.result = result
         self.message = message
+        super().__init__(f'{message} ({result})')
+
     def __str__(self):
-        return self.message + ' (' + str(self.result) + ')'
+        return f'{self.message} ({self.result})'
 
-class CameraFilePath(ctypes.Structure):
-    _fields_ = [('name', (ctypes.c_char * 128)), ('folder', (ctypes.c_char * 1024))]
 
-class CameraText(ctypes.Structure):
-    _fields_ = [('text', (ctypes.c_char * (32 * 1024)))]
+class GPhoto2DependencyError(RuntimeError):
+    """The optional python-gphoto2 binding is missing or unusable."""
 
-def check(result):
-    if result < 0:
-        gp.gp_result_as_string.restype = ctypes.c_char_p
-        message = str(gp.gp_result_as_string(result), encoding='ascii')
-        raise libgphoto2error(result, message)
-    return result
 
-def check_unref(result, camfile):
-    if result != 0:
-        gp.gp_file_unref(camfile.pointer)
-        gp.gp_result_as_string.restype = ctypes.c_char_p
-        message = gp.gp_result_as_string(result)
-        raise libgphoto2error(result, message)
+def _load_binding():
+    try:
+        import gphoto2 as binding
+    except Exception as exc:  # ImportError/OSError from a broken native library
+        return None, exc
+    return binding, None
 
-class cameraList():
-    def __init__(self):
-        self._ptr = ctypes.c_void_p()
-        check(gp.gp_list_new(PTR(self._ptr)))
-        if not hasattr(gp, 'gp_camera_autodetect'): raise Exception('gphoto2 version is obsolete.')
-        gp.gp_camera_autodetect(self._ptr, context)
 
-    def get(self):
-        return [(self._get_name(i), self._get_value(i)) for i in range(self.count())]
+_binding, _binding_error = _load_binding()
 
-    def count(self):
-        return check(gp.gp_list_count(self._ptr))
+# Fallback values keep the constants importable without the optional binding;
+# they match libgphoto2's enum values.
+GP_CAPTURE_IMAGE = getattr(_binding, 'GP_CAPTURE_IMAGE', 0)
+GP_FILE_TYPE_NORMAL = getattr(_binding, 'GP_FILE_TYPE_NORMAL', 1)
 
-    def _get_name(self, index):
-        name = ctypes.c_char_p()
-        check(gp.gp_list_get_name(self._ptr, int(index), PTR(name)))
-        return str(name.value, encoding='ascii')
 
-    def _get_value(self, index):
-        value = ctypes.c_char_p()
-        check(gp.gp_list_get_value(self._ptr, int(index), PTR(value)))
-        return str(value.value, encoding='ascii')
+def binding_available():
+    return _binding is not None
 
-class camera():
-    def __init__(self):
-        self._ptr = ctypes.c_void_p()
-        check(gp.gp_camera_new(PTR(self._ptr)))
-        self._init()
-        # Réutilisation du même cameraFile pour le preview (performance)
-        self._preview_file = None
 
-    def __del__(self):
-        # Libérer le preview file si nécessaire
-        if self._preview_file:
-            try:
-                self._preview_file.unref()
-            except:
-                pass
-        check(gp.gp_camera_exit(self._ptr))
-        check(gp.gp_camera_free(self._ptr))
+def dependency_error():
+    """Human readable reason the optional binding is unavailable, else None."""
+    if _binding is not None:
+        return None
+    if _binding_error is not None:
+        return f'{type(_binding_error).__name__}: {_binding_error}'
+    return 'python-gphoto2 could not be imported'
 
-    def close(self):
-        check(gp.gp_camera_exit(self._ptr, context))
 
-    def summary(self):
-        txt = CameraText()
-        check(gp.gp_camera_get_summary(self._ptr, PTR(txt), context))
-        summary = str(txt.text, encoding='ascii')
-        r = {}
-        for l in summary.splitlines():
-            try:
-                k, v = l.split(':')
-            except ValueError:
-                continue
-            r[k.strip()] = v.strip()
-        return summary
+def library_version():
+    """Return the bundled libgphoto2 version string, or None when unavailable."""
+    binding = _binding
+    if binding is None:
+        return None
+    try:
+        versions = binding.gp_library_version(binding.GP_VERSION_SHORT)
+    except Exception:
+        return None
+    if isinstance(versions, (tuple, list)):
+        return str(versions[0]) if versions else None
+    return str(versions)
 
-    def get_config(self):
-        config = cameraConfig()
-        check(gp.gp_camera_get_config(self._ptr, PTR(config._ptr), context))
-        return config
 
-    def commit_config(self, config):
-        check(gp.gp_camera_set_config(self._ptr, config._ptr, context))
+def _require_binding():
+    if _binding is None:
+        raise GPhoto2DependencyError(f'{_INSTALL_HINT} ({dependency_error()})')
+    return _binding
 
-    def capture_image(self, destpath=None):
-        # Triffer capture
-        path = CameraFilePath()
-        ans = 0
-        for _ in range(1 + RETRIES):
-            ans = gp.gp_camera_capture(self._ptr, GP_CAPTURE_IMAGE, PTR(path), context)
-            if ans == 0: break
-        check(ans)
-        cfile = cameraFile(self._ptr, path.folder, path.name)
 
-        # Save to file
-        if destpath:
-            cfile.save(destpath.encode('ascii'))
-            cfile.unref()
-            cfile.clean()
-            return None
-        else:
-            return cfile
+def _raise_from_binding(exc):
+    result = getattr(exc, 'code', -1)
+    message = getattr(exc, 'string', None) or str(exc)
+    raise libgphoto2error(result, message) from exc
 
-    def capture_preview(self, destpath=None):
-        if self._preview_file is None: self._preview_file = cameraFile()
-        else: self._preview_file.clean()
-        
-        # Trigger capture
-        ans = gp.gp_camera_capture_preview(self._ptr, self._preview_file._ptr, context)
-        check(ans)
 
-        # Save to file
-        if destpath:
-            self._preview_file.save(destpath.encode('ascii'))
-            return None
-        else:
-            return self._preview_file
+def _call(fn, *args, **kwargs):
+    """Call into the binding and translate gPhoto errors to libgphoto2error."""
+    binding = _require_binding()
+    try:
+        return fn(*args, **kwargs)
+    except binding.GPhoto2Error as exc:
+        _raise_from_binding(exc)
 
-    def trigger_capture(self):
-        check(gp.gp_camera_trigger_capture(self._ptr, context))
 
-    def _init(self):
-        ans = 0
-        for i in range(1 + RETRIES):
-            ans = gp.gp_camera_init(self._ptr, context)
-            # Success
-            if ans == 0: break
+def _optional_text(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
-            # Error (Could not lock the device)
-            elif ans == -60:
-                os.system('gvfs-mount -s gphoto2')
-                time.sleep(1)
-        check(ans)
 
-class cameraFile():
-    def __init__(self, cam = None, srcfolder = None, srcfilename = None):
-        self._ptr = ctypes.c_void_p()
-        check(gp.gp_file_new(PTR(self._ptr)))
-        if cam: check_unref(gp.gp_camera_file_get(cam, srcfolder, srcfilename, GP_FILE_TYPE_NORMAL, self._ptr, context), self)
+def _detected_cameras():
+    return cameraList().get()
 
-    def open(self, filename):
-        check(gp.gp_file_open(PTR(self._ptr), filename))
 
-    def get_data(self, auto_clean=True):
-        data = ctypes.c_char_p()
-        size = ctypes.c_ulong()
-        check(gp.gp_file_get_data_and_size(self._ptr, PTR(data), PTR(size)))
-        data = ctypes.string_at(data, int(size.value))
-        if auto_clean:
-            self.unref()
-            self.clean()
-        return data
+def _detected_text(detected):
+    if not detected:
+        return 'none'
+    return ', '.join(f'{model} at {port}' for model, port in detected)
 
-    def save(self, filename=None):
-        if filename is None: filename = self.name
-        check(gp.gp_file_save(self._ptr, filename))
 
-    def ref(self):
-        check(gp.gp_file_ref(self._ptr))
+def _selection_error(message, detected, result=None):
+    binding = _require_binding()
+    if result is None:
+        result = getattr(binding, 'GP_ERROR_MODEL_NOT_FOUND', -13)
+    raise libgphoto2error(
+        result,
+        f'{message}. Detected cameras: {_detected_text(detected)}. '
+        'Set [Camera] MODEL/PORT (PORT may stay blank for model matching), '
+        'or select backend opencv explicitly.',
+    )
 
-    def unref(self):
-        check(gp.gp_file_unref(self._ptr))
 
-    def clean(self):
-        check(gp.gp_file_clean(self._ptr))
-
-class cameraConfig():
-    def __init__(self):
-        self._ptr = ctypes.c_void_p()
-
-    def ref(self):
-        check(gp.gp_widget_ref(self._ptr))
-
-    def unref(self):
-        check(gp.gp_widget_unref(self._ptr))
-
-    def __del__(self):
-        self.unref()
-
-    def get_path(self, path):
-        names = path.strip('/').split('/')
-        current_widget = self
-        for name in names:
-            if name == 'main': continue
-            current_widget = current_widget._get_child_by_name(name)
-            if current_widget is None: return None
-        return current_widget
-
-    def list_paths(self, parent_path="/main"):
-        children_paths = []
-        children = self._get_children()
-        for child in children:
-            child_path = f"{parent_path}/{child.get_name()}"
-            if child._count_children() == 0: children_paths.append(child_path)
-            children_paths.extend(child.list_paths(child_path))
-        return children_paths
-
-    def get_label(self):
-        label = ctypes.c_char_p()
-        check(gp.gp_widget_get_label(self._ptr, PTR(label)))
-        return str(label.value, encoding='ascii')
-
-    def get_info(self):
-        info = ctypes.c_char_p()
-        check(gp.gp_widget_get_info(self._ptr, PTR(info)))
-        return str(info.value, encoding='ascii')
-
-    def get_type(self):
-        type = ctypes.c_int()
-        check(gp.gp_widget_get_type(self._ptr, PTR(type)))
-        return type.value
-
-    def get_value(self):
-        type = self.get_type()
-        value = ctypes.c_void_p()
-        ans = gp.gp_widget_get_value(self._ptr, PTR(value))
-        check(ans)
-        if type in [2, 5, 6]:
-            value = ctypes.cast(value.value, ctypes.c_char_p)
-            return str(value.value, encoding='ascii')
-        elif type == 3:
-            value = ctypes.cast(value.value, ctypes.c_float_p)
-            return value.value
-        elif type in [4, 8]:
-            value = ctypes.cast(value.value, ctypes.c_int_p)
-            return value.value
-        else:
-            return None
-
-    def set_value(self, value):
-        type = self.get_type()
-        if type in [2, 5, 6]:
-            if isinstance(value, str): value = str.encode(value)
-            if not isinstance(value, bytes): raise libgphoto2error(type(value).__name__, 'Value should either be a string or bytes')
-            value = ctypes.c_char_p(value)
-        elif type == 3:
-            if isinstance(value, str): value = float(value)
-            value = ctypes.c_float_p(value)
-        elif type in [4, 8]:
-            if isinstance(value, str): value = int(value)
-            value = PTR(ctypes.c_int(value)) # c_int_p ? TODO
-        else: return
-        check(gp.gp_widget_set_value(self._ptr, value))
-
-    def get_name(self):
-        name = ctypes.c_char_p()
-        check(gp.gp_widget_get_name(self._ptr, PTR(name)))
-        return str(name.value, encoding='ascii')
-
-    def _get_child_by_name(self, name):
-        for i in range(self._count_children()):
-            child = cameraConfig()
-            check(gp.gp_widget_get_child(self._ptr, int(i), PTR(child._ptr)))
-            check(gp.gp_widget_ref(child._ptr))
-            if child.get_name() == name: return child
+def _resolve_selection(model, port):
+    """Return (abilities, port_info) for an explicit selection, or None for auto."""
+    binding = _require_binding()
+    model = _optional_text(model)
+    port = _optional_text(port)
+    if model is None and port is None:
+        # Historical no-argument behaviour: let init autodetect the first camera.
         return None
 
-    def _count_children(self):
-        return gp.gp_widget_count_children(self._ptr)
+    detected = _detected_cameras()
+    matches = [
+        (candidate_model, candidate_port)
+        for candidate_model, candidate_port in detected
+        if (model is None or candidate_model == model)
+        and (port is None or candidate_port == port)
+    ]
+    if not matches:
+        _selection_error(
+            f'No tethered camera matches MODEL={model!r} PORT={port!r}', detected)
+    if len(matches) > 1:
+        ports = ', '.join(candidate_port for _, candidate_port in matches)
+        _selection_error(
+            f'Multiple cameras match MODEL={model!r}; set [Camera] PORT to one of: {ports}',
+            detected,
+            result=getattr(binding, 'GP_ERROR_BAD_PARAMETERS', -2),
+        )
 
-    def _get_children(self):
-        children = []
-        for i in range(self._count_children()):
-            child = cameraConfig()
-            check(gp.gp_widget_get_child(self._ptr, int(i), PTR(child._ptr)))
-            check(gp.gp_widget_ref(child._ptr))
-            children.append(child)
-        return children
+    selected_model, selected_port = matches[0]
+    abilities_list = binding.CameraAbilitiesList()
+    _call(abilities_list.load)
+    model_index = _call(abilities_list.lookup_model, selected_model)
+    abilities = _call(lambda: abilities_list[model_index])
+    port_info_list = binding.PortInfoList()
+    _call(port_info_list.load)
+    port_index = _call(port_info_list.lookup_path, selected_port)
+    port_info = _call(lambda: port_info_list[port_index])
+    return abilities, port_info
+
+
+class cameraList:
+    """Discovered (model, port) pairs, as a tuple pair list."""
+
+    def __init__(self):
+        binding = _require_binding()
+        try:
+            self._native = binding.Camera.autodetect()
+        except binding.GPhoto2Error as exc:
+            _raise_from_binding(exc)
+
+    def count(self):
+        return int(_call(self._native.count))
+
+    def get(self):
+        return [
+            (_call(self._native.get_name, index), _call(self._native.get_value, index))
+            for index in range(self.count())
+        ]
+
+
+class cameraFile:
+    """Python-owned wrapper around a native CameraFile.
+
+    ``get_data(auto_clean=True)`` copies the bytes before releasing the native
+    file, so callers never hold a libgphoto2-owned buffer.
+    """
+
+    def __init__(self, native=None):
+        self._native = native
+
+    def _require_native(self):
+        if self._native is None:
+            raise RuntimeError('camera file has already been released')
+        return self._native
+
+    def get_data(self, auto_clean=True):
+        data = _call(self._require_native().get_data_and_size)
+        owned = bytes(data)
+        if auto_clean:
+            self.release()
+        return owned
+
+    def save(self, filename):
+        path = os.fspath(filename)
+        if isinstance(path, bytes):
+            path = path.decode('utf-8')
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        _call(self._require_native().save, path)
+
+    def get_name(self):
+        return str(_call(self._require_native().get_name))
+
+    def release(self):
+        native, self._native = self._native, None
+        if native is None:
+            return
+        clean = getattr(native, 'clean', None)
+        if clean is not None:
+            try:
+                clean()
+            except Exception:
+                pass
+
+
+class cameraConfig:
+    """Tree wrapper exposing the historical widget helpers."""
+
+    def __init__(self, widget=None):
+        self._widget = widget
+
+    def _require_widget(self):
+        if self._widget is None:
+            raise RuntimeError('camera config is not initialized')
+        return self._widget
+
+    def _native(self):
+        return self._require_widget()
+
+    def get_path(self, path):
+        widget = self._widget
+        if widget is None:
+            return None
+        for name in str(path).strip('/').split('/'):
+            if not name or name == 'main':
+                continue
+            try:
+                widget = _call(widget.get_child_by_name, name)
+            except libgphoto2error:
+                return None
+            if widget is None:
+                return None
+        return cameraConfig(widget)
+
+    def list_paths(self, parent_path='/main'):
+        widget = self._widget
+        if widget is None:
+            return []
+        paths = []
+
+        def walk(current, current_path):
+            try:
+                count = int(_call(current.count_children))
+            except libgphoto2error:
+                return
+            for index in range(count):
+                try:
+                    child = _call(current.get_child, index)
+                    child_name = str(_call(child.get_name))
+                except libgphoto2error:
+                    continue
+                child_path = f'{current_path}/{child_name}'
+                try:
+                    child_count = int(_call(child.count_children))
+                except libgphoto2error:
+                    child_count = 0
+                if child_count == 0:
+                    paths.append(child_path)
+                else:
+                    walk(child, child_path)
+
+        walk(widget, parent_path)
+        return paths
+
+    def get_name(self):
+        return str(_call(self._require_widget().get_name))
+
+    def get_label(self):
+        return str(_call(self._require_widget().get_label))
+
+    def get_info(self):
+        return str(_call(self._require_widget().get_info))
+
+    def get_type(self):
+        return int(_call(self._require_widget().get_type))
+
+    def get_value(self):
+        return _call(self._require_widget().get_value)
+
+    def set_value(self, value):
+        widget = self._require_widget()
+        widget_type = self.get_type()
+        binding = _require_binding()
+        if widget_type == getattr(binding, 'GP_WIDGET_RANGE', 3):
+            value = float(value)
+        elif widget_type in (
+                getattr(binding, 'GP_WIDGET_TOGGLE', 5),
+                getattr(binding, 'GP_WIDGET_DATE', 4)):
+            value = int(value)
+        else:
+            value = str(value)
+        _call(widget.set_value, value)
+
+    def get_choices(self):
+        widget = self._require_widget()
+
+        def collect(current):
+            return tuple(str(choice) for choice in current.get_choices())
+
+        return _call(collect, widget)
+
+    def is_readonly(self):
+        return bool(_call(self._require_widget().get_readonly))
+
+
+class camera:
+    """Compatibility camera with explicit model/port selection."""
+
+    def __init__(self, model=None, port=None):
+        binding = _require_binding()
+        try:
+            self._native = binding.Camera()
+        except binding.GPhoto2Error as exc:
+            _raise_from_binding(exc)
+        self._closed = False
+        self._initialized = False
+        try:
+            selection = _resolve_selection(model, port)
+            if selection is not None:
+                abilities, port_info = selection
+                _call(self._native.set_abilities, abilities)
+                _call(self._native.set_port_info, port_info)
+            _call(self._native.init)
+            self._initialized = True
+        except BaseException:
+            self._release_after_failed_init()
+            raise
+
+    def _release_after_failed_init(self):
+        # Drop the native handle without pretending the camera was initialized;
+        # ``exit`` gives libgphoto2 a chance to release a partially opened port.
+        native, self._native = self._native, None
+        self._closed = True
+        if native is None:
+            return
+        try:
+            native.exit()
+        except Exception:
+            pass
+
+    def _require_camera(self):
+        if self._closed or self._native is None:
+            raise libgphoto2error(-1, 'camera is closed')
+        return self._native
+
+    def summary(self):
+        return str(_call(self._require_camera().get_summary))
+
+    def get_config(self):
+        return cameraConfig(_call(self._require_camera().get_config))
+
+    def commit_config(self, config):
+        widget = config._native() if isinstance(config, cameraConfig) else config
+        _call(self._require_camera().set_config, widget)
+
+    def capture_image(self, destpath=None):
+        native = self._require_camera()
+        file_path = _call(native.capture, GP_CAPTURE_IMAGE)
+        native_file = _call(
+            native.file_get, file_path.folder, file_path.name, GP_FILE_TYPE_NORMAL)
+        captured = cameraFile(native_file)
+        if destpath is None:
+            return captured
+        try:
+            captured.save(destpath)
+        finally:
+            captured.release()
+        return None
+
+    def capture_preview(self, destpath=None):
+        native = self._require_camera()
+        captured = cameraFile(_call(native.capture_preview))
+        if destpath is None:
+            return captured
+        try:
+            captured.save(destpath)
+        finally:
+            captured.release()
+        return None
+
+    def trigger_capture(self):
+        _call(self._require_camera().trigger_capture)
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        native, self._native = self._native, None
+        if native is None or not self._initialized:
+            return
+        try:
+            _call(native.exit)
+        finally:
+            self._initialized = False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
