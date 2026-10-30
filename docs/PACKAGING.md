@@ -216,11 +216,11 @@ InfiBooth rename; unsigned local arm64 build.
   duplicate-of-current-document, preview relative-artwork resolution with visible 400 errors, and a
   real-Chrome editor check (6/6). Evidence: `docs/reviews/audit-fixes-a54d907.md`.
 
-### Distribution build (InfiBooth 1.2.0, final HEAD `54185e9`)
+### Distribution build (InfiBooth 1.2.0, build `bbc5f1e` / code HEAD `605128c`)
 
 - `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app` 220 MB, executable
   `Mach-O 64-bit executable arm64`, `CFBundleShortVersionString`/`CFBundleVersion`
-  = 1.2.0, `InfiBoothBuildID` = 54185e9, `CFBundleIconFile` = `InfiBooth.icns`
+  = 1.2.0, `InfiBoothBuildID` = bbc5f1e, `CFBundleIconFile` = `InfiBooth.icns`
   (1024 px original artwork) present in `Contents/Resources/`; version and icon are
   post-build verified by the script and by `test/test_packaging.py`.
 - `bash packaging/sign_app.sh` → exit 0. Only a local self-signed identity exists,
@@ -229,8 +229,8 @@ InfiBooth rename; unsigned local arm64 build.
   `Signature=adhoc`, `spctl --assess` = rejected (expected, recorded honestly),
   notarization = pending. Status: `dist/InfiBooth-1.2.0-arm64-signing.txt`.
 - `bash packaging/build_dmg.sh` → exit 0:
-  `dist/InfiBooth-1.2.0-arm64.dmg` = 107,361,191 bytes,
-  `dist/InfiBooth-1.2.0-arm64.zip` = 97,610,059 bytes,
+  `dist/InfiBooth-1.2.0-arm64.dmg` = 107,366,774 bytes,
+  `dist/InfiBooth-1.2.0-arm64.zip` = 97,618,254 bytes,
   `dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt` (+ `dist/SHA256SUMS`) written and
   `shasum -a 256 -c` passes. DMG mounted `-nobrowse -readonly` with
   `InfiBooth.app`, `Applications -> /Applications` and `Read Me.txt`; mounting is
