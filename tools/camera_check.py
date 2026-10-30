@@ -6,8 +6,13 @@ releases the camera. It uses the same adapter and selection policy as the app.
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+# The camera stack imports Kivy's logger; keep this CLI quiet and unparsed.
+os.environ.setdefault('KIVY_NO_ARGS', '1')
+os.environ.setdefault('KIVY_NO_CONSOLELOG', '1')
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
