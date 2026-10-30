@@ -1,10 +1,12 @@
 import os
+import sys
 import threading
 import time
 import traceback
 import numpy as np
 from kivy.logger import Logger
 
+from libs.camera_settings import CameraBackendError, CameraSettings, validate_camera_settings
 from libs.file_utils import FileUtils
 
 try:
@@ -26,8 +28,101 @@ except ImportError:
 
 try:
     import libs.gphoto2 as gp
-except:
+except Exception:
     gp = None
+
+
+_RAW_TRANSFER_HINT = (
+    'Camera returned a non-JPEG still. Set the camera Image Quality / File Format '
+    'to JPEG (or JPEG+RAW with JPEG transfer), then retry; a preview frame is '
+    'never substituted for a photo.'
+)
+_CAMERA_BUSY_HINT = (
+    'Close other applications using the camera (Sony Imaging Edge, Photos, '
+    'PTPCamera), check the USB cable, then retry. A busy or disconnected '
+    'selected camera is never replaced by the built-in webcam.'
+)
+
+# Per-manufacturer capture settings. Every entry is optional: a missing or
+# read-only widget produces a diagnostic and never blocks the actual capture.
+_DSLR_SETTING_PLANS = {
+    'Canon Inc.': {
+        'SHUTTERSPEED': {
+            'paths': ('/main/capturesettings/shutterspeed',),
+            'mode_path': '/main/capturesettings/autoexposuremode',
+            'mode_values': ('Manual', 'TV'),
+        },
+        'APERTURE': {
+            'paths': ('/main/capturesettings/aperture',),
+            'mode_path': '/main/capturesettings/autoexposuremode',
+            'mode_values': ('Manual', 'AV'),
+            'kind': 'aperture',
+        },
+        'FOCUSMODE': {'paths': ('/main/capturesettings/focusmode',)},
+        'ISO': {'paths': ('/main/imgsettings/iso',)},
+    },
+    'Nikon Corporation': {
+        'SHUTTERSPEED': {
+            'paths': ('/main/capturesettings/shutterspeed',),
+            'mode_path': '/main/capturesettings/expprogram',
+            'mode_values': ('M', 'S'),
+        },
+        'APERTURE': {
+            'paths': ('/main/capturesettings/f-number',),
+            'mode_path': '/main/capturesettings/expprogram',
+            'mode_values': ('M', 'A'),
+            'kind': 'aperture',
+        },
+        'FOCUSMODE': {'paths': ('/main/capturesettings/focusmode',)},
+        'ISO': {'paths': ('/main/imgsettings/iso',)},
+    },
+    'Sony Corporation': {
+        'SHUTTERSPEED': {
+            'paths': ('/main/capturesettings/shutterspeed',),
+            'mode_path': '/main/capturesettings/expprogram',
+            'mode_values': ('M', 'S'),
+        },
+        'APERTURE': {
+            'paths': ('/main/capturesettings/f-number',),
+            'mode_path': '/main/capturesettings/expprogram',
+            'mode_values': ('M', 'A'),
+            'kind': 'aperture',
+        },
+        'FOCUSMODE': {'paths': ('/main/capturesettings/focusmode',)},
+        'ISO': {'paths': ('/main/imgsettings/iso',)},
+    },
+}
+
+
+def _is_darwin():
+    return sys.platform == 'darwin'
+
+
+def _preserve_original_bytes(preserve_original_path, data):
+    path = os.fspath(preserve_original_path)
+    try:
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(path, 'wb') as original_file:
+            original_file.write(data)
+    except Exception as exc:
+        raise OSError(
+            f'Could not preserve the original camera capture at {path}: {exc}'
+        ) from exc
+    return path
+
+
+def _preserve_original_image(preserve_original_path, image):
+    path = os.fspath(preserve_original_path)
+    try:
+        FileUtils.write_image(path, image)
+    except Exception as exc:
+        raise OSError(
+            f'Could not preserve the original camera capture at {path}: {exc}'
+        ) from exc
+    return path
+
 
 class CaptureDevice:
     _instance = None
@@ -50,7 +145,8 @@ class CaptureDevice:
     def get_preview(self, aspect_ratio=None):
         pass
 
-    def capture(self, output_name, aspect_ratio=None, flash_fn=None):
+    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None,
+                preserve_original_path=None):
         pass
 
     def has_physical_flash(self):
@@ -65,25 +161,25 @@ class CaptureDevice:
     def _crop_to_aspect_ratio(self, image, aspect_ratio):
         """
         Crop image to match the target aspect ratio (width/height).
-        
+
         Args:
             image: Input image
-            aspect_ratio: Target aspect ratio (width/height). 
+            aspect_ratio: Target aspect ratio (width/height).
                          1.0 for square, >1.0 for landscape, <1.0 for portrait
-        
+
         Returns:
             Cropped image
         """
         if aspect_ratio is None:
             return image
-            
+
         height, width, _ = image.shape
         current_ratio = width / height
-        
+
         if abs(current_ratio - aspect_ratio) < 0.01:
             # Already at target ratio
             return image
-        
+
         if current_ratio > aspect_ratio:
             # Current image is wider, crop width
             new_width = int(height * aspect_ratio)
@@ -124,24 +220,54 @@ class Cv2Camera(CaptureDevice):
         self._preview_frame = None
         self._preview_frame_id = 0
         self._preview_thread = None
-        self._preview_stop = False
+        self._preview_stop = True
         self._preview_fps = 30
         self._preview_size = (1920, 1080)
-        if cv2:
-            if port > -1:
-                camera = cv2.VideoCapture(port)
-                if camera.isOpened():
-                    self._configure_camera(camera, self._preview_size)
-                    self._instance = camera
+        self._negotiated_frame_size = self._preview_size
+        self._negotiated_fps = self._preview_fps
+        self._instance = None
+        if cv2 is None:
+            raise CameraBackendError('OpenCV is not installed; cannot open a webcam.')
+        try:
+            camera = self._open_capture(port)
+            if camera.isOpened():
+                self._configure_camera(camera, self._preview_size)
+                self._read_negotiated_settings(camera)
+                self._instance = camera
             else:
-                for i in range(3):  # Test 3 first ports
-                    camera = cv2.VideoCapture(i)
-                    if camera.isOpened():
-                        self._configure_camera(camera, self._preview_size)
-                        self._instance = camera
-                        break
+                try:
                     camera.release()
-        if not self._instance: raise Exception('Cannot find any CV2 camera or CV2 is not installed.')
+                except Exception:
+                    pass
+        except CameraBackendError:
+            raise
+        except Exception as exc:
+            raise CameraBackendError(
+                f'Could not open OpenCV camera index {port}: {exc}') from exc
+        if self._instance is None:
+            index = port if port is not None and port >= 0 else '0 (automatic)'
+            raise CameraBackendError(
+                f'Could not open OpenCV camera index {index}. Check the macOS Camera '
+                'permission for this app, close other applications using the camera, '
+                'or choose a different [Camera] OPENCV_INDEX. Explicit OpenCV '
+                'selection never falls back to another backend.')
+
+    @staticmethod
+    def _open_capture(port):
+        explicit_index = port if port is not None and port >= 0 else None
+        if _is_darwin():
+            # AVFoundation is required for stable device indices (including > 2).
+            index = explicit_index if explicit_index is not None else 0
+            return cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        if explicit_index is not None:
+            return cv2.VideoCapture(explicit_index)
+        # Legacy Linux/Pi automatic discovery: first three indices only.
+        for candidate in range(3):
+            camera = cv2.VideoCapture(candidate)
+            if camera.isOpened():
+                return camera
+            camera.release()
+        raise CameraBackendError('Cannot find any OpenCV camera among indices 0, 1 and 2.')
 
     def _configure_camera(self, camera, size):
         camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
@@ -149,6 +275,28 @@ class Cv2Camera(CaptureDevice):
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
         camera.set(cv2.CAP_PROP_FPS, self._preview_fps)
         camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    def _read_negotiated_settings(self, camera):
+        """Read back what the driver actually accepted, not what we requested."""
+        try:
+            width = int(camera.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(camera.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        except Exception:
+            width = height = 0
+        if width > 0 and height > 0:
+            self._negotiated_frame_size = (width, height)
+        try:
+            fps = float(camera.get(cv2.CAP_PROP_FPS))
+        except Exception:
+            fps = 0.0
+        if fps > 0:
+            self._negotiated_fps = fps
+
+    def get_negotiated_frame_size(self):
+        return self._negotiated_frame_size
+
+    def get_negotiated_fps(self):
+        return self._negotiated_fps
 
     def _read_latest_frame(self):
         return self._instance.read()
@@ -184,18 +332,25 @@ class Cv2Camera(CaptureDevice):
         if zoom and zoom[0] > 1.0: im = FileUtils.zoom(im, zoom)
         return im
 
+    def get_preview_fps(self):
+        fps = int(round(self._negotiated_fps))
+        return fps if fps > 0 else 30
+
     def get_preview_frame_id(self):
         with self._preview_lock:
             return self._preview_frame_id
 
-    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None):
+    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None,
+                preserve_original_path=None):
         with self._camera_lock:
             if flash_fn and not self.has_physical_flash(): flash_fn()
             ret, im = self._instance.read()
             if flash_fn and not self.has_physical_flash(): flash_fn(stop=True)
         if not ret:
             raise IOError('OpenCV camera capture failed')
-        #im = cv2.flip(im, 0)
+        if preserve_original_path is not None:
+            # Raw frame, before any crop or zoom, as requested by the caller.
+            _preserve_original_image(preserve_original_path, im)
         im = self._crop_to_aspect_ratio(im, aspect_ratio)
         if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
 
@@ -204,7 +359,7 @@ class Cv2Camera(CaptureDevice):
 
         # Create small preview in background thread (non-blocking)
         threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
-    
+
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
         try:
@@ -232,32 +387,54 @@ class Cv2Camera(CaptureDevice):
             return False
 
 class Gphoto2Camera(CaptureDevice):
-    def __init__(self, dslr_liveview_params=None, dslr_capture_params=None):
+    """One tethered camera serving both preview and capture."""
+
+    _PREVIEW_JOIN_TIMEOUT = 1.0
+    _CLOSE_WAIT_TIMEOUT = 5.0
+
+    def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                 model=None, port=None):
         self._preview_failures = 0
-        if gp:
-            # List connected DSLR cameras
-            if gp.cameraList().count():
-                self._instance = gp.camera()
+        self._closed = False
+        self._close_requested = False
+        self._state_generation = 0
+        self._instance = None
+        self.model = model
+        self.port = port
+        self.setting_diagnostics = []
+        self.dslr_liveview_params = dslr_liveview_params or {}
+        self.dslr_capture_params = dslr_capture_params or {}
+        self._preview_lock = threading.Lock()
+        self._camera_lock = threading.Lock()
+        self._preview_frame = None
+        self._preview_frame_back = None
+        self._preview_frame_id = 0
+        self._preview_thread = None
+        self._preview_stop = True
+        self._preview_fps = 15  # DSLR preview limited by USB throughput
+        # Reduced JPEG decode (1/2 resolution) for smoother preview (OpenCV 4+)
+        self._imread_preview = getattr(cv2, 'IMREAD_REDUCED_COLOR_2', cv2.IMREAD_COLOR)
 
-                self.dslr_liveview_params = dslr_liveview_params or {}
-                self.dslr_capture_params = dslr_capture_params or {}
-                self._preview_lock = threading.Lock()
-                self._camera_lock = threading.Lock()
-                self._preview_frame = None
-                self._preview_frame_back = None
-                self._preview_frame_id = 0
-                self._preview_thread = None
-                self._preview_stop = False
-                self._preview_fps = 15  # DSLR preview limited by USB throughput
-                # Reduced JPEG decode (1/2 resolution) for smoother preview (OpenCV 4+)
-                self._imread_preview = getattr(cv2, 'IMREAD_REDUCED_COLOR_2', cv2.IMREAD_COLOR)
+        if gp is None:
+            raise CameraBackendError(
+                'gPhoto2 support is unavailable: libs.gphoto2 could not be imported.')
+        try:
+            self._instance = gp.camera(model=model, port=port)
+        except gp.GPhoto2DependencyError as exc:
+            raise CameraBackendError(f'gPhoto2 support is unavailable: {exc}') from exc
+        except gp.libgphoto2error as exc:
+            selected = ('the selected gPhoto2 camera'
+                        if (model or port) else 'any gPhoto2 camera')
+            raise CameraBackendError(
+                f'Could not open {selected}: {exc}. {_CAMERA_BUSY_HINT}') from exc
+        except Exception as exc:
+            raise CameraBackendError(
+                f'Could not open the gPhoto2 camera: {exc}. {_CAMERA_BUSY_HINT}') from exc
 
-                try:
-                    self._set_parameters(self.dslr_liveview_params)
-                except Exception:
-                    Logger.info('Could not set default DSLR settings, maybe unsupported camera model.')
+        # Liveview settings are best effort: never block using the camera.
+        self.setting_diagnostics = self._apply_parameters(self.dslr_liveview_params)
 
-        if not self._instance: raise Exception('Cannot find any gPhoto2 camera or gPhoto2 is not installed.')
+    # --- per-setting capability-safe application -----------------------------
 
     def _get_param(self, params, key):
         """Returns the value if defined and non-empty, otherwise None."""
@@ -286,56 +463,100 @@ class Gphoto2Camera(CaptureDevice):
 
         return normalized
 
-    def _set_parameters(self, params):
+    @staticmethod
+    def _manufacturer(config):
+        try:
+            widget = config.get_path('/main/status/manufacturer')
+        except Exception:
+            return None
+        if widget is None:
+            return None
+        try:
+            return widget.get_value()
+        except Exception:
+            return None
+
+    def _apply_parameters(self, params):
+        """Apply config.ini DSLR parameters, returning per-setting diagnostics.
+
+        Optional settings must never prevent capture: missing/read-only widgets,
+        unknown choices, unsupported exposure modes and commit failures are all
+        reported as diagnostics instead of raising.
         """
-        Applies DSLR parameters (config.ini key -> value dict) according to manufacturer.
-        If a parameter is missing or None, it is not changed.
-        """
-        if not params: return
+        diagnostics = []
+        if not params:
+            return diagnostics
+        try:
+            config = self._instance.get_config()
+        except Exception as exc:
+            return [f'camera config unavailable: {exc}']
+        manufacturer = self._manufacturer(config)
+        if manufacturer is None:
+            return ['camera manufacturer is not reported; DSLR settings left unchanged']
+        plan = _DSLR_SETTING_PLANS.get(manufacturer)
+        if plan is None:
+            Logger.info('Gphoto2Camera: unsupported camera model: %s', manufacturer)
+            return [f'unsupported camera manufacturer: {manufacturer!r}']
 
-        config = self._instance.get_config()
-        manufacturer = config.get_path('/main/status/manufacturer').get_value()
+        changed = False
+        for key, spec in plan.items():
+            raw_value = self._get_param(params, key)
+            if raw_value is None:
+                continue
+            try:
+                widget = None
+                for path in spec['paths']:
+                    widget = config.get_path(path)
+                    if widget is not None:
+                        break
+                if widget is None:
+                    diagnostics.append(f'{key}: setting is not supported by this camera')
+                    continue
+                if widget.is_readonly():
+                    diagnostics.append(f'{key}: setting is read-only on this camera')
+                    continue
+                mode_path = spec.get('mode_path')
+                if mode_path:
+                    mode_widget = config.get_path(mode_path)
+                    if mode_widget is None:
+                        diagnostics.append(
+                            f'{key}: exposure mode setting is missing; left unchanged')
+                        continue
+                    current_mode = mode_widget.get_value()
+                    if current_mode not in spec['mode_values']:
+                        diagnostics.append(
+                            f'{key}: exposure mode {current_mode!r} does not allow this setting')
+                        continue
+                if spec.get('kind') == 'aperture':
+                    value = self._normalize_aperture_for_manufacturer(
+                        raw_value, manufacturer)
+                else:
+                    value = raw_value
+                choices = widget.get_choices()
+                if choices and value not in choices:
+                    diagnostics.append(f'{key}: value {value!r} is not an allowed choice')
+                    continue
+                widget.set_value(value)
+                changed = True
+            except Exception as exc:
+                diagnostics.append(f'{key}: {exc}')
 
-        if manufacturer == 'Canon Inc.':
-            # From https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/cameras/canon-eos2000d.txt
-            current_mode = config.get_path('/main/capturesettings/autoexposuremode').get_value()
-            if (v := self._get_param(params, 'SHUTTERSPEED')) and current_mode in ['Manual', 'TV']:
-                config.get_path('/main/capturesettings/shutterspeed').set_value(v)
-            if (v := self._normalize_aperture_for_manufacturer(self._get_param(params, 'APERTURE'), manufacturer)) and current_mode in ['Manual', 'AV']:
-                config.get_path('/main/capturesettings/aperture').set_value(v)
-            if v := self._get_param(params, 'FOCUSMODE'):
-                config.get_path('/main/capturesettings/focusmode').set_value(v)
-            if v := self._get_param(params, 'ISO'):
-                config.get_path('/main/imgsettings/iso').set_value(v)
+        if changed:
+            try:
+                self._instance.commit_config(config)
+            except Exception as exc:
+                diagnostics.append(f'commit_config: {exc}')
+        return diagnostics
 
-        elif manufacturer == 'Nikon Corporation':
-            # From https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/cameras/nikon-z6.txt
-            current_mode = config.get_path('/main/capturesettings/expprogram').get_value()
-            if (v := self._get_param(params, 'SHUTTERSPEED')) and current_mode in ['M', 'S']:
-                config.get_path('/main/capturesettings/shutterspeed').set_value(v)
-            if (v := self._normalize_aperture_for_manufacturer(self._get_param(params, 'APERTURE'), manufacturer)) and current_mode in ['M', 'A']:
-                config.get_path('/main/capturesettings/f-number').set_value(v)
-            if v := self._get_param(params, 'FOCUSMODE'):
-                config.get_path('/main/capturesettings/focusmode').set_value(v)
-            if v := self._get_param(params, 'ISO'):
-                config.get_path('/main/imgsettings/iso').set_value(v)
+    # --- preview -------------------------------------------------------------
 
-        elif manufacturer == 'Sony Corporation':
-            # From https://github.com/gphoto/libgphoto2/blob/master/camlibs/ptp2/cameras/sony-a7c.txt
-            current_mode = config.get_path('/main/capturesettings/expprogram').get_value()
-            if (v := self._get_param(params, 'SHUTTERSPEED')) and current_mode in ['M', 'S']:
-                config.get_path('/main/capturesettings/shutterspeed').set_value(v)
-            if (v := self._normalize_aperture_for_manufacturer(self._get_param(params, 'APERTURE'), manufacturer)) and current_mode in ['M', 'A']:
-                config.get_path('/main/capturesettings/f-number').set_value(v)
-            if v := self._get_param(params, 'FOCUSMODE'):
-                config.get_path('/main/capturesettings/focusmode').set_value(v)
-            if v := self._get_param(params, 'ISO'):
-                config.get_path('/main/imgsettings/iso').set_value(v)
-
+    def _log_preview_failure(self, message):
+        self._preview_failures += 1
+        if self._preview_failures in (5, 15) or self._preview_failures % 60 == 0:
+            Logger.warning('Gphoto2Camera preview thread failed %s times: %s',
+                           self._preview_failures, message)
         else:
-            Logger.info('Unsupported camera model: %s', manufacturer)
-
-        self._instance.commit_config(config)
+            Logger.debug('Gphoto2Camera preview thread: %s', message)
 
     def _preview_loop(self):
         """Dedicated thread: continuous capture + decode so as not to block the UI."""
@@ -343,30 +564,39 @@ class Gphoto2Camera(CaptureDevice):
             loop_started_at = time.monotonic()
             try:
                 with self._camera_lock:
-                    cfile = self._instance.capture_preview()
-                buf = np.frombuffer(cfile.get_data(auto_clean=False), dtype=np.uint8)
+                    if self._close_requested:
+                        break
+                    native_file = self._instance.capture_preview()
+                data = native_file.get_data()
+                if self._close_requested:
+                    break
+                buf = np.frombuffer(data, dtype=np.uint8)
                 im = cv2.imdecode(buf, self._imread_preview)
                 if im is not None:
-                    self._preview_failures = 0
                     im = cv2.rotate(im, cv2.ROTATE_180)
+                    if self._close_requested:
+                        break
                     with self._preview_lock:
                         self._preview_frame, self._preview_frame_back = im, self._preview_frame
                         self._preview_frame_id += 1
+                    self._preview_failures = 0
+                else:
+                    self._log_preview_failure('preview data was not a decodable image')
                 self._sleep_to_target_fps(loop_started_at, self._preview_fps)
             except Exception as e:
-                self._preview_failures += 1
-                if self._preview_failures in (5, 15) or self._preview_failures % 60 == 0:
-                    Logger.warning('Gphoto2Camera preview thread failed %s times: %s', self._preview_failures, e)
-                else:
-                    Logger.debug('Gphoto2Camera preview thread: %s', e)
+                self._log_preview_failure(e)
                 self._sleep_to_target_fps(loop_started_at, self._preview_fps)
 
     def _start_preview_thread(self):
+        if self._closed or self._close_requested:
+            return
         if self._preview_thread is not None and self._preview_thread.is_alive():
             return
         self._preview_stop = False
         self._preview_thread = threading.Thread(target=self._preview_loop, daemon=True)
         self._preview_thread.start()
+
+    # --- capture device interface -------------------------------------------
 
     def has_physical_flash(self):
         return True
@@ -380,6 +610,8 @@ class Gphoto2Camera(CaptureDevice):
             return self._preview_frame_id
 
     def get_preview(self, aspect_ratio=None, zoom=None):
+        if self._closed or self._close_requested:
+            return None
         self._start_preview_thread()
         with self._preview_lock:
             im = (self._preview_frame.copy() if self._preview_frame is not None else None)
@@ -390,31 +622,50 @@ class Gphoto2Camera(CaptureDevice):
             im = FileUtils.zoom(im, zoom)
         return im
 
-    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None):
-        with self._camera_lock:
-            # Apply capture parameters (config.ini [DSLR_Capture]) right before capture
-            try:
-                self._set_parameters(self.dslr_capture_params or {})
-            except Exception as e:
-                Logger.debug('Gphoto2Camera: could not apply capture params: %s', e)
+    def _require_open(self):
+        if self._closed or self._close_requested:
+            raise CameraBackendError('camera is closed')
+        if self._instance is None:
+            raise CameraBackendError('camera is not initialized')
 
-            # Capture photo
+    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None,
+                preserve_original_path=None):
+        self._require_open()
+        with self._camera_lock:
+            generation = self._state_generation
+            self._require_open()
+            diagnostics = []
+            # Apply capture parameters right before capture; failures are
+            # diagnostics, never a capture blocker.
+            diagnostics.extend(self._apply_parameters(self.dslr_capture_params))
+
             if flash_fn and not self.has_physical_flash(): flash_fn()
-            cfile = self._instance.capture_image()
+            native_file = self._instance.capture_image()
             if flash_fn and not self.has_physical_flash(): flash_fn(stop=True)
 
             # Set DSLR back to liveview before the preview thread can resume.
-            try:
-                self._set_parameters(self.dslr_liveview_params)
-            except Exception as e:
-                Logger.debug('Gphoto2Camera: could not apply liveview params: %s', e)
+            diagnostics.extend(self._apply_parameters(self.dslr_liveview_params))
+        self.setting_diagnostics = diagnostics
+        if diagnostics:
+            Logger.debug('Gphoto2Camera: DSLR setting diagnostics: %s', diagnostics)
 
-        # Rotate and crop if necessary
-        buf = np.frombuffer(cfile.get_data(), dtype=np.uint8)
-        im = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        # Owned bytes: the native file can no longer be touched after this.
+        data = native_file.get_data()
+        if self._closed or self._close_requested or generation != self._state_generation:
+            raise CameraBackendError(
+                'Camera was closed or replaced during capture; the late still was discarded.')
+
+        if not data.startswith(b'\xff\xd8'):
+            raise CameraBackendError(_RAW_TRANSFER_HINT)
+        im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
         if im is None:
-            raise IOError('gPhoto2 returned an unreadable image buffer')
-        #im = cv2.rotate(im, cv2.ROTATE_180)
+            raise CameraBackendError(
+                _RAW_TRANSFER_HINT + ' (downloaded data was not decodable JPEG)')
+
+        if preserve_original_path is not None:
+            # Exact camera-produced JPEG bytes, before crop/rotate/zoom.
+            _preserve_original_bytes(preserve_original_path, data)
+
         im = self._crop_to_aspect_ratio(im, aspect_ratio)
         if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
 
@@ -423,7 +674,6 @@ class Gphoto2Camera(CaptureDevice):
 
         # Create small preview in background thread (non-blocking)
         threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
-
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -434,21 +684,39 @@ class Gphoto2Camera(CaptureDevice):
             Logger.error(f'Error creating small preview: {e}')
 
     def close(self):
+        """Idempotent close that never releases a handle still in a native call."""
+        if self._closed:
+            return
+        self._close_requested = True
+        self._state_generation += 1
         self._preview_stop = True
-        if self._preview_thread is not None and self._preview_thread.is_alive():
-            self._preview_thread.join(timeout=1)
-        if self._instance is not None:
-            try:
-                self._instance.close()
-            except Exception as e:
-                Logger.warning('Gphoto2Camera: could not close camera cleanly: %s', e)
+        thread = self._preview_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=self._PREVIEW_JOIN_TIMEOUT)
+
+        native = self._instance
+        if native is None:
+            self._closed = True
+            return
+        # A native operation cannot be cancelled from Python: wait for the
+        # in-flight call to finish instead of freeing the handle under it.
+        acquired = self._camera_lock.acquire(timeout=self._CLOSE_WAIT_TIMEOUT)
+        if not acquired:
+            raise CameraBackendError(
+                'Camera is still busy in a native operation; the native handle was '
+                'not released. The app needs a restart after the operation finishes.')
+        try:
             self._instance = None
+            self._closed = True
+            try:
+                native.close()
+            except Exception as exc:
+                Logger.warning('Gphoto2Camera: could not close camera cleanly: %s', exc)
+        finally:
+            self._camera_lock.release()
 
     def is_healthy(self):
-        try:
-            return self._instance is not None and gp is not None and gp.cameraList().count() > 0
-        except Exception:
-            return False
+        return self._instance is not None and not self._closed and not self._close_requested
 
 class Picamera2Camera(CaptureDevice):
     def __init__(self, port=0):
@@ -460,6 +728,7 @@ class Picamera2Camera(CaptureDevice):
         self._preview_stop = False
         self._preview_fps = 30
         self._capturing = False
+        self._instance = None
         if Picamera2:
             try:
                 self._instance = Picamera2(camera_num=port)
@@ -539,7 +808,8 @@ class Picamera2Camera(CaptureDevice):
         if zoom and zoom[0] > 1.0: im = FileUtils.zoom(im, zoom)
         return im
 
-    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None):
+    def capture(self, output_name, aspect_ratio=None, zoom=None, flash_fn=None,
+                preserve_original_path=None):
         self._capturing = True
         try:
             with self._camera_lock:
@@ -547,11 +817,14 @@ class Picamera2Camera(CaptureDevice):
                 if flash_fn and not self.has_physical_flash(): flash_fn()
                 im = self._instance.capture_array()
                 if flash_fn and not self.has_physical_flash(): flash_fn(stop=True)
-                #im = cv2.rotate(im, cv2.ROTATE_180)
+                original = im
                 im = self._crop_to_aspect_ratio(im, aspect_ratio)
                 self._instance.switch_mode(self._preview_config)
         finally:
             self._capturing = False
+        if preserve_original_path is not None:
+            # Raw sensor frame, before any crop or zoom.
+            _preserve_original_image(preserve_original_path, original)
         if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
 
         # Dump to file
@@ -559,7 +832,7 @@ class Picamera2Camera(CaptureDevice):
 
         # Create small preview in background thread (non-blocking)
         threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
-    
+
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
         try:
@@ -714,28 +987,226 @@ class DeviceUtils:
     _printer = None
 
     def __init__(self, printer_name=None, picamera2_port=0, cv2_port=-1, zoom=None,
-                 dslr_liveview_params=None, dslr_capture_params=None):
+                 dslr_liveview_params=None, dslr_capture_params=None,
+                 camera_settings=None):
         self._zoom = zoom
+        self._backend = None
+        self._model = None
+        self._port = None
+        self._camera_settings = None
+        if camera_settings is not None:
+            self._camera_settings = validate_camera_settings(camera_settings)
+        self._printer = self._build_printer(printer_name)
+        self._select_cameras(
+            picamera2_port, cv2_port, dslr_liveview_params, dslr_capture_params)
 
+    @staticmethod
+    def _build_printer(printer_name):
         if printer_name is None:
             Logger.info('DeviceUtils: printing disabled by configuration')
-            self._printer = None
+            return None
+        try:
+            return CupsPrinter(printer_name)
+        except Exception as e:
+            Logger.warning('DeviceUtils: printer initialization failed: %s', e)
+            return None
+
+    # --- camera selection ----------------------------------------------------
+
+    @staticmethod
+    def _has_explicit_selection(settings):
+        return bool(settings.model or settings.port or settings.opencv_index >= 0)
+
+    @staticmethod
+    def _describe_candidates(candidates):
+        if not candidates:
+            return 'none'
+        return ', '.join(f'{model} at {port}' for model, port in candidates)
+
+    def _select_cameras(self, picamera2_port, cv2_port, liveview, capture):
+        settings = self._camera_settings
+        if settings is None:
+            # No camera options configured: keep the historical Linux/Pi hybrid
+            # policy, but use the explicit macOS policy on Darwin.
+            if _is_darwin():
+                self._select_auto(CameraSettings(), liveview, capture)
+            else:
+                self._select_legacy(picamera2_port, cv2_port, liveview, capture)
+            return
+
+        backend = settings.backend
+        if backend == 'auto':
+            if not _is_darwin() and not self._has_explicit_selection(settings):
+                # Unconfigured auto keeps legacy Linux/Pi hybrid operation.
+                self._select_legacy(picamera2_port, cv2_port, liveview, capture)
+            elif settings.model or settings.port:
+                self._select_gphoto2(settings, liveview, capture)
+            elif settings.opencv_index >= 0:
+                self._select_opencv(settings.opencv_index)
+            else:
+                self._select_auto(settings, liveview, capture)
+        elif backend == 'gphoto2':
+            self._select_gphoto2(settings, liveview, capture)
+        elif backend == 'opencv':
+            self._select_opencv(settings.opencv_index)
+        elif backend == 'picamera2':
+            self._select_picamera2(picamera2_port)
+        else:  # validate_camera_settings already restricts this
+            raise CameraBackendError(f'Unsupported camera backend {backend!r}')
+
+    @staticmethod
+    def _gphoto_candidates():
+        if gp is None:
+            raise CameraBackendError(
+                'gPhoto2 support is unavailable: libs.gphoto2 could not be imported.')
+        if not gp.binding_available():
+            raise CameraBackendError(
+                f'gPhoto2 support is unavailable: {gp.dependency_error()}')
+        try:
+            return list(gp.cameraList().get())
+        except gp.GPhoto2DependencyError as exc:
+            raise CameraBackendError(f'gPhoto2 support is unavailable: {exc}') from exc
+        except gp.libgphoto2error as exc:
+            raise CameraBackendError(
+                f'gPhoto2 camera discovery failed: {exc}. {_CAMERA_BUSY_HINT}') from exc
+
+    def _select_gphoto2(self, settings, liveview, capture, candidates=None):
+        if candidates is None:
+            candidates = self._gphoto_candidates()
+        model, port = settings.model, settings.port
+        if model is None and port is None:
+            if not candidates:
+                raise CameraBackendError(
+                    'No tethered gPhoto2 camera is detected. Connect the camera in PC '
+                    'Remote mode over USB, or select backend opencv explicitly. '
+                    f'{_CAMERA_BUSY_HINT}')
+            if len(candidates) > 1:
+                raise CameraBackendError(
+                    'Multiple tethered cameras detected: '
+                    f'{self._describe_candidates(candidates)}. Set [Camera] MODEL (and '
+                    'PORT if the same model appears twice) so the booth never picks an '
+                    'arbitrary camera. The built-in webcam is not used.')
+            model, port = candidates[0]
+        else:
+            matches = [
+                (candidate_model, candidate_port)
+                for candidate_model, candidate_port in candidates
+                if (model is None or candidate_model == model)
+                and (port is None or candidate_port == port)
+            ]
+            if not matches:
+                raise CameraBackendError(
+                    f'No tethered camera matches MODEL={model!r} PORT={port!r}. '
+                    f'Detected cameras: {self._describe_candidates(candidates)}. '
+                    'Set [Camera] MODEL/PORT or select backend opencv explicitly; the '
+                    'built-in webcam is not used when a tethered camera is selected.')
+            if len(matches) > 1:
+                ports = ', '.join(candidate_port for _, candidate_port in matches)
+                raise CameraBackendError(
+                    f'Multiple cameras match MODEL={model!r}: {ports}. '
+                    'Set [Camera] PORT to choose one.')
+            model, port = matches[0]
+
+        try:
+            camera = Gphoto2Camera(
+                dslr_liveview_params=liveview,
+                dslr_capture_params=capture,
+                model=model,
+                port=port,
+            )
+        except CameraBackendError as exc:
+            raise CameraBackendError(
+                f'Selected gPhoto2 camera {model!r} at {port!r} is unavailable: {exc}. '
+                f'{_CAMERA_BUSY_HINT}') from exc
+        except Exception as exc:
+            raise CameraBackendError(
+                f'Selected gPhoto2 camera {model!r} at {port!r} is unavailable: {exc}. '
+                f'{_CAMERA_BUSY_HINT}') from exc
+        self._preview = self._capture = camera
+        self._backend = 'gphoto2'
+        self._model = getattr(camera, 'model', None) or model
+        self._port = getattr(camera, 'port', None) or port
+        Logger.info('DeviceUtils: switch to gPhoto2 camera model=%r port=%r',
+                    self._model, self._port)
+
+    def _select_opencv(self, opencv_index):
+        index = -1 if opencv_index is None else int(opencv_index)
+        try:
+            camera = Cv2Camera(index)
+        except CameraBackendError:
+            raise
+        except Exception as exc:
+            raise CameraBackendError(
+                f'OpenCV camera could not be opened: {exc}') from exc
+        self._preview = self._capture = camera
+        self._backend = 'opencv'
+        self._model = None
+        self._port = None
+        Logger.info('DeviceUtils: switch to OpenCV camera (index=%s)', index)
+
+    def _select_picamera2(self, picamera2_port):
+        if _is_darwin():
+            raise CameraBackendError(
+                'The picamera2 backend is only available on Raspberry Pi Linux; use '
+                'auto, gphoto2 or opencv on macOS.')
+        try:
+            camera = Picamera2Camera(picamera2_port)
+        except Exception as exc:
+            raise CameraBackendError(
+                f'Picamera2 camera could not be opened: {exc}') from exc
+        self._preview = self._capture = camera
+        self._backend = 'picamera2'
+        Logger.info('DeviceUtils: switch to Picamera2 camera')
+
+    def _select_auto(self, settings, liveview, capture):
+        """auto: one tethered camera for both roles; OpenCV only when none present."""
+        dependency_note = None
+        candidates = []
+        if gp is None:
+            dependency_note = 'libs.gphoto2 could not be imported'
+        elif not gp.binding_available():
+            dependency_note = gp.dependency_error() or 'python-gphoto2 is not installed'
         else:
             try:
-                self._printer = CupsPrinter(printer_name)
-            except Exception as e:
-                Logger.warning('DeviceUtils: printer initialization failed: %s', e)
-                self._printer = None
+                candidates = list(gp.cameraList().get())
+            except gp.GPhoto2DependencyError as exc:
+                dependency_note = str(exc)
+            except gp.libgphoto2error as exc:
+                # A present-but-failing bind must not silently switch cameras.
+                raise CameraBackendError(
+                    f'gPhoto2 camera discovery failed: {exc}. {_CAMERA_BUSY_HINT}') from exc
 
-        # Try to load cameras
+        if candidates:
+            self._select_gphoto2(settings, liveview, capture, candidates=candidates)
+            return
+
+        if dependency_note is None:
+            dependency_note = 'no tethered gPhoto2 camera was detected'
+        try:
+            self._select_opencv(settings.opencv_index)
+        except CameraBackendError as opencv_error:
+            raise CameraBackendError(
+                f'No usable camera: {dependency_note}. OpenCV camera also unavailable: '
+                f'{opencv_error}') from opencv_error
+
+    @staticmethod
+    def _discard(device, preview, capture):
+        if device is None or device is preview or device is capture:
+            return
+        try:
+            device.close()
+        except Exception as e:
+            Logger.warning('DeviceUtils: could not close unused camera cleanly: %s', e)
+
+    def _select_legacy(self, picamera2_port, cv2_port, liveview, capture):
         try:
             pi2_camera = Picamera2Camera(picamera2_port)
         except Exception as e:
             Logger.warning('DeviceUtils: Picamera2 unavailable: %s', e)
             pi2_camera = None
         try:
-            g2_camera = Gphoto2Camera(dslr_liveview_params=dslr_liveview_params,
-                                      dslr_capture_params=dslr_capture_params)
+            g2_camera = Gphoto2Camera(dslr_liveview_params=liveview,
+                                      dslr_capture_params=capture)
         except Exception as e:
             Logger.warning('DeviceUtils: gPhoto2 unavailable: %s', e)
             g2_camera = None
@@ -745,30 +1216,38 @@ class DeviceUtils:
             Logger.warning('DeviceUtils: OpenCV camera unavailable: %s', e)
             cv2_camera = None
 
-        # Switch to the best option
         if pi2_camera and g2_camera:
-            Logger.info('Switch to hybrid camera (Picamera + gPhoto2)')
+            Logger.info('DeviceUtils: switch to hybrid camera (Picamera + gPhoto2)')
             self._preview = pi2_camera
             self._capture = g2_camera
         elif cv2_camera and g2_camera:
-            Logger.info('Switch to hybrid camera (OpenCV + gPhoto2)')
+            Logger.info('DeviceUtils: switch to hybrid camera (OpenCV + gPhoto2)')
             self._preview = cv2_camera
             self._capture = g2_camera
         elif pi2_camera:
-            Logger.info('Switch to Picamera camera')
+            Logger.info('DeviceUtils: switch to Picamera camera')
             self._preview = pi2_camera
             self._capture = pi2_camera
         elif g2_camera:
-            Logger.info('Switch to gPhoto2 camera')
+            Logger.info('DeviceUtils: switch to gPhoto2 camera')
             self._preview = g2_camera
             self._capture = g2_camera
         elif cv2_camera:
-            Logger.info('Switch to CV2 camera')
+            Logger.info('DeviceUtils: switch to CV2 camera')
             self._preview = cv2_camera
             self._capture = cv2_camera
         else:
-            Logger.info('Cannot find any camera nor DSLR')
-            raise Exception('This app requires at least a piCamera, a DSLR or a webcam to work.')
+            Logger.info('DeviceUtils: cannot find any camera nor DSLR')
+            raise CameraBackendError(
+                'This app requires at least a piCamera, a DSLR or a webcam to work.')
+
+        for candidate in (pi2_camera, g2_camera, cv2_camera):
+            self._discard(candidate, self._preview, self._capture)
+        self._backend = 'legacy'
+        self._model = getattr(self._capture, 'model', None)
+        self._port = getattr(self._capture, 'port', None)
+
+    # --- capture device interface -------------------------------------------
 
     def has_physical_flash(self):
         return self._capture.has_physical_flash()
@@ -782,8 +1261,17 @@ class DeviceUtils:
     def get_preview(self, aspect_ratio=None):
         return self._preview.get_preview(aspect_ratio=aspect_ratio, zoom=self._zoom)
 
-    def capture(self, output_name, aspect_ratio=None, flash_fn=None):
-        return self._capture.capture(output_name, aspect_ratio, self._zoom, flash_fn)
+    def capture(self, output_name, aspect_ratio=None, flash_fn=None,
+                preserve_original_path=None):
+        return self._capture.capture(
+            output_name,
+            aspect_ratio=aspect_ratio,
+            zoom=self._zoom,
+            flash_fn=flash_fn,
+            preserve_original_path=preserve_original_path,
+        )
+
+    # --- printer interface ---------------------------------------------------
 
     def has_printer(self):
         if self._printer is None:
@@ -808,6 +1296,9 @@ class DeviceUtils:
         return {
             'camera_ok': bool(preview and capture and preview.is_healthy() and capture.is_healthy()),
             'camera_name': ' + '.join(camera_names),
+            'backend': getattr(self, '_backend', None),
+            'model': getattr(self, '_model', None),
+            'port': getattr(self, '_port', None),
             'printer_ok': printer_status['ok'],
             'printer_name': printer_name,
             'printer_state': printer_status['state'],
@@ -828,9 +1319,11 @@ class DeviceUtils:
         return self._printer.get_print_status(task_id)
 
     def close(self):
+        closed = []
         for device in (self._preview, self._capture):
-            if device is None:
+            if device is None or any(device is done for done in closed):
                 continue
+            closed.append(device)
             try:
                 device.close()
             except Exception as e:
