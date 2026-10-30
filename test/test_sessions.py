@@ -546,3 +546,47 @@ def test_legacy_timestamp_sessions_are_read_only(tmp_path):
     missing_directory = tmp_path / 'missing-save'
     assert sessions.legacy_sessions(missing_directory) == []
     assert not missing_directory.exists()
+
+
+# ---------------------------------------------------------------------------
+# operator source-selection / frozen-layout fields (backward compatible)
+# ---------------------------------------------------------------------------
+
+def test_legacy_identity_selection_and_optional_fields_survive_reload(tmp_path):
+    events, sessions, event = make_booth(tmp_path)
+    session = sessions.start(event, 'strip', {'backend': 'auto'})
+    session.add_capture(session.next_original_path(0), session.next_working_path(0))
+    session.add_capture(session.next_original_path(1), session.next_working_path(1))
+
+    # Old manifests have no selection/layout fields: identity over existing captures.
+    assert session.source_selection == [0, 1]
+    assert session.layout_path() is None
+    session.save()
+    reloaded = SessionStore(events.root).find(session.id)
+    assert 'source_selection' not in reloaded.data
+    assert 'layout_file' not in reloaded.data
+    assert reloaded.source_selection == [0, 1]
+
+
+def test_invalid_operator_manifest_fields_are_rejected(tmp_path):
+    events, sessions, event = make_booth(tmp_path)
+    session = sessions.start(event, 'strip', {'backend': 'auto'})
+    manifest_path = session.directory / 'session.json'
+    base = json.loads(manifest_path.read_text(encoding='utf-8'))
+    session.add_capture(session.next_original_path(0), session.next_working_path(0))
+    base = json.loads(manifest_path.read_text(encoding='utf-8'))
+
+    def rejects(mutator):
+        data = copy.deepcopy(base)
+        mutator(data)
+        manifest_path.write_text(json.dumps(data), encoding='utf-8')
+        with pytest.raises(ValueError):
+            sessions.get(event['id'], session.id)
+
+    rejects(lambda data: data.__setitem__('source_selection', [5]))
+    rejects(lambda data: data.__setitem__('source_selection', ['0']))
+    rejects(lambda data: data.__setitem__('source_selection', [-1]))
+    rejects(lambda data: data.__setitem__('layout_file', '../layout.json'))
+    rejects(lambda data: data.__setitem__('layout_file', '/tmp/layout.json'))
+    rejects(lambda data: data['captures'][0].__setitem__('source', -2))
+    rejects(lambda data: data['captures'][0].__setitem__('take', 0))

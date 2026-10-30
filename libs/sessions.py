@@ -45,6 +45,10 @@ _EXTENSION_PATTERN = re.compile(r'^[A-Za-z0-9]{1,8}$')
 
 SESSION_STATUSES = ('active', 'completed', 'abandoned')
 
+# Layered layouts support dense capture sources 0..MAX_CAPTURES-1 (128). Bound
+# manifest validation work so a hostile/legacy document cannot loop forever.
+_MAX_CAPTURE_SOURCES = 128
+
 logger = logging.getLogger(__name__)
 
 # Generations are allocated process-wide so a late result carrying a generation
@@ -166,6 +170,24 @@ def _validate_deliveries(deliveries):
     return normalised
 
 
+def _validate_capture_source(source):
+    """Validate a logical capture source index (0..127, dense layout sources)."""
+    if isinstance(source, bool) or not isinstance(source, int):
+        raise ValueError('capture source must be a non-negative integer')
+    if source < 0 or source > _MAX_CAPTURE_SOURCES - 1:
+        raise ValueError(
+            f'capture source must be between 0 and {_MAX_CAPTURE_SOURCES - 1}'
+        )
+    return source
+
+
+def _validate_take(take):
+    """Validate a physical take number (1-based append-only capture history)."""
+    if isinstance(take, bool) or not isinstance(take, int) or take < 1:
+        raise ValueError('capture take must be a positive integer')
+    return take
+
+
 def _validate_captures(captures):
     if captures is None:
         captures = []
@@ -178,12 +200,56 @@ def _validate_captures(captures):
             raise ValueError('captures entries must be objects')
         capture = copy.deepcopy(entry)
         capture['original'] = validate_asset_reference(entry.get('original'), 'captures.original')
-        working = entry.get('working')
-        capture['working'] = (
-            None if working is None else validate_asset_reference(working, 'captures.working')
-        )
+        # Only add/preserve the optional keys that exist; old manifests stay unchanged.
+        if 'working' in entry:
+            working = entry.get('working')
+            capture['working'] = (
+                None if working is None else validate_asset_reference(working, 'captures.working')
+            )
+        if 'source' in entry:
+            capture['source'] = _validate_capture_source(entry.get('source'))
+        if 'take' in entry:
+            capture['take'] = _validate_take(entry.get('take'))
         normalised.append(capture)
     return normalised
+
+
+def _validate_source_selection(selection, capture_count):
+    """Validate the logical source -> physical capture selection mapping.
+
+    ``None`` means the field is absent (legacy manifest; identity selection is
+    derived by :attr:`Session.source_selection`). Each value must index an
+    existing capture; the mapping never changes the required capture count.
+    """
+    if selection is None:
+        return None
+    if not isinstance(selection, list):
+        raise ValueError('source_selection must be a list of capture indexes')
+    if len(selection) > _MAX_CAPTURE_SOURCES:
+        raise ValueError(
+            f'source_selection must contain at most {_MAX_CAPTURE_SOURCES} entries'
+        )
+    normalised = []
+    for index in selection:
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise ValueError('source_selection entries must be non-negative integers')
+        if index >= capture_count:
+            raise ValueError(
+                f'source_selection refers to capture {index} but only '
+                f'{capture_count} capture(s) exist'
+            )
+        normalised.append(index)
+    return normalised
+
+
+def _validate_layout_file(layout_file):
+    """Validate the optional session-relative frozen layout filename."""
+    if layout_file is None:
+        return None
+    if not isinstance(layout_file, str):
+        raise ValueError('layout_file must be a relative filename string')
+    return validate_asset_reference(layout_file, 'layout_file')
+
 
 
 def _validate_outputs(outputs):
@@ -242,6 +308,11 @@ def _validate_manifest(data, directory, expected_session_id=None, expected_event
         raise ValueError('device must be an object')
 
     event_snapshot = validate_event(data.get('event_snapshot'), expected_id=event_id)
+    captures = _validate_captures(data.get('captures'))
+    source_selection = _validate_source_selection(
+        data.get('source_selection'), len(captures)
+    )
+    layout_file = _validate_layout_file(data.get('layout_file'))
 
     normalised = copy.deepcopy(data)
     normalised.update({
@@ -255,11 +326,21 @@ def _validate_manifest(data, directory, expected_session_id=None, expected_event
         'format': format_name,
         'generation': generation,
         'device': copy.deepcopy(device),
-        'captures': _validate_captures(data.get('captures')),
+        'captures': captures,
         'outputs': _validate_outputs(data.get('outputs')),
         'share': _validate_share(data.get('share')),
         'deliveries': _validate_deliveries(data.get('deliveries')),
     })
+    # Optional operator fields stay absent on old manifests: loading/saving them
+    # for another reason must not silently migrate or rewrite history.
+    if source_selection is None:
+        normalised.pop('source_selection', None)
+    else:
+        normalised['source_selection'] = source_selection
+    if layout_file is None:
+        normalised.pop('layout_file', None)
+    else:
+        normalised['layout_file'] = layout_file
 
     try:
         json.dumps(normalised, ensure_ascii=False)
@@ -316,6 +397,19 @@ class Session:
     def event_snapshot(self):
         """Frozen copy of the event document captured at session start."""
         return copy.deepcopy(self._data['event_snapshot'])
+
+    @property
+    def source_selection(self):
+        """Logical source -> physical capture index, ordered by logical source.
+
+        Legacy manifests without the optional field use the identity selection
+        over the captures that exist; the property never mutates the manifest.
+        """
+        with self._lock:
+            selection = self._data.get('source_selection')
+            if selection is None:
+                return list(range(len(self._data.get('captures') or [])))
+            return list(selection)
 
     # -- persistence ---------------------------------------------------
 
@@ -410,13 +504,100 @@ class Session:
 
     # -- capture / output registration ---------------------------------
 
-    def add_capture(self, original, working=None):
-        """Record a capture pair; paths may be absolute inside the session dir."""
+    def add_capture(self, original, working=None, source=None, take=None):
+        """Record one append-only physical capture; paths may be absolute.
+
+        ``source``/``take`` are optional operator-workspace metadata. They are
+        only stored when provided, so legacy manifests keep their old shape.
+        """
         with self._lock:
             original_reference = self._relative_reference(original)
             working_reference = None if working is None else self._relative_reference(working)
             capture = {'original': original_reference, 'working': working_reference}
+            if source is not None:
+                capture['source'] = _validate_capture_source(source)
+            if take is not None:
+                capture['take'] = _validate_take(take)
             self._mutate_and_save(lambda data: data['captures'].append(capture))
+
+    def set_source_selection(self, source, capture_index):
+        """Point one logical source at an existing physical capture.
+
+        Selections are assigned in order (source 0..n-1); existing sources can
+        be replaced by a retake. Persists atomically through :meth:`save`.
+        """
+        with self._lock:
+            source = _validate_capture_source(source)
+            capture_index = _validate_index(capture_index)
+            captures = self._data.get('captures') or []
+            if capture_index >= len(captures):
+                raise ValueError(
+                    f'capture index {capture_index} is out of range for '
+                    f'{len(captures)} capture(s)'
+                )
+            current = self.source_selection
+            if source > len(current):
+                raise ValueError('source selections must be assigned in order')
+            updated = list(current)
+            if source == len(updated):
+                updated.append(capture_index)
+            else:
+                updated[source] = capture_index
+            self._mutate_and_save(
+                lambda data: data.__setitem__('source_selection', updated)
+            )
+
+    def selected_capture(self, source):
+        """Return the capture dict selected for one logical source, or None."""
+        with self._lock:
+            source = _validate_capture_source(source)
+            selection = self.source_selection
+            if source >= len(selection):
+                return None
+            capture_index = selection[source]
+            captures = self._data.get('captures') or []
+            if capture_index < 0 or capture_index >= len(captures):
+                return None
+            return copy.deepcopy(captures[capture_index])
+
+    def selection_paths(self):
+        """Absolute working-image paths in logical source order for rendering."""
+        with self._lock:
+            captures = self._data.get('captures') or []
+            paths = []
+            for capture_index in self.source_selection:
+                if capture_index < 0 or capture_index >= len(captures):
+                    raise ValueError(
+                        f'selection refers to missing capture {capture_index}'
+                    )
+                capture = captures[capture_index]
+                reference = capture.get('working') or capture.get('original')
+                if not reference:
+                    raise ValueError(
+                        f'capture {capture_index} has no registered image path'
+                    )
+                paths.append(str(self.resolve(reference)))
+            return paths
+
+    # -- frozen layout -------------------------------------------------
+
+    def set_layout_file(self, filename):
+        """Persist the session-relative frozen layout filename."""
+        with self._lock:
+            reference = _validate_layout_file(filename)
+            if reference is None:
+                raise ValueError('layout_file must be a relative filename')
+            self._mutate_and_save(
+                lambda data: data.__setitem__('layout_file', reference)
+            )
+
+    def layout_path(self):
+        """Absolute path to the frozen layout inside the session, or None."""
+        with self._lock:
+            reference = self._data.get('layout_file')
+            if reference is None:
+                return None
+            return self.resolve(reference)
 
     def add_output(self, kind, path):
         """Register a rendered output; paths may be absolute inside the session dir."""
