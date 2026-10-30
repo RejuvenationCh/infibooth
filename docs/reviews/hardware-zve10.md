@@ -200,3 +200,55 @@ files deleted.
    the real reason instead of the generic unavailable message. No edit made pending Lead.
 2. `PORT` is not durable across reconnect (it worked before the camera re-enumerated on a
    new port), so a dedupe/heuristic or clearer guidance is preferable to a hardcoded port.
+
+## Packaged re-run after duplicate-port fix (2026-10-30 21:54, build 54185e9 / 6ddfd8b)
+
+New canonical test copy `/tmp/infibooth-1.2.0/InfiBooth.app` (binary SHA-256
+`ec61a6ffdfcb19ba91f881100d75db1dc3f2d13bd2faa19881a4f24b12436e5e`, identical to
+`dist/InfiBooth.app`, built from HEAD `54185e9` "resolve duplicate same-model USB port
+aliases; surface underlying init error"). Camera free; duplicated USB aliases still
+present in autodetect (`usb:000,001`, `usb:001,001`).
+
+Lead's exact blank-`PORT` invocation with isolated roots:
+
+```
+PHOTOBOOTH_DATA_ROOT=/tmp/infibooth-data3.MASuXx   /tmp/infibooth-1.2.0/InfiBooth.app/Contents/MacOS/InfiBooth   --camera-check /tmp/infibooth-check3.M9ZYEN
+```
+
+Result: **exit 0**, `ok=true`, `released=true`, `frozen=true`,
+`data_root=/tmp/infibooth-data3.MASuXx` (temp, not App Support). Log shows the fix:
+
+```
+[DeviceUtils] resolved duplicate same-model gPhoto2 candidates by opening
+'Sony ZV-E10 (Control)' at 'usb:000,001' (tried usb:000,001, usb:001,001)
+[DeviceUtils] switch to gPhoto2 camera model='Sony ZV-E10 (Control)' port='usb:000,001'
+```
+
+Report contents:
+
+- preview `[340, 512, 3]` PNG 512x340 (`/tmp/infibooth-check3.M9ZYEN/camera-preview.png`)
+- capture `[2000, 3008, 3]`, 791,801-byte JPEG 3008x2000
+  (`/tmp/infibooth-check3.M9ZYEN/camera-still.jpg`)
+- diagnostics `camera_ok=true`, `camera_name=Gphoto2Camera`, `backend=gphoto2`,
+  `model=Sony ZV-E10 (Control)`, `port=usb:000,001`; `camera_status.available=true`
+- blank `[Camera] PORT` in the bundled seed: **auto-resolved**, no webcam fallback
+
+Busy-while-owned check (same run, no kill): one short-lived probe targeting the other
+alias `usb:001,001` while the packaged app owned the camera -> attempts=1,
+`CameraBackendError ... Could not claim the USB device (-53). Close other applications
+using the camera ... never replaced by the built-in webcam` -> `observed_busy=true`; the
+app finished normally.
+
+Release/isolation: app exited 0, no lingering `InfiBooth` process, camera reopened
+afterwards without a shutter (version 2.02) and autodetect list unchanged. Real
+`~/Library/Application Support/PhotoBooth` untouched (17 files, mtime still 17:47:42, no
+files newer than the pre-run marker). All outputs/logs under temp roots. No unplug/replug,
+no process killed, no card deletions. One shutter in this run (total milestone now 3).
+
+The SDL2 duplicate-class warnings from Kivy's and OpenCV's bundled SDL2 libraries appeared
+on packaged launch as expected (previously assessed cosmetic; the app ran to completion).
+
+Packaged camera acceptance now passes with the shipped blank-PORT default; the earlier
+Run A/B ambiguity is resolved by the fix above. Remaining gaps are unchanged (physical
+unplug/replug during preview/capture, phone QR, AVFoundation/TCC, printing/USB export/
+Intel, soak/thermal) and this evidence does not claim them.
