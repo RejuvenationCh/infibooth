@@ -114,7 +114,9 @@ Mock end-to-end (test/test_release_acceptance.py):
 Test suites added: camera adapter/settings/selection/lifecycle/tool, events/sessions, sharing/
 guest access/delivery outbox, guest web/event API/web security (112 web tests incl. token scoping,
 cross-session denial, admin gating, path-leak checks), app integration, release acceptance, config
-extensions, installer. Legacy hardware scripts stay excluded from collection
+extensions, installer. Deliberate manual screen-flow check:
+`test/test_countdown_stress.py --iterations 50` → "ok 50", exit 0 (mock GL; negative control
+`--iterations 8 --deadline 0.02` exits 1 with mismatch output, proving the harness still bites). Legacy hardware scripts stay excluded from collection
 (`pytest.ini` + `test/conftest.py`): `test_camera_cv2.py`, `test_camera_gphoto2.py`,
 `test_camera_pi2.py`, `test_gphoto2.py`, `test_ringled.py`, `test_collage_strip.py`,
 `test_countdown_stress.py`.
@@ -177,10 +179,10 @@ extensions, installer. Legacy hardware scripts stay excluded from collection
    (source build needs Xcode CLT/CUPS headers).
 5. **Kivy window launch / permissions** — not launched during this work to avoid opening the Mac
    camera; `run-photobooth.command` is mock-tested for paths/exit behavior, real launch pending.
-6. **Legacy countdown stress harness** — `test/test_countdown_stress.py` was already broken at the
-   base commit (its FakeApp predates current screen/app interfaces) and stays excluded from automated
-   collection; it was not used as release evidence. The automated suites and the mock end-to-end
-   acceptance cover the same flow contracts.
+6. **Legacy countdown stress harness** — was already broken at the base commit (stale FakeApp).
+   It was brought up to the current screen/app interface without touching production code and now
+   passes 50/50 mock-GL iterations (exit 0) with a negative control that proves it still fails
+   loudly; it stays a deliberate manual script excluded from automated collection.
 7. **Packaging** — no signed `.app`, no Intel build, no notarization.
 8. **macOS native hotspot** — not implemented; hotspot mode remains the legacy Pi payload.
 9. **Guest/operator web pages** — verified with the Flask test client and static analysis, not in a
