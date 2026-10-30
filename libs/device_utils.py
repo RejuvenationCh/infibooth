@@ -19,6 +19,8 @@ try:
     from libcamera import controls, Transform
 except ImportError:
     Picamera2 = None
+    controls = None
+    Transform = None
 
 try:
     import cv2
