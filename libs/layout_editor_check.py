@@ -292,6 +292,99 @@ def run_editor_check(app, screen, output_dir):
         step('select_layout_for_event', event_id=active_id,
              templates=active_event['settings']['templates'])
 
+        # --- Audit 27ba673 regression sequences, through real GUI actions ---------
+        from libs.layout_editor import ConfirmOverlay
+
+        # (1) Page-size change: dirty + revision + undo + unsaved-changes safeguard.
+        saved_page = dict(screen.model.layout['page'])
+        saved_revision = screen.model.revision
+        screen.page_width_input.text = '900'
+        screen.page_height_input.text = '1800'
+        screen.on_apply_page()
+        assert screen.model.layout['page'] == {'width': 900, 'height': 1800}
+        assert screen.model.dirty is True
+        assert screen.model.revision > saved_revision
+        screen.on_new()
+        assert any(isinstance(overlay, ConfirmOverlay) for overlay in screen._overlays)
+        for overlay in list(screen._overlays):
+            overlay.close()
+        screen.on_undo()
+        assert screen.model.layout['page'] == saved_page
+        step('audit_page_size_dirty_guard', dirty_checked=True, revision_advanced=True,
+             confirm_overlay=True, undo_restored=saved_page)
+
+        # (2) USE FOR EVENT must persist pending edits first.
+        screen.select_slot(0)
+        screen.geometry_inputs['x'].text = '88'
+        screen.geometry_inputs['y'].text = '20'
+        screen.geometry_inputs['width'].text = '100'
+        screen.geometry_inputs['height'].text = '100'
+        screen.on_apply_geometry()
+        active_id = app.event_store.get_active_event_id()
+        templates_before = list(app.event_store.get_event(active_id)['settings']['templates'])
+        screen.on_enable_for_event()
+        assert screen.model.dirty is False
+        enabled_name = screen.model.filename
+        on_disk = json.load(open(os.path.join(app_paths.templates_dir(), enabled_name),
+                                 encoding='utf-8'))
+        assert on_disk['photos'][0]['x'] == 88
+        assert enabled_name in app.event_store.get_event(active_id)['settings']['templates']
+        step('audit_use_for_event_saves_pending', filename=enabled_name,
+             disk_x=on_disk['photos'][0]['x'], event_whitelisted=True)
+
+        # (2b) Save failure while activating: event must stay untouched, error visible.
+        templates_before_failure = list(app.event_store.get_event(active_id)['settings']['templates'])
+        screen.name_input.text = 'Activation Failure Name'
+        screen.on_apply_name()
+        assert screen.model.dirty is True
+        original_save = screen.model.save
+
+        def failing_save(filename=None):
+            raise OSError('simulated disk failure during activation')
+
+        screen.model.save = failing_save
+        try:
+            screen.on_enable_for_event()
+        finally:
+            screen.model.save = original_save
+        templates_after_failure = list(app.event_store.get_event(active_id)['settings']['templates'])
+        assert templates_after_failure == templates_before_failure
+        assert screen.model.dirty is True
+        assert 'could not' in screen.status_label.text.lower() or 'error' in screen.status_label.text.lower()
+        step('audit_activation_save_failure', event_unchanged=True, dirty_preserved=True,
+             error_visible=screen.status_label.text)
+
+        # (3) Empty drafts may be saved but never enabled or started.
+        screen.on_new()
+        for overlay in list(screen._overlays):
+            overlay._confirm()
+            overlay.close()
+        screen.name_input.text = 'Empty Draft Check'
+        screen.on_apply_name()
+        empty_filename = screen.save_layout()
+        assert empty_filename
+        empty_json = json.load(open(os.path.join(app_paths.templates_dir(), empty_filename),
+                                    encoding='utf-8'))
+        assert empty_json['photos'] == []
+        templates_before_empty = list(app.event_store.get_event(active_id)['settings']['templates'])
+        screen.on_enable_for_event()
+        assert list(app.event_store.get_event(active_id)['settings']['templates']) == templates_before_empty
+        assert 'photo slot' in screen.status_label.text.lower()
+        app.reload_layouts()
+        empty_index = next((index for index, template in enumerate(app.print_formats)
+                            if template.get_filename() == empty_filename), None)
+        assert empty_index is not None
+        shutter_requests = 0
+        try:
+            app.start_session(empty_index)
+        except RuntimeError as exc:
+            assert 'photo slot' in str(exc).lower()
+        else:
+            raise AssertionError('empty layout session start was not blocked')
+        assert app._active_session is None
+        step('audit_empty_draft_blocked', saved_draft=True, enable_blocked=True,
+             session_start_blocked=True, shutter_requests=shutter_requests)
+
         results['filename'] = filename
         results['duplicate_filename'] = duplicate_filename
         results['page'] = dict(page)

@@ -260,6 +260,7 @@ def test_duplicate_layout_keeps_current_edits_and_original(tmp_path):
 def test_enable_for_active_event_adds_layout(tmp_path):
     model = _model(tmp_path)
     model.new_layout(600, 1800, name='Event Layout')
+    model.add_slot()
     filename = model.save()
     store = EventStore(tmp_path / 'events')
     event = store.create_event('Gala')
@@ -278,3 +279,122 @@ def test_invalid_layouts_are_rejected_on_load(tmp_path):
     path.write_text(json.dumps(bad))
     with pytest.raises(LayoutEditorError):
         model.load('bad.json')
+
+
+# --- Audit 27ba673 regressions -------------------------------------------------
+
+def test_page_size_change_marks_dirty_advances_revision_and_undoes(tmp_path):
+    model = _model(tmp_path)
+    model.new_layout(600, 1800, name='Page Dirty')
+    model.save()
+    revision_before = model.revision
+    assert model.dirty is False
+
+    model.set_page_size(1200, 1800)
+
+    assert model.layout['page'] == {'width': 1200, 'height': 1800}
+    assert model.dirty is True
+    assert model.revision > revision_before
+    assert model.can_undo() is True
+    assert model.undo() is True
+    assert model.layout['page'] == {'width': 600, 'height': 1800}
+
+    # Same-size changes stay clean and do not add history.
+    model.save()
+    clean_revision = model.revision
+    model.set_page_size(600, 1800)
+    model.apply_page_preset('strip')
+    assert model.dirty is False
+    assert model.revision == clean_revision
+
+
+def test_page_preset_on_saved_document_marks_dirty(tmp_path):
+    model = _model(tmp_path)
+    model.new_layout(600, 1800)
+    model.add_slot()
+    model.save()
+    assert model.dirty is False
+    model.apply_page_preset('fullpage')
+    assert model.dirty is True
+    assert model.layout['page'] == {'width': 1800, 'height': 1200}
+    assert model.undo() is True
+    assert model.layout['page'] == {'width': 600, 'height': 1800}
+
+
+def test_enable_for_event_saves_pending_edits_first(tmp_path):
+    from libs.events import EventStore
+
+    model = _model(tmp_path)
+    model.new_layout(600, 1800, name='Activate Edits')
+    index = model.add_slot(x=20, y=20)
+    filename = model.save()
+    model.set_slot_geometry(index, x=88, y=20, width=100, height=100)
+    assert model.dirty is True
+
+    store = EventStore(tmp_path / 'events')
+    event = store.create_event('Activation Event')
+    store.set_active_event_id(event['id'])
+    result = model.enable_for_active_event(store)
+
+    assert result['filename'] == filename
+    on_disk = json.loads((tmp_path / 'templates' / filename).read_text())
+    assert on_disk['photos'][0]['x'] == 88
+    assert filename in store.get_event(event['id'])['settings']['templates']
+    assert model.dirty is False
+
+
+def test_enable_failure_preserves_event_and_reports_error(tmp_path, monkeypatch):
+    from libs.events import EventStore
+
+    model = _model(tmp_path)
+    model.new_layout(600, 1800, name='Save Failure')
+    model.add_slot()
+    model.save()
+    store = EventStore(tmp_path / 'events')
+    event = store.create_event('Keep Me Clean')
+    store.set_active_event_id(event['id'])
+    before = store.get_event(event['id'])
+
+    def failing_save(filename=None):
+        raise OSError('disk full during activation')
+
+    monkeypatch.setattr(model, 'save', failing_save)
+    with pytest.raises(LayoutEditorError):
+        model.enable_for_active_event(store)
+
+    after = store.get_event(event['id'])
+    assert after == before
+    assert model.filename is not None
+
+
+def test_empty_draft_can_be_saved_but_cannot_be_enabled(tmp_path):
+    from libs.events import EventStore
+
+    model = _model(tmp_path)
+    model.new_layout(600, 1800, name='Empty Draft')
+    filename = model.save()
+    assert filename.endswith('.json')
+    assert model.capture_ready() is False
+
+    store = EventStore(tmp_path / 'events')
+    event = store.create_event('Empty Draft Event')
+    store.set_active_event_id(event['id'])
+    with pytest.raises(LayoutEditorError) as error:
+        model.enable_for_active_event(store)
+    assert 'photo slot' in str(error.value).lower()
+    assert store.get_event(event['id'])['settings']['templates'] == []
+
+
+def test_deleting_every_slot_blocks_activation(tmp_path):
+    from libs.events import EventStore
+
+    model = _model(tmp_path)
+    model.new_layout(600, 1800, name='Delete All')
+    model.add_slot()
+    model.save()
+    model.delete_slot(0)
+    store = EventStore(tmp_path / 'events')
+    event = store.create_event('Event')
+    store.set_active_event_id(event['id'])
+    with pytest.raises(LayoutEditorError):
+        model.enable_for_active_event(store)

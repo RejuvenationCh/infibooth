@@ -956,3 +956,42 @@ def test_product_name_is_infibooth_in_visible_ui_strings():
     assert PhotoboothApp.title == 'InfiBooth'
     assert I18n('en').t('start.title') == 'InfiBooth'
     assert I18n('fr').t('start.title') == 'InfiBooth'
+
+
+# --- Audit 27ba673: empty layouts cannot start capture -----------------------
+
+class FakeZeroCaptureFormat(FakeFormat):
+    def __init__(self):
+        super().__init__('empty.json', photos=0)
+
+    def get_capture_count(self):
+        return 0
+
+
+def test_start_session_rejects_empty_layout_without_touching_camera(tmp_path):
+    store = FakeSessionStore()
+    app = _session_app(
+        tmp_path, store,
+        print_formats=[FakeZeroCaptureFormat()],
+        active_event={'id': 'e' * 32, 'settings': {'templates': ['empty.json']}},
+    )
+
+    assert app.layout_capture_ready(0) is False
+    with pytest.raises(RuntimeError) as error:
+        app.start_session(0)
+
+    assert 'photo slot' in str(error.value).lower()
+    assert store.starts == []          # no session / no shutter
+    assert app._active_session is None
+
+
+def test_start_session_accepts_layout_with_photo_slots(tmp_path):
+    store = FakeSessionStore()
+    app = _session_app(
+        tmp_path, store,
+        active_event={'id': 'e' * 32, 'settings': {'templates': ['strip.json']}},
+    )
+    assert app.layout_capture_ready(0) is True
+    session = app.start_session(0)
+    assert session is store.session
+    assert store.starts

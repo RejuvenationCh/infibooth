@@ -143,7 +143,7 @@ class LayoutEditorModel:
                 slot['y'] = _clamp_int(slot['y'] * scale_y, 0, max(0, height - 1), 'slot Y')
                 slot['width'] = _clamp_int(slot['width'] * scale_x, 1, width - slot['x'], 'slot width')
                 slot['height'] = _clamp_int(slot['height'] * scale_y, 1, height - slot['y'], 'slot height')
-        self._invalidate_preview()
+        self._layout_changed()
 
     # -- layout library -----------------------------------------------------
 
@@ -583,9 +583,27 @@ class LayoutEditorModel:
 
     # -- event integration --------------------------------------------------
 
+    def capture_ready(self):
+        """True only when the layout needs at least one photo and has photo content."""
+        if not (self.layout.get('photos') or []):
+            return False
+        return self.get_capture_count() > 0
+
     def enable_for_active_event(self, event_store, event_id=None):
-        if not self.filename:
+        if not self.capture_ready():
+            raise LayoutEditorError(
+                'Add at least one photo slot before enabling this layout for capture.')
+        # Always persist the current composition first (including unsaved edits).
+        # If saving fails, the exception propagates before the event is touched.
+        try:
             self.save()
+        except LayoutEditorError:
+            raise
+        except Exception as exc:
+            raise LayoutEditorError(
+                f'Could not save the layout before enabling it for capture: {exc}') from exc
+        if not self.filename:
+            raise LayoutEditorError('The layout could not be saved; it was not enabled.')
         event_id = event_id or event_store.get_active_event_id()
         if not event_id:
             events = event_store.list_events()

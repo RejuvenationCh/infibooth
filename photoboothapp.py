@@ -688,9 +688,27 @@ class PhotoboothApp(App):
         if 'share_enabled' in settings:
             self.SHARE = bool(settings['share_enabled'])
 
+    def layout_capture_ready(self, format_idx):
+        """A layout must require at least one photo before it can start capture."""
+        try:
+            template = self.print_formats[format_idx]
+        except Exception:
+            return False
+        capture_count = getattr(template, 'get_capture_count', None)
+        try:
+            count = int(capture_count()) if callable(capture_count) else int(template.get_photos_required())
+        except Exception:
+            return False
+        return count > 0
+
     def start_session(self, format_idx):
         """Start an isolated guest session; returns None when event storage is not wired."""
         self.refresh_active_event()
+        if not self.layout_capture_ready(format_idx):
+            # Empty drafts may be saved/authored but must never enter capture.
+            raise RuntimeError(self.t(
+                'session.empty_layout',
+                default='Add at least one photo slot to this layout before starting a session.'))
         store = getattr(self, 'session_store', None)
         event = getattr(self, 'active_event', None)
         if store is None or not event:

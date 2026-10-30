@@ -1043,6 +1043,10 @@ class SelectFormatScreen(ColorScreen):
         self._stop_home_timeout()
         try:
             self.app.start_session(format_idx)
+        except RuntimeError as exc:
+            Logger.error('SelectFormatScreen: layout is not ready for capture: %s', exc)
+            self.app.transition_to(ScreenMgr.ERROR, message=str(exc))
+            return
         except Exception as exc:
             Logger.error('SelectFormatScreen: could not start session: %s', exc)
             self.app.transition_to(ScreenMgr.ERROR, message=self.app.t('session.error_start'))

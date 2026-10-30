@@ -143,5 +143,6 @@
   "share.waiting_save": "Saving the photo before sharing...",
   "session.error_start": "Unable to start the photo session.",
   "error.edit_layout": "EDIT LAYOUT",
-  "diagnostic.edit_layout": "EDIT LAYOUT"
+  "diagnostic.edit_layout": "EDIT LAYOUT",
+  "session.empty_layout": "Add at least one photo slot to this layout before starting a session."
 }

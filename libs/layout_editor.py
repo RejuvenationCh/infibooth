@@ -843,12 +843,23 @@ class LayoutEditorScreen(screens.ColorScreen):
         if store is None:
             self.set_status('No event store available', error=True)
             return
+        # Apply any pending name edit, then persist+validate before touching the event.
+        if self.name_input.text.strip():
+            try:
+                self.model.set_name(self.name_input.text.strip())
+            except LayoutEditorError as exc:
+                self.set_status(str(exc), error=True)
+                return
         try:
             result = self.model.enable_for_active_event(store)
         except LayoutEditorError as exc:
             self.set_status(str(exc), error=True)
             return
+        except Exception as exc:
+            self.set_status(f'Could not enable layout for event: {exc}', error=True)
+            return
         self.app.reload_layouts()
+        self._refresh_all()
         self.set_status(f"Enabled {result['filename']} for the active event")
 
     def on_fit(self, *args):
