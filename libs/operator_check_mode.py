@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import time
+import threading
 import traceback
 
 import cv2
@@ -25,6 +26,9 @@ class FakeOperatorCamera:
         self.frame_id = 0
         self.closed = False
         self.captures = 0
+        self.failure_attempts = set()
+        self.offline_after = None
+        self.offline = False
 
     def get_preview(self, aspect_ratio=None, zoom=None):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -46,7 +50,7 @@ class FakeOperatorCamera:
         return 0
 
     def is_healthy(self):
-        return not self.closed
+        return not self.closed and not self.offline
 
     def has_physical_flash(self):
         return False
@@ -59,7 +63,7 @@ class FakeOperatorCamera:
 
     def get_diagnostic_status(self):
         return {
-            'camera_ok': not self.closed,
+            'camera_ok': not self.closed and not self.offline,
             'camera_name': 'FakeOperatorCamera',
             'backend': 'fake',
             'model': 'Synthetic operator camera',
@@ -73,6 +77,8 @@ class FakeOperatorCamera:
     def capture(self, output_name, aspect_ratio=None, flash_fn=None,
                 preserve_original_path=None):
         self.captures += 1
+        if self.captures in self.failure_attempts:
+            raise RuntimeError('injected capture failure')
         width, height = 1200, 1800
         image = np.zeros((height, width, 3), dtype=np.uint8)
         image[:, :, 0] = 40 + self.captures * 20
@@ -85,6 +91,8 @@ class FakeOperatorCamera:
         if preserve_original_path:
             os.makedirs(os.path.dirname(os.path.abspath(preserve_original_path)), exist_ok=True)
             cv2.imwrite(preserve_original_path, image)
+        if self.captures == self.offline_after:
+            self.offline = True
 
     def close(self):
         self.closed = True
@@ -107,6 +115,7 @@ def _prepare_layout(app):
     if filename not in templates:
         templates.append(filename)
     event.setdefault('settings', {})['templates'] = templates
+    event['settings']['templates'] = [filename]
     event['settings']['countdown_first'] = 0
     event['settings']['countdown_next'] = 0
     app.event_store.save_event(event)
@@ -159,150 +168,148 @@ def run_operator_check(app, output_dir):
         screen._capture_view._refresh_options()
         view = screen._capture_view
         controller = screen.controller
-        state = {'started': False, 'retake_started': False, 'finish_attempted': False,
-                 'originals_before': None, 'first_originals': None}
+        state = {'stage': 'start_auto'}
         deadline = time.time() + 90
-
-        def fail(message):
-            results['error'] = message
-            results['traceback'] = traceback.format_exc()
-            print('OPERATOR_CHECK_ERROR ' + message, flush=True)
-            _finish()
+        fake.failure_attempts = {2}
+        fake.offline_after = 4
 
         def tick(_dt):
             try:
-                if time.time() > deadline:
-                    fail('operator check timed out')
-                    return
+                assert time.time() < deadline, 'operator check timed out'
                 snapshot = controller.snapshot()
-                phase = snapshot.get('phase')
-                if phase == 'save_error':
-                    fail('save error was not retried successfully: ' + str(snapshot.get('save_error')))
-                    return
-                if not state['started']:
-                    # Drive the real widget handler, not the controller directly.
+                phase, stage = snapshot['phase'], state['stage']
+                if stage == 'start_auto':
+                    assert view._current_frame_index() == index
+                    assert len(view.frame_spinner.values) == 1
                     view.mode_spinner.text = 'Automatic sequence'
                     view._primary()
-                    state['started'] = True
-                    started = controller.snapshot()
-                    step('session_started', event_id=started.get('event_id'),
-                         required_captures=started.get('required_captures'),
-                         mode=started.get('mode'))
-                    return
-                taken = list(snapshot.get('taken') or [])
-                if (not state['retake_started'] and phase == 'review'
-                        and taken and all(taken)):
+                    state['stage'] = 'resume_auto'
+                    step('session_started', required_captures=controller.required_captures,
+                         mode=controller.mode, filtered_frames=len(view.frame_spinner.values))
+                elif stage == 'resume_auto':
+                    if phase != 'review' or sum(snapshot['taken']) != 1:
+                        return
+                    assert snapshot['can_start'], snapshot
+                    screen.show_page('sessions')
+                    assert screen._page == 'capture' and screen._guard_overlay is not None
+                    assert app._on_request_close() is True
+                    screen._dismiss_guard()
+                    view._primary()
+                    state['stage'] = 'final_offline'
+                    step('auto_resumed_after_failure', earlier_photos_kept=True,
+                         navigation_and_quit_guarded=True)
+                elif stage == 'final_offline':
+                    if phase != 'review' or not all(snapshot['taken']):
+                        return
+                    assert not snapshot['camera_ready'] and snapshot['can_finish'], snapshot
                     session = controller.session
-                    originals = sorted(glob.glob(os.path.join(session.directory, 'originals', '*.jpg')))
+                    originals = sorted(glob.glob(str(session.directory / 'originals' / '*.jpg')))
+                    assert len(originals) == 3
+                    state['session'] = session
                     state['originals_before'] = _hash_files(originals)
-                    state['first_originals'] = list(originals)
+                    fake.offline = False
                     view._select_source(1)
                     view._retake()
-                    state['retake_started'] = True
-                    step('retake_started', source=1, previous_originals=len(originals))
-                    return
-                if (state['retake_started'] and not state['finish_attempted'] and phase == 'review'
-                        and taken and all(taken)):
-                    session = controller.session
-                    originals = sorted(glob.glob(os.path.join(session.directory, 'originals', '*.jpg')))
+                    state['stage'] = 'retake'
+                    step('final_capture_offline_review', can_finish=True, photos=3)
+                elif stage == 'retake':
+                    if phase != 'review':
+                        return
+                    session = state['session']
+                    originals = sorted(glob.glob(str(session.directory / 'originals' / '*.jpg')))
                     after = _hash_files(originals)
-                    old_unchanged = all(after.get(name) == digest
-                                        for name, digest in (state['originals_before'] or {}).items())
-                    selection = list(session.source_selection)
-                    step('retake_registered', originals=len(originals),
-                         old_originals_unchanged=old_unchanged,
-                         source_selection=selection)
                     assert len(originals) == 4
-                    assert old_unchanged
-                    assert selection[1] == 3
-                    # Completed photos must save with the camera disconnected.
+                    assert all(after.get(name) == digest for name, digest in state['originals_before'].items())
+                    assert session.source_selection == [0, 3, 2]
+                    state['selection'] = list(session.source_selection)
+                    step('retake_registered', originals=4, old_originals_unchanged=True,
+                         source_selection=session.source_selection)
                     app.devices = None
-                    assert app.get_camera_status().get('available') is False
-                    original_finish = app.operator_finish_session
+                    state['original_finish'] = app.operator_finish_session
+                    state['save_entered'] = threading.Event()
+                    state['save_release'] = threading.Event()
 
                     def injected_failure(session_arg, paths=None):
+                        state['save_entered'].set()
+                        assert state['save_release'].wait(10), 'save heartbeat timed out'
                         raise RuntimeError('injected render/save failure')
 
                     app.operator_finish_session = injected_failure
                     view._primary()
-                    snapshot = controller.snapshot()
-                    assert snapshot.get('phase') == 'save_error', snapshot
-                    assert controller.session is session and session.status == 'active'
-                    app.operator_finish_session = original_finish
+                    assert controller.phase == 'saving'
+                    state['stage'] = 'saving_heartbeat'
+                elif stage == 'saving_heartbeat':
+                    if not state['save_entered'].is_set():
+                        return
+                    assert phase == 'saving' and view.primary_button.disabled
+                    screen.show_page('camera')
+                    assert screen._page == 'capture' and app._on_request_close() is True
+                    state['save_release'].set()
+                    state['stage'] = 'save_failure'
+                    step('saving_ui_responsive', navigation_and_quit_guarded=True)
+                elif stage == 'save_failure':
+                    if phase == 'saving':
+                        return
+                    assert phase == 'save_error', snapshot
+                    assert controller.session is state['session'] and controller.session.status == 'active'
+                    app.operator_finish_session = state['original_finish']
                     view._primary()
-                    snapshot = controller.snapshot()
-                    assert snapshot.get('phase') == 'idle', snapshot
-                    assert session.status == 'completed'
-                    assert session.data.get('outputs')
-                    output_paths = [session.resolve(entry['path'])
-                                    for entry in session.data.get('outputs') or []]
-                    assert output_paths and all(os.path.isfile(path) for path in output_paths)
-                    image = cv2.imread(output_paths[0])
+                    state['stage'] = 'offline_retry'
+                elif stage == 'offline_retry':
+                    if phase == 'saving':
+                        return
+                    assert phase == 'idle', snapshot
+                    session = state['session']
+                    assert session.status == 'completed' and app._active_session is None
+                    paths = [session.resolve(entry['path']) for entry in session.data['outputs']]
+                    assert paths and all(path.is_file() for path in paths)
+                    image = cv2.imread(str(paths[0]))
                     assert image is not None and image.shape == (1800, 600, 3)
-                    session_json = json.loads((session.directory / 'session.json').read_text())
-                    assert session_json['status'] == 'completed'
+                    assert json.loads((session.directory / 'session.json').read_text())['status'] == 'completed'
                     step('save_failure_retry_offline', same_session=True, status='completed',
-                         outputs=len(output_paths), output_shape=list(image.shape),
-                         camera_disconnected=True)
-                    state['finish_attempted'] = True
+                         outputs=len(paths), output_shape=list(image.shape), camera_disconnected=True)
                     state['auto_session_id'] = session.id
-                    state['selection'] = selection
-                    # Manual mode: each operator command takes exactly one photo.
                     app.devices = fake
                     fake.closed = False
                     view.mode_spinner.text = 'One photo at a time'
                     view._primary()
-                    state['manual_started'] = True
-                    step('manual_session_started', phase=controller.snapshot().get('phase'),
-                         mode=controller.snapshot().get('mode'))
-                    return
-                if state.get('manual_started'):
-                    taken = list(snapshot.get('taken') or [])
-                    if phase == 'manual_wait' and sum(1 for flag in taken if flag) < 3:
+                    state['stage'] = 'manual'
+                    step('manual_session_started', mode=controller.mode)
+                elif stage == 'manual':
+                    if phase == 'manual_wait':
                         view._primary()
-                        return
-                    if phase == 'review' and taken and all(taken):
-                        manual_session = controller.session
+                    elif phase == 'review' and all(snapshot['taken']):
+                        state['manual_session'] = controller.session
                         view._primary()
-                        manual_snapshot = controller.snapshot()
-                        assert manual_snapshot.get('phase') == 'idle', manual_snapshot
-                        assert manual_session.status == 'completed'
-                        manual_outputs = [manual_session.resolve(entry['path'])
-                                          for entry in manual_session.data.get('outputs') or []]
-                        assert manual_outputs and all(os.path.isfile(path) for path in manual_outputs)
-                        step('manual_mode_completed', session_id=manual_session.id,
-                             captures=len(manual_session.data.get('captures') or []),
-                             outputs=len(manual_outputs))
-                        # A fresh session starts cleanly after completion and can be
-                        # cancelled through the real widget modal.
-                        state['manual_started'] = False
-                        view.mode_spinner.text = 'One photo at a time'
-                        view._primary()
-                        view._cancel()
-                        if view._overlay is not None:
-                            view._confirm_cancel()
-                        state['third_cancel_started'] = True
-                        state['manual_session_id'] = manual_session.id
+                        state['stage'] = 'manual_save'
+                elif stage == 'manual_save':
+                    if phase == 'saving':
                         return
-                    return
-                if state.get('third_cancel_started'):
-                    if phase == 'idle':
-                        step('third_session_cancelled', phase=phase)
-                        results['layout_filename'] = filename
-                        results['saved_session_id'] = state.get('auto_session_id')
-                        results['selection'] = state.get('selection')
-                        results['manual_session_id'] = state.get('manual_session_id')
-                        results['ok'] = True
-                        _finish()
-                    elif phase in ('cancelling', 'countdown', 'capturing'):
+                    assert phase == 'idle', snapshot
+                    manual = state['manual_session']
+                    assert manual.status == 'completed' and len(manual.data['captures']) == 3
+                    step('manual_mode_completed', session_id=manual.id, captures=3,
+                         outputs=len(manual.data['outputs']))
+                    state['manual_session_id'] = manual.id
+                    view._primary()
+                    view._cancel()
+                    assert view._overlay is not None
+                    view._confirm_cancel()
+                    state['stage'] = 'cancel'
+                elif stage == 'cancel':
+                    if phase != 'idle':
+                        assert phase in ('cancelling', 'countdown', 'capturing'), snapshot
                         return
-                    else:
-                        fail('third session did not cancel cleanly: ' + str(phase))
-                    return
+                    step('third_session_cancelled', phase=phase)
+                    results.update(layout_filename=filename, saved_session_id=state['auto_session_id'],
+                                   selection=state['selection'], manual_session_id=state['manual_session_id'], ok=True)
+                    _finish()
             except Exception as exc:
                 results['error'] = f'{type(exc).__name__}: {exc}'
                 results['traceback'] = traceback.format_exc()
                 print('OPERATOR_CHECK_ERROR ' + results['traceback'], flush=True)
+                if state.get('save_release'):
+                    state['save_release'].set()
                 _finish()
 
         event = None

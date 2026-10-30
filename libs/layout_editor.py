@@ -2582,21 +2582,33 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._updating = False
 
     def flush_pending_edits(self):
-        """Apply/validate pending inspector fields through the model hook."""
+        """Apply pending fields before saving, navigating or checking dirty state."""
         return self.model.flush_pending_edits()
 
     def flush_inspector_edits(self):
         """Model callback: apply/validate pending inspector fields or raise."""
         primary = self._primary_layer()
-        if primary is None:
-            return
-        self._apply_geometry(raise_errors=True)
-        self._apply_rotation(raise_errors=True)
-        self._apply_opacity(raise_errors=True)
-        if primary.type == 'photo':
-            self._apply_crop(raise_errors=True)
-        elif primary.type == 'text':
-            self._apply_text(raise_errors=True)
+        if primary is not None:
+            self._apply_geometry(raise_errors=True)
+            self._apply_rotation(raise_errors=True)
+            self._apply_opacity(raise_errors=True)
+            if primary.type == 'photo':
+                self._apply_crop(raise_errors=True)
+            elif primary.type == 'text':
+                self._apply_text(raise_errors=True)
+            self.model.rename_layer(primary.id, self.layer_name_input.text)
+        self.model.set_name(self.name_input.text)
+        try:
+            width = int(float(self.page_width_input.text))
+            height = int(float(self.page_height_input.text))
+        except (ValueError, OverflowError):
+            raise LayoutEditorError('Page width and height must be numbers.') from None
+        page = self.model.document.page
+        if (width, height) != (page.width, page.height):
+            self.model.set_page_size(width, height)
+            # Saving also flushes through the model hook; do not let old inspector
+            # geometry undo the page resize on that second validation pass.
+            self._refresh_inspector()
 
     def _field_value(self, key):
         field = self._inspector.get(key)

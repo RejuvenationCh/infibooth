@@ -10,12 +10,14 @@ saves or deletes photos itself.
 
 ``clock`` is the Kivy Clock in production and a deterministic scheduler in
 tests: any object with ``schedule_once(callback, delay) -> event`` and
-``unschedule(event)`` works.
+``unschedule(event)`` works. Scheduling must accept calls from a save worker;
+completion callbacks always run on the clock's owning thread.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 
 from libs import layout_document
 
@@ -82,6 +84,8 @@ class OperatorCaptureController:
         self._clock_event = None
         self._poll_event = None
         self._closed = False
+        self._save_worker = None
+        self._save_token = 0
 
         self._capture_token = 0
         self._capture_session_id = None
@@ -270,8 +274,7 @@ class OperatorCaptureController:
         try:
             self._require_camera()
         except OperatorCaptureError as exc:
-            self.error = str(exc)
-            self.phase = 'reconnecting'
+            self._capture_failed(str(exc))
             return
 
         try:
@@ -293,7 +296,8 @@ class OperatorCaptureController:
         self.error = message
         self._restore_retake_selection()
         self._refresh_camera()
-        self.phase = 'reconnecting' if not self._camera_ready else self._legacy_phase_after_failure()
+        self.phase = (self._legacy_phase_after_failure()
+                      if self._camera_ready or self._all_taken() else 'reconnecting')
         self._clear_capture_identity()
 
     def _clear_capture_identity(self):
@@ -338,7 +342,6 @@ class OperatorCaptureController:
                     'camera or restart the booth; every captured photo is preserved.'
                 )
                 self.phase = 'reconnecting'
-                self._clear_capture_identity()
                 self._schedule_poll(self.CAPTURE_POLL_INTERVAL, self._poll_capture_timeout)
                 return
             self._schedule_poll(self.CAPTURE_POLL_INTERVAL, self._poll_capture)
@@ -357,12 +360,24 @@ class OperatorCaptureController:
             return
         if self.session is None:
             return
+        if (self.session.id != self._capture_session_id
+                or self.session.generation != self._capture_generation
+                or self.session.status != 'active'):
+            self._discard_stale_capture('The session changed before the capture settled.')
+            return
         state = self._capture_state()
         if state.get('running'):
             self._schedule_poll(self.CAPTURE_POLL_INTERVAL, self._poll_capture_timeout)
             return
-        # Native operation settled while we waited; stay in reconnect state so the
-        # operator explicitly retries/resumes instead of an implicit next capture.
+        self._clear_capture_identity()
+        if state.get('error'):
+            self._restore_retake_selection()
+        self._retake_previous_selection = None
+        self._retake_source = None
+        # Completed photos can be saved offline, but never while the timed-out
+        # native operation is still running. Incomplete sequences resume explicitly.
+        if self._all_taken():
+            self.phase = 'review'
         self.error = self.error or 'The camera operation settled after a timeout; resume when ready.'
 
     def _capture_succeeded(self, capture_index):
@@ -390,6 +405,9 @@ class OperatorCaptureController:
         self._retake_previous_selection = None
         self._retake_source = None
 
+        if self._all_taken():
+            self.phase = 'review'
+            return
         if not self._refresh_camera():
             self.phase = 'reconnecting'
             return
@@ -408,7 +426,8 @@ class OperatorCaptureController:
         self._retake_previous_selection = None
         self._retake_source = None
         self._refresh_camera()
-        self.phase = 'reconnecting' if not self._camera_ready else self._legacy_phase_after_failure()
+        self.phase = (self._legacy_phase_after_failure()
+                      if self._camera_ready or self._all_taken() else 'reconnecting')
 
     def _restore_retake_selection(self):
         previous = self._retake_previous_selection
@@ -609,7 +628,7 @@ class OperatorCaptureController:
         return self.snapshot()
 
     def finish(self):
-        """Render/save/complete the current session once; retryable on failure."""
+        """Start a durable save and return ``saving`` without waiting for I/O."""
         self._ensure_open()
         if self.phase == 'saving':
             raise OperatorCaptureError('A save is already in progress.')
@@ -620,7 +639,7 @@ class OperatorCaptureController:
         return self._execute_finish()
 
     def retry_save(self):
-        """Retry a failed finish without recapturing or losing the session."""
+        """Retry a save in the worker, keeping the same session and originals."""
         self._ensure_open()
         if self.phase != 'save_error':
             raise OperatorCaptureError('There is no failed save to retry.')
@@ -632,13 +651,47 @@ class OperatorCaptureController:
             raise OperatorCaptureError('No active operator session to finish.')
         self.phase = 'saving'
         self.save_error = None
+        self._save_token += 1
+        token = self._save_token
+        session_id = session.id
+        generation = session.generation
+
+        def save():
+            result = None
+            error = None
+            try:
+                paths = self._finish_paths(session)
+                result = self.app.operator_finish_session(session, paths)
+            except Exception as exc:
+                error = str(exc) or 'Saving the session failed.'
+            self.clock.schedule_once(
+                lambda _dt: self._finish_complete(
+                    session, session_id, generation, token, result, error,
+                ), 0,
+            )
+
+        # Non-daemon ownership keeps durable writes alive through shutdown. The
+        # app must keep its instance lock until this worker exits.
+        self._save_worker = threading.Thread(
+            target=save, name=f'operator-save-{session_id}', daemon=False,
+        )
         try:
-            paths = self._finish_paths(session)
-            result = self.app.operator_finish_session(session, paths)
+            self._save_worker.start()
         except Exception as exc:
             self.phase = 'save_error'
             self.save_error = str(exc) or 'Saving the session failed.'
-            return self.snapshot()
+        return self.snapshot()
+
+    def _finish_complete(self, session, session_id, generation, token, result, error):
+        """Publish worker results on the injected clock for the owning run only."""
+        if (self._closed or token != self._save_token
+                or self.session is not session or session.id != session_id
+                or session.generation != generation or self.phase != 'saving'):
+            return
+        if error:
+            self.phase = 'save_error'
+            self.save_error = error
+            return
 
         # A durable completion is the only success signal; never trust a message.
         if getattr(session, 'status', None) != 'completed':
@@ -646,7 +699,7 @@ class OperatorCaptureController:
             self.save_error = (
                 'The session was not durably completed; keep the review open and retry.'
             )
-            return self.snapshot()
+            return
 
         outputs = []
         saved_session_id = getattr(session, 'id', None)
@@ -659,6 +712,14 @@ class OperatorCaptureController:
             outputs = [dict(entry) for entry in session.data.get('outputs') or []
                        if isinstance(entry, dict)]
 
+        applied = getattr(self.app, 'operator_finish_applied', None)
+        if callable(applied):
+            try:
+                applied(session, result)
+            except Exception as exc:
+                # Storage already completed: retrying the durable write is unsafe.
+                logger.warning('operator_capture: saved-session cleanup failed: %s', exc)
+                self.error = f'The session was saved, but cleanup failed: {exc}'
         self._clear_session_state(keep_saved=True)
         self.saved_session_id = saved_session_id
         self.outputs = outputs
@@ -670,7 +731,17 @@ class OperatorCaptureController:
                 reload_layouts()
             except Exception as exc:
                 logger.warning('operator_capture: layout reload after save failed: %s', exc)
-        return self.snapshot()
+
+    def has_active_save_worker(self):
+        """Whether native rendering/storage still owns the session (even closed)."""
+        return self._save_worker is not None and self._save_worker.is_alive()
+
+    def wait_for_save_worker(self, timeout=None):
+        """Shutdown-only join; never call this from an interactive save action."""
+        worker = self._save_worker
+        if worker is not None and worker.ident is not None:
+            worker.join(timeout)
+        return not self.has_active_save_worker()
 
     def _finish_paths(self, session):
         selector = getattr(self.app, 'operator_select_paths', None)
@@ -778,7 +849,7 @@ class OperatorCaptureController:
             self.outputs = []
 
     def close(self):
-        """Release controller timers; the app owns session/native teardown."""
+        """Stop clock work without releasing native workers or their sessions."""
         self._closed = True
         self._cancel_timer()
         self._cancel_poll()

@@ -466,7 +466,8 @@ class PhotoboothApp(App):
 
             cleanup_steps = (
                 ('operator workspace', getattr(self, '_shutdown_operator_workspace', None)),
-                ('active session', getattr(self, 'abandon_active_session', None)),
+                ('active session', getattr(self, '_abandon_session_on_shutdown',
+                                           getattr(self, 'abandon_active_session', None))),
                 ('ringled', getattr(getattr(self, 'ringled', None), 'clear', None)),
                 ('delivery worker', getattr(getattr(self, 'delivery_worker', None), 'stop', None)),
                 ('web server', getattr(getattr(self, 'web_server', None), 'stop', None)),
@@ -636,13 +637,26 @@ class PhotoboothApp(App):
         screen = self.sm.get_screen(ScreenMgr.OPERATOR_WORKSPACE)
         controller = getattr(screen, 'controller', None)
         if controller is not None:
+            self._operator_save_in_progress_on_shutdown = controller.has_active_save_worker()
             controller.close()
+            # Interactive quit is guarded; forced shutdown must also avoid racing a
+            # durable save. A non-daemon worker retains the OS lock until exit.
+            settled = controller.wait_for_save_worker(
+                timeout=min(30.0, float(getattr(self, 'SAVE_TIMEOUT', 10))))
+            self._operator_save_in_progress_on_shutdown = not settled
+        guard_clock = getattr(screen, '_guard_clock', None)
+        if guard_clock is not None:
+            Clock.unschedule(guard_clock)
         view = getattr(screen, '_capture_view', None)
         if view is not None:
             try:
                 view.on_exit()
             except Exception:
                 pass
+
+    def _abandon_session_on_shutdown(self):
+        if not getattr(self, '_operator_save_in_progress_on_shutdown', False):
+            self.abandon_active_session()
 
     def _on_request_close(self, *args):
         """One loss-prevention boundary for window close and Cmd+Q."""
@@ -653,20 +667,53 @@ class PhotoboothApp(App):
         if callable(handler):
             return bool(handler(*args))
         if self.sm.current == ScreenMgr.LAYOUT_EDITOR:
+            invalid = False
+            try:
+                screen.flush_pending_edits()
+            except Exception as exc:
+                invalid = True
+                screen.set_status(str(exc), error=True)
             model = getattr(screen, 'model', None)
-            if model is not None and getattr(model, 'dirty', False):
-                screen.set_status('Unsaved frame changes: save or use Back before quitting.',
-                                  error=True)
-                screen._confirm_if_dirty(lambda: Clock.schedule_once(lambda _dt: self.stop(), 0))
+            if invalid or (model is not None and getattr(model, 'dirty', False)):
+                self._confirm_document_quit(screen, screen.save_layout)
                 return True
         if self.sm.current == ScreenMgr.EVENT_EDITOR:
             checker = getattr(screen, 'has_unsaved_changes', None)
             if callable(checker) and checker():
-                screen.set_status('Unsaved event changes: save or use Back before quitting.',
-                                  error=True)
-                screen._confirm_if_unsaved(lambda: Clock.schedule_once(lambda _dt: self.stop(), 0))
+                self._confirm_document_quit(screen, screen.save_current)
                 return True
         return False
+
+    def _confirm_document_quit(self, screen, save):
+        if getattr(self, '_quit_overlay', None) is not None:
+            return
+        from libs.operator_workspace import WorkspaceOverlay
+
+        def dismiss(*_args):
+            overlay = self._quit_overlay
+            self._quit_overlay = None
+            if overlay is not None:
+                screen.dismiss_overlay(overlay)
+
+        def quit_after_save(*_args):
+            try:
+                if not save():
+                    return
+            except Exception as exc:
+                screen.set_status(f'Could not save: {exc}', error=True)
+                return
+            quit_without_save()
+
+        def quit_without_save(*_args):
+            dismiss()
+            Clock.schedule_once(lambda _dt: self.stop(), 0)
+
+        self._quit_overlay = WorkspaceOverlay(
+            'Unsaved changes', 'Save your changes before quitting, discard them, or keep working.',
+            (('Save & quit', quit_after_save, None),
+             ('Discard & quit', quit_without_save, None),
+             ('Cancel', dismiss, None)), dismiss)
+        screen.show_overlay(self._quit_overlay)
 
     def operator_reload_layouts(self):
         self.reload_layouts()
@@ -1282,17 +1329,21 @@ class PhotoboothApp(App):
             except OSError:
                 pass
             raise
-        self._share_state = self._build_share_state(session)
-        self.last_saved_session_directory = str(session.directory)
+        share_state = self._build_share_state(session)
         outputs = [dict(entry) for entry in session.data.get('outputs') or []]
-        session_id = session.id
+        return {'session_id': session.id, 'outputs': outputs, 'share_state': share_state}
+
+    def operator_finish_applied(self, session, result):
+        """Apply a committed worker result on Kivy's clock, never in the worker."""
+        if session is not self._active_session:
+            return
+        self._share_state = result.get('share_state') if isinstance(result, dict) else None
+        self.last_saved_session_directory = str(session.directory)
         self._active_session = None
         self._session_tmp_directory = None
         self._operator_format_idx = None
         self._capture_serial = 0
         self._apply_pending_layout_reload()
-        return {'session_id': session_id, 'outputs': outputs,
-                'share_state': self._share_state}
 
     def operator_cancel_session(self, session):
         if session is not self._active_session:

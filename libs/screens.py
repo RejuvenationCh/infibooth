@@ -179,14 +179,24 @@ class ScreenMgr(ScreenManager):
         self.current = self.START
         if self.app.FULLSCREEN: Window.fullscreen = True
         Window.bind(on_key_down=self._on_key_down)
+        Window.bind(on_key_up=self._on_key_up)
+        self._operator_keys_down = set()
+
+    def _on_key_up(self, window, keycode, *_args):
+        self._operator_keys_down.discard(keycode)
+        return False
 
     def _on_key_down(self, window, keycode, scancode, codepoint, modifiers):
         # Operator/editor screens own their focus-aware shortcuts; the legacy kiosk
         # ESC-home and global Space behavior must not fire over them.
         if self.current in (self.OPERATOR_WORKSPACE, self.LAYOUT_EDITOR, self.EVENT_EDITOR):
-            if self.current == self.OPERATOR_WORKSPACE and keycode in (13, 32):
-                action = getattr(self.current_screen, 'on_keyboard_action', None)
-                return bool(action and action())
+            if self.current == self.OPERATOR_WORKSPACE and keycode in (13, 32, 114, 27):
+                if keycode in self._operator_keys_down:
+                    return True
+                handled = bool(self.current_screen.handle_key(keycode))
+                if handled:
+                    self._operator_keys_down.add(keycode)
+                return handled
             return False
         if keycode == 27:  # ESC: kiosk keyboard back/home, never quit Kivy.
             if self.current != self.START:

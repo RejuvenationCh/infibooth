@@ -117,7 +117,7 @@ class WorkspaceOverlay(FloatLayout):
                                font_size=sp(13)))
         row = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(8))
         for label, callback, color in actions:
-            row.add_widget(_button(label, callback, color=color, width=dp(150),
+            row.add_widget(_button(label, callback, color=color or SECONDARY, width=dp(150),
                                    size_hint=(1, 1)))
         card.add_widget(row)
         self.add_widget(card)
@@ -132,6 +132,18 @@ class WorkspaceOverlay(FloatLayout):
 
     def close(self):
         self.on_close(self)
+
+    def on_touch_down(self, touch):
+        super().on_touch_down(touch)
+        return True
+
+    def on_touch_move(self, touch):
+        super().on_touch_move(touch)
+        return True
+
+    def on_touch_up(self, touch):
+        super().on_touch_up(touch)
+        return True
 
 
 class CaptureWorkspaceView(BoxLayout):
@@ -320,12 +332,24 @@ class CaptureWorkspaceView(BoxLayout):
                 self.app._operator_selected_event_id = events[0].get('id')
             else:
                 self.event_spinner.text = 'No events'
+            previous = self._current_frame_index()
+            previous_filename = (self._frames[previous].get_filename()
+                                 if 0 <= previous < len(self._frames) else None)
             self._frames = list(getattr(self.app, 'print_formats', []) or [])
-            names = [self._frame_name(template) for template in self._frames]
+            getter = getattr(self.app, 'get_available_format_indices', None)
+            indices = list(getter()) if callable(getter) else list(range(len(self._frames)))
+            indices = [i for i in indices if 0 <= i < len(self._frames)]
+            names = [self._frame_name(self._frames[i]) for i in indices]
+            # Labels may collide; the identity used for capture remains the app index.
+            labels = [f'{name} ({self._frames[i].get_filename()})' if names.count(name) > 1
+                      else name for name, i in zip(names, indices)]
+            self._frame_indices = dict(zip(labels, indices))
+            names = labels
             self.frame_spinner.values = names
             if names:
-                if self.frame_spinner.text not in names:
-                    self.frame_spinner.text = names[0]
+                restored = next((label for label, i in self._frame_indices.items()
+                                 if self._frames[i].get_filename() == previous_filename), None)
+                self.frame_spinner.text = restored or names[0]
             else:
                 self.frame_spinner.text = 'No frames'
         finally:
@@ -342,11 +366,7 @@ class CaptureWorkspaceView(BoxLayout):
         return str(name or os.path.basename(str(template.get_filename())))
 
     def _current_frame_index(self):
-        text = self.frame_spinner.text
-        for index, template in enumerate(self._frames):
-            if self._frame_name(template) == text:
-                return index
-        return -1
+        return getattr(self, '_frame_indices', {}).get(self.frame_spinner.text, -1)
 
     def _current_event(self):
         text = self.event_spinner.text
@@ -399,7 +419,7 @@ class CaptureWorkspaceView(BoxLayout):
             self._set_notice(f'Could not select event: {exc}', error=True)
             self._revert_selection()
             return
-        self._refresh_frame_detail()
+        self._refresh_options()
 
     def _on_frame_changed(self, spinner, text):
         if self._syncing:
@@ -640,6 +660,13 @@ class CaptureWorkspaceView(BoxLayout):
             self._set_notice(f'Retake unavailable: {exc}', error=True)
 
     def _primary(self, *args):
+        try:
+            self._primary_command()
+        except Exception as exc:
+            self._set_notice(f'Action unavailable: {exc}', error=True)
+        self._refresh()
+
+    def _primary_command(self):
         snapshot = self._snapshot()
         controller = self.workspace.controller
         if controller is None:
@@ -673,7 +700,10 @@ class CaptureWorkspaceView(BoxLayout):
             else:
                 controller.capture_next()
             return
-        controller.capture_next()
+        if snapshot.get('mode') == 'auto':
+            controller.start_sequence()
+        else:
+            controller.capture_next()
 
     def _show_live(self):
         snapshot = self._snapshot()
@@ -871,6 +901,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self._capture_view = None
         self._page = 'capture'
         self._editor_return_pending = False
+        self._guard_overlay = None
+        self._pending_action = None
+        self._guard_clock = None
         root = BoxLayout(orientation='vertical', size_hint=(1, 1), pos=(0, 0),
                          size=(Window.width, Window.height), padding=dp(8), spacing=dp(6))
         self.root_layout = root
@@ -928,6 +961,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
     def show_page(self, page):
         if page == self._page and self._content is not None:
             return
+        return self._guard_action(lambda: self._show_page(page))
+
+    def _show_page(self, page):
         if page in ('frames', 'events'):
             self.open_editor(page)
             return
@@ -974,9 +1010,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             button.background_color = PRIMARY if key == self._page else SECONDARY
 
     def open_editor(self, page):
-        if self._capture_view is not None and self._capture_view._session_unfinished():
-            self._capture_view._set_notice('Finish or cancel the current session before leaving.', error=True)
-            return
+        return self._guard_action(lambda: self._open_editor(page))
+
+    def _open_editor(self, page):
         self._editor_return_pending = True
         self.app._operator_return_screen = screens.ScreenMgr.OPERATOR_WORKSPACE
         if page == 'frames':
@@ -1000,8 +1036,100 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self.remove_widget(overlay)
 
     # -- keyboard / close --------------------------------------------------
+    def handle_key(self, keycode):
+        if self._overlays:
+            if keycode == 27:
+                self._overlays[-1].close()
+                return True
+            return False
+        if any((isinstance(widget, TextInput) and widget.focus) or
+               (isinstance(widget, Spinner) and widget.is_open)
+               for widget in self.walk()):
+            return False
+        if self._page != 'capture' or self._capture_view is None:
+            return False
+        if keycode in (13, 32):
+            return self.on_keyboard_action()
+        if keycode == 114 and not self._capture_view.retake_button.disabled:
+            self._capture_view._retake()
+            return True
+        if keycode == 27 and self.has_unfinished_session():
+            self._capture_view._cancel()
+            return True
+        return False
+
+    def has_unfinished_session(self):
+        controller = self.controller
+        return bool(controller is not None and (
+            controller.session is not None or controller.phase not in ('idle', None)))
+
+    def _guard_action(self, action):
+        if not self.has_unfinished_session():
+            action()
+            return True
+        snapshot = self.controller.snapshot()
+        if snapshot.get('phase') in ('saving', 'cancelling') or self._pending_action:
+            self.status_label.text = 'Wait for the current operation to finish before leaving.'
+            return False
+        if self._guard_overlay is not None:
+            return False
+        actions = []
+        if snapshot.get('can_finish') or snapshot.get('can_retry'):
+            actions.append(('Finish session', lambda *_: self._resolve_guard('finish', action), PRIMARY))
+        actions.extend((('Cancel session', lambda *_: self._resolve_guard('cancel', action), DANGER),
+                        ('Stay', lambda *_: self._dismiss_guard(), SECONDARY)))
+        self._guard_overlay = WorkspaceOverlay(
+            'Session in progress',
+            'Finish or cancel this session before leaving. Camera originals are kept.',
+            actions, lambda *_: self._dismiss_guard())
+        self.show_overlay(self._guard_overlay)
+        return False
+
+    def _dismiss_guard(self):
+        if self._guard_overlay is not None:
+            self.remove_overlay(self._guard_overlay)
+            self._guard_overlay = None
+
+    def _resolve_guard(self, command, action):
+        self._dismiss_guard()
+        try:
+            if command == 'cancel':
+                self.controller.cancel()
+            elif self.controller.phase == 'save_error':
+                self.controller.retry_save()
+            else:
+                self.controller.finish()
+        except Exception as exc:
+            self.status_label.text = f'Could not leave session: {exc}'
+            return
+        self._pending_action = action
+        self._guard_clock = Clock.schedule_interval(self._settle_guard, 0.1)
+        self._settle_guard()
+
+    def _settle_guard(self, *_args):
+        if not self._pending_action:
+            return False
+        if not self.has_unfinished_session():
+            action, self._pending_action = self._pending_action, None
+            if self._guard_clock is not None:
+                Clock.unschedule(self._guard_clock)
+                self._guard_clock = None
+            action()
+            return False
+        if self.controller.phase == 'save_error' or (
+                self.controller.phase == 'cancelling' and self.controller.error):
+            self.status_label.text = 'Operation failed; the session is kept. Return to Capture to retry.'
+            self._pending_action = None
+            self._guard_clock = None
+            return False
+        return True
+
     def on_keyboard_action(self):
         if self._page != 'capture' or self._capture_view is None or self._overlays:
+            return False
+        if any((isinstance(widget, TextInput) and widget.focus) or
+               (isinstance(widget, Spinner) and widget.is_open)
+               for widget in self.walk()):
             return False
         snapshot = self._capture_view._snapshot()
         if snapshot.get('busy') or snapshot.get('can_cancel') is False and not snapshot:
@@ -1013,11 +1141,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         return True
 
     def _on_request_close(self, *args):
-        if self._capture_view is not None and self._capture_view._session_unfinished():
-            snapshot = self._capture_view._snapshot()
-            if snapshot.get('phase') == 'saving':
-                self.status_label.text = 'Saving in progress; wait for it to finish before quitting.'
-                return True
-            self._capture_view._cancel()
+        if self.has_unfinished_session():
+            self._guard_action(lambda: self.app.stop())
             return True
         return False

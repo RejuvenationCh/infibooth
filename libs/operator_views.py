@@ -48,12 +48,14 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 import libs.screens as screens
 from libs.kivywidgets import RoundedButton
+from libs.operator_sharing import selected_session_share_status
 
 TEXT_COLOR = (0.93, 0.93, 0.93, 1)
 MUTED_COLOR = (0.70, 0.74, 0.78, 1)
@@ -243,6 +245,8 @@ class SessionsView(BoxLayout):
         self._selected_index = -1
         self._selected_session = None
         self._selected_target = None
+        self.qr_popup = None
+        self._share_modal = None
         self._diagnostics = []
         self._build()
         self.refresh()
@@ -376,6 +380,7 @@ class SessionsView(BoxLayout):
         return rows, diagnostics
 
     def refresh(self):
+        self._dismiss_share_popup()
         self._diagnostics = []
         options = self._event_options()
         current = self.event_filter.text if self.event_filter.text in options else 'All events'
@@ -445,6 +450,7 @@ class SessionsView(BoxLayout):
     def select_row(self, index):
         if not isinstance(index, int) or index < 0 or index >= len(self._rows):
             return
+        self._dismiss_share_popup()
         self._selected_index = index
         self._render_rows()
         row = self._rows[index]
@@ -568,24 +574,56 @@ class SessionsView(BoxLayout):
                 except Exception as exc:
                     return {'available': False, 'label': f'Sharing status unavailable: {_safe_text(exc, 120)}'}
             else:
-                status = None
+                status = selected_session_share_status(self.app, self._selected_session)
+                if status.get('available'):
+                    status['action'] = self._show_selected_share_popup
         if not isinstance(status, dict):
             return {'available': False, 'label': 'Sharing not configured on this booth.'}
         available = bool(status.get('available'))
         label = status.get('label') or ('Sharing available' if available else 'Sharing not configured on this booth.')
         action = status.get('action')
-        return {'available': available, 'label': label, 'action': action if callable(action) else None}
+        return dict(status, available=available, label=label,
+                    action=action if callable(action) else None)
 
     def _refresh_sharing_status(self):
         status = self._share_status()
         self.sharing_label.text = status['label']
         self.share_button.disabled = not (status['available'] and status['action'] is not None)
         self._share_action = status.get('action')
+        if not status['available']:
+            self._dismiss_share_popup()
+
+    def _show_selected_share_popup(self):
+        # Revalidate immediately before revealing a URL, including expiry/revocation
+        # since the row was selected. Never reuse the kiosk's last-session state.
+        state = selected_session_share_status(self.app, self._selected_session)
+        if not state['available']:
+            raise ValueError(state['label'])
+        self._dismiss_share_popup()
+        self.qr_popup = screens.QRCodePopup(
+            share_state=state, on_dismiss=self._dismiss_share_popup)
+        self._share_modal = ModalView(size_hint=(1, 1), auto_dismiss=False,
+                                     background_color=(0, 0, 0, 0))
+        self._share_modal.add_widget(self.qr_popup)
+        self._share_modal.open()
+
+    def _dismiss_share_popup(self, *args):
+        modal = getattr(self, '_share_modal', None)
+        self.qr_popup = None
+        self._share_modal = None
+        if modal is not None:
+            modal.dismiss(animation=False)
+            modal.clear_widgets()
+
+    def on_parent(self, _instance, parent):
+        if parent is None:
+            self._dismiss_share_popup()
 
     def on_share_action(self, *args):
+        self._refresh_sharing_status()
         action = getattr(self, '_share_action', None)
         if not callable(action):
-            self.details_status.text = 'Sharing is not configured on this booth.'
+            self.details_status.text = self.sharing_label.text
             self.details_status.color = ERROR_COLOR
             return False
         try:

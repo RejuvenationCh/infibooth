@@ -1,5 +1,32 @@
 # InfiBooth release / installation notes
 
+## 1.3.1 — operator reliability fixes (2026-10-31)
+
+Repairs the six findings from the independent 70f7838 audit without changing
+framework, library location or layout compatibility:
+
+- Navigation/quit protection follows the controller session across every workspace.
+  In-flight capture cancellation settles before leaving; dirty documents offer
+  Save & quit / Discard & quit / Cancel, including uncommitted field/name edits.
+- Automatic capture resumes correctly after a failed shot; a final capture that
+  completes as the camera disconnects remains reviewable/saveable offline.
+- Finish/retry renders and saves on a worker. The Kivy clock publishes completion;
+  pending saving remains responsive and guarded, with no premature session clear.
+- Existing session-specific sharing/QR is reachable from Sessions. Saved tokens
+  are checked against the authoritative store, expiry/revocation and event/session
+  ownership. Browsing does not create tokens or change manifests.
+- Capture frame choices honor the event's enabled frames and preserve their real
+  app indices through event changes/reloads. Typing and key repeat stay scoped.
+
+The built app, DMG, ZIP, SHA256SUMS and build metadata are produced by the existing
+scripts from the clean code commit; final acceptance and artifact identity are in
+`docs/reviews/operator-reliability-1.3.1.md`. Signing remains local ad-hoc when real
+Developer ID/notarization credentials are unavailable. Do not interpret codesign
+integrity as Gatekeeper approval or as physical-camera acceptance.
+
+Google Drive upload/QR sharing is a recorded future idea and is not implemented.
+No printing/GIF/boomerang/video/AI/sharing-service expansion in this patch.
+
 ## 1.3.0 — operator workspace (built and locally verified 2026-10-31)
 
 Version 1.3.0 is the approved operator-workspace release. `libs/version.py` is the

@@ -290,6 +290,18 @@ def take_all_auto(app, clock, controller):
     return drive_until(app, clock, controller, 'review')
 
 
+def settle_save(controller, clock):
+    assert controller.wait_for_save_worker(3), 'save worker did not settle'
+    clock.advance(0)
+    return controller.snapshot()
+
+
+def finish_and_wait(controller, clock, *, retry=False):
+    state = controller.retry_save() if retry else controller.finish()
+    assert state['phase'] == 'saving'
+    return settle_save(controller, clock)
+
+
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -653,7 +665,7 @@ def test_finish_commits_once_and_clears_only_after_success(controller):
     session = controller.session
     session_id = session.id
 
-    state = controller.finish()
+    state = finish_and_wait(controller, clock)
     assert state['phase'] == 'idle'
     assert state['saved_session_id'] == session_id
     assert state['outputs']
@@ -676,7 +688,7 @@ def test_finish_failure_keeps_session_then_retry_succeeds_without_recapture(cont
     captures_before = len(session.data['captures'])
     app.finish_failures_remaining = 1  # fail before output registration
 
-    state = controller.finish()
+    state = finish_and_wait(controller, clock)
     assert state['phase'] == 'save_error'
     assert state['can_retry'] is True
     assert 'disk-full' in (state['save_error'] or '')
@@ -687,7 +699,7 @@ def test_finish_failure_keeps_session_then_retry_succeeds_without_recapture(cont
     with pytest.raises(OperatorCaptureError):
         controller.finish()  # not a normal finish while in save_error
 
-    state = controller.retry_save()
+    state = finish_and_wait(controller, clock, retry=True)
     assert state['phase'] == 'idle'
     assert state['saved_session_id'] == session.id
     assert app.finish_calls == 2
@@ -703,12 +715,12 @@ def test_finish_partial_failure_retry_registers_one_output(controller):
     app.finish_failures_remaining = 1
     app.finish_failure_stage = 'after_output'
 
-    state = controller.finish()
+    state = finish_and_wait(controller, clock)
     assert state['phase'] == 'save_error'
     session = controller.session
     assert len(session.data['outputs']) == 1  # partial durable output remains
 
-    state = controller.retry_save()
+    state = finish_and_wait(controller, clock, retry=True)
     assert state['phase'] == 'idle'
     assert len(session.data['outputs']) == 1  # deduplicated, exactly one output
     assert session.status == 'completed'
@@ -725,7 +737,7 @@ def test_finish_works_without_camera(controller):
     state = controller.snapshot()
     assert state['camera_ready'] is False
     assert state['can_finish'] is True
-    state = controller.finish()
+    state = finish_and_wait(controller, clock)
     assert state['phase'] == 'idle'
     assert state['saved_session_id']
 
@@ -833,7 +845,7 @@ def test_new_begin_after_finish_resets_saved_session_fields(controller):
     app, clock, controller = controller
     controller.begin(0, mode='auto')
     take_all_auto(app, clock, controller)
-    state = controller.finish()
+    state = finish_and_wait(controller, clock)
     assert state['saved_session_id']
 
     state = controller.begin(0, mode='auto')
@@ -856,3 +868,61 @@ def test_select_source_clear_and_bounds(controller):
     assert state['selected_path']
     controller.select_source(-1)
     assert controller.snapshot()['selected_source'] is None
+
+
+@pytest.mark.parametrize('mode', ['auto', 'manual'])
+def test_final_capture_disconnect_before_poll_still_reaches_review(controller, mode):
+    app, clock, controller = controller
+    controller.begin(0, mode=mode)
+    if mode == 'auto':
+        controller.start_sequence()
+    for source in range(3):
+        if mode == 'manual':
+            controller.capture_next()
+        app.complete_capture()
+        if source == 2:
+            # Manifest registration happened before camera status changed, but the
+            # controller has not consumed the final result yet.
+            app.camera_available = False
+        clock.advance(0.1)
+    state = controller.snapshot()
+    assert state['taken'] == [True, True, True]
+    assert state['phase'] == 'review'
+    assert state['can_finish'] is True
+
+
+def test_timed_out_final_capture_cannot_save_until_native_operation_settles(controller):
+    app, clock, controller = controller
+    controller.begin(0)
+    controller.start_sequence()
+    for _ in range(2):
+        app.complete_capture()
+        clock.advance(0.1)
+    # Registration can precede the native adapter reporting that it has settled.
+    app.complete_capture()
+    app.capture_running = True
+    app.camera_available = False
+    app.CAPTURE_TIMEOUT = 0.2
+    clock.advance(0.3)
+    assert controller.snapshot()['phase'] == 'reconnecting'
+    assert controller.snapshot()['can_finish'] is False
+    with pytest.raises(OperatorCaptureError):
+        controller.finish()
+    app.capture_running = False
+    clock.advance(0.1)
+    assert controller.snapshot()['phase'] == 'review'
+    assert controller.snapshot()['can_finish'] is True
+
+
+def test_failed_offline_retake_keeps_completed_photos_saveable(controller):
+    app, clock, controller = controller
+    controller.begin(0)
+    take_all_auto(app, clock, controller)
+    controller.retake(1)
+    app.camera_available = False
+    app.complete_capture(success=False, error='camera disconnected')
+    clock.advance(0.1)
+    state = controller.snapshot()
+    assert state['source_selection'] == [0, 1, 2]
+    assert state['phase'] == 'review'
+    assert state['can_finish'] is True
