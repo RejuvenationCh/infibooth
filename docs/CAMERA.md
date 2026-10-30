@@ -168,3 +168,15 @@ serialization, in-flight close and stale-result rejection.
 
 Until the physical checks are performed, describe this as "implemented and
 mock-tested; hardware acceptance gate pending", not as verified camera support.
+
+## Physical verification on this Mac (2026-10-30)
+
+Sony ZV-E10 (Control), firmware 2.02, PC Remote, macOS 27 arm64: autodetect, explicit open,
+read-only config, live preview (steady-state ~18.6 fps raw 1024x680; app reduced-decode
+512x340), one camera JPEG still per shutter (3008x2000, ~1.3 s), originals preserved, twice-safe
+close, and a full in-app strip session (3 shots -> 600x1800 render -> session saved -> LAN guest
+page/photo/download all HTTP 200, QR shown on review). Two hardware-only defects were found and
+fixed: a SIGSEGV from SWIG selection proxies outliving their parent lists (commit `64c29fe`) and
+an upside-down preview caused by the legacy 180-degree gPhoto rotation (Sony frames are upright;
+rotation now auto-detected per manufacturer). Details, dimensions and remaining checks:
+`docs/reviews/hardware-zve10.md`.
