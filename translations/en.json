@@ -130,5 +130,15 @@
   "diagnostic.printer_reason_toner_empty": "Toner empty",
   "diagnostic.printer_reason_not_accepting_jobs": "Not accepting print jobs",
   "diagnostic.printer_reason_stopped": "Printer stopped",
-  "diagnostic.printer_reason_unavailable": "Printer unavailable"
+  "diagnostic.printer_reason_unavailable": "Printer unavailable",
+  "share.title": "SHARE YOUR PHOTO",
+  "qr.local_network": "LOCAL NETWORK — SAME WI-FI ONLY",
+  "qr.public_link": "PUBLIC LINK — WORKS ANYWHERE",
+  "qr.copy_link": "COPY LINK",
+  "qr.link_copied": "LINK COPIED",
+  "qr.unavailable": "The guest download link is unavailable. Ask an operator to check sharing settings.",
+  "qr.not_configured": "SHARING NOT CONFIGURED",
+  "qr.no_link": "No link to copy",
+  "share.error": "Unable to prepare the guest link.",
+  "share.waiting_save": "Saving the photo before sharing..."
 }

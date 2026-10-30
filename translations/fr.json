@@ -130,5 +130,15 @@
   "diagnostic.printer_reason_toner_empty": "Toner épuisé",
   "diagnostic.printer_reason_not_accepting_jobs": "N'accepte plus les impressions",
   "diagnostic.printer_reason_stopped": "Imprimante arrêtée",
-  "diagnostic.printer_reason_unavailable": "Imprimante indisponible"
+  "diagnostic.printer_reason_unavailable": "Imprimante indisponible",
+  "share.title": "PARTAGEZ VOTRE PHOTO",
+  "qr.local_network": "RÉSEAU LOCAL — MÊME WI-FI UNIQUEMENT",
+  "qr.public_link": "LIEN PUBLIC — ACCESSIBLE PARTOUT",
+  "qr.copy_link": "COPIER LE LIEN",
+  "qr.link_copied": "LIEN COPIÉ",
+  "qr.unavailable": "Le lien de téléchargement invité est indisponible. Demandez à un opérateur de vérifier les réglages de partage.",
+  "qr.not_configured": "PARTAGE NON CONFIGURÉ",
+  "qr.no_link": "Aucun lien à copier",
+  "share.error": "Impossible de préparer le lien invité.",
+  "share.waiting_save": "Enregistrement de la photo avant le partage..."
 }

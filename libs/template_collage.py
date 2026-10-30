@@ -70,6 +70,10 @@ class TemplateCollage:
     def get_description(self):
         """Return the template description."""
         return self._description
+
+    def get_filename(self):
+        """Return the template file name used by event settings (e.g. strip.json)."""
+        return os.path.basename(self._template_path)
     
     def get_photos_required(self):
         """Return the number of photos required."""

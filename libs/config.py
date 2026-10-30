@@ -92,7 +92,82 @@ class Config:
         return self._get_boolean(('StartScreen',), 'SHOW_INSTRUCTIONS', fallback=DEFAULT_STARTSCREEN_SHOW_INSTRUCTIONS)
 
     def get_web_port(self):
-        return 5000
+        try:
+            port = self._get_int(('Sharing',), 'PORT', fallback=5000)
+        except ValueError:
+            return 5000
+        return port if 1 <= port <= 65535 else 5000
+
+    def get_camera_settings(self):
+        """Explicit camera selection passed to DeviceUtils on every construction path."""
+        from libs.camera_settings import CameraSettings
+        backend = self._get_string(('Camera',), 'BACKEND', fallback='auto').strip().lower() or 'auto'
+        if backend not in ('auto', 'gphoto2', 'opencv', 'picamera2'):
+            raise ValueError(
+                f'Invalid [Camera] BACKEND={backend!r}; expected auto, gphoto2, opencv or picamera2'
+            )
+        model = self._get_string(('Camera',), 'MODEL', fallback='').strip() or None
+        port = self._get_string(('Camera',), 'PORT', fallback='').strip() or None
+        try:
+            opencv_index = int(self._get_string(('Camera',), 'OPENCV_INDEX', fallback='-1').strip() or -1)
+        except ValueError as exc:
+            raise ValueError('[Camera] OPENCV_INDEX must be an integer (-1 for automatic)') from exc
+        if opencv_index < -1:
+            raise ValueError('[Camera] OPENCV_INDEX must be -1 or greater')
+        return CameraSettings(backend=backend, model=model, port=port, opencv_index=opencv_index)
+
+    def get_sharing_mode(self):
+        mode = self._get_string(('Sharing',), 'MODE', fallback='auto').strip().lower() or 'auto'
+        if mode not in ('auto', 'lan', 'hotspot'):
+            raise ValueError(f'Invalid [Sharing] MODE={mode!r}; expected auto, lan or hotspot')
+        return mode
+
+    def get_share_base_url(self):
+        """Explicit public base URL (works off the venue LAN when configured)."""
+        return self._get_string(('Sharing',), 'BASE_URL', fallback='').strip() or None
+
+    def get_public_gallery(self):
+        return self._get_boolean(('Sharing',), 'PUBLIC_GALLERY', fallback=False)
+
+    def get_share_token_ttl_hours(self):
+        return max(1, self._get_int(('Sharing',), 'TOKEN_TTL_HOURS', fallback=24))
+
+    def get_whatsapp_enabled(self):
+        return self._get_boolean(('Sharing',), 'WHATSAPP_ENABLED', fallback=True)
+
+    def get_email_enabled(self):
+        return self._get_boolean(('Sharing',), 'EMAIL_ENABLED', fallback=False)
+
+    def get_email_settings(self):
+        """SMTP settings; the password is read from the environment variable named here."""
+        return {
+            'enabled': self.get_email_enabled(),
+            'host': self._get_string(('Sharing',), 'SMTP_HOST', fallback='').strip(),
+            'port': self._get_int(('Sharing',), 'SMTP_PORT', fallback=587),
+            'user': self._get_string(('Sharing',), 'SMTP_USER', fallback='').strip(),
+            'password_env': self._get_string(
+                ('Sharing',), 'SMTP_PASSWORD_ENV', fallback='PHOTOBOOTH_SMTP_PASSWORD'
+            ).strip(),
+            'from_address': self._get_string(('Sharing',), 'EMAIL_FROM', fallback='').strip(),
+        }
+
+    def get_public_upload_settings(self):
+        return {
+            'upload_url': self._get_string(('Sharing',), 'PUBLIC_UPLOAD_URL', fallback='').strip() or None,
+            'token_env': self._get_string(
+                ('Sharing',), 'PUBLIC_UPLOAD_TOKEN_ENV', fallback='PHOTOBOOTH_UPLOAD_TOKEN'
+            ).strip(),
+        }
+
+    def get_events_directory(self):
+        directory = self._get_string(('Events',), 'DATA_DIRECTORY', fallback='./DCIM/events')
+        path = Path(directory).expanduser()
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        return str(path.resolve())
+
+    def get_active_event_override(self):
+        return self._get_string(('Events',), 'ACTIVE_EVENT', fallback='').strip() or None
 
     def get_countdown(self):
         return self._get_int(('Capture', 'Picture'), 'COUNTDOWN', fallback=5)

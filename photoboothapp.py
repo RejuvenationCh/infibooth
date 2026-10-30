@@ -150,6 +150,19 @@ class PhotoboothApp(App):
             Logger.error('No templates found in templates/ directory!')
             raise Exception('No templates found. Please ensure template JSON files exist in the templates/ directory.')
 
+        # Event / session / sharing integration state. Stores are attached once their
+        # modules are available; helpers below tolerate the unconfigured state.
+        self.active_event = None
+        self.event_store = None
+        self.session_store = None
+        self.guest_access = None
+        self.delivery_outbox = None
+        self.delivery_worker = None
+        self._camera_settings = None
+        self._active_session = None
+        self._capture_serial = 0
+        self._share_state = None
+
         # Create required directories
         self.tmp_directory = os.path.join(self.DCIM_DIRECTORY, 'tmp')
         self.save_directory = os.path.join(self.DCIM_DIRECTORY, 'save')
@@ -289,6 +302,59 @@ class PhotoboothApp(App):
     def get_format_aspect_ratio(self, format_idx):
         """Get the aspect ratio (width/height) for the given format."""
         return self.print_formats[format_idx].get_aspect_ratio()
+
+    def get_event_branding(self):
+        """Branding for the active event; empty title means use the default label."""
+        branding = (getattr(self, 'active_event', None) or {}).get('branding') or {}
+        return {
+            'title': str(branding.get('title') or '').strip() or None,
+            'subtitle': str(branding.get('subtitle') or '').strip() or None,
+            'accent_color': branding.get('accent_color'),
+        }
+
+    def get_available_format_indices(self):
+        """Layout indices enabled for the active event (all templates when unset)."""
+        formats = getattr(self, 'print_formats', []) or []
+        all_indices = list(range(len(formats)))
+        event = getattr(self, 'active_event', None) or {}
+        enabled = (event.get('settings') or {}).get('templates') or []
+        if not enabled:
+            return all_indices
+        by_filename = {}
+        for idx, fmt in enumerate(formats):
+            getter = getattr(fmt, 'get_filename', None)
+            filename = getter() if callable(getter) else ''
+            if not filename:
+                filename = os.path.basename(getattr(fmt, '_template_path', '') or '')
+            if filename:
+                by_filename[filename] = idx
+        indices = [by_filename[name] for name in enabled if name in by_filename]
+        missing = [name for name in enabled if name not in by_filename]
+        if missing:
+            Logger.warning('PhotoboothApp: event templates not found, ignoring: %s', missing)
+        return indices or all_indices
+
+    def get_share_state(self):
+        """Guest link state for the review/share popup; never fake a configured link."""
+        state = getattr(self, '_share_state', None)
+        if state:
+            return dict(state)
+        return {
+            'url': None,
+            'kind': 'unconfigured',
+            'session_id': None,
+            'reason': self.t('qr.unavailable'),
+        }
+
+    def _build_devices(self):
+        """Single construction path so camera selection is preserved everywhere."""
+        return DeviceUtils(
+            printer_name=self.PRINTER,
+            zoom=self.CALIBRATION,
+            dslr_liveview_params=self._dslr_liveview_params,
+            dslr_capture_params=self._dslr_capture_params,
+            camera_settings=getattr(self, '_camera_settings', None),
+        )
 
     def _log_disk_space(self, context):
         try:

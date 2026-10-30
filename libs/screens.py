@@ -22,6 +22,7 @@ from kivy.core.image import Image as CoreImage
 from libs.kivywidgets import *
 from libs.file_utils import FileUtils
 from libs.device_utils import PrinterStatusError
+from libs.qr_utils import build_qr_png
 
 # Font sizes as fractions of min(Window.width, Window.height) — DPI-independent and
 # orientation-independent: the shortest side is always the binding constraint so fonts
@@ -297,8 +298,9 @@ class StartScreen(BackgroundScreen):
                 pos_hint=title_pos_hint,
             ))
 
+        branding = app.get_event_branding()
         start = BreezyBorderedLabel(
-            text=app.t('start.title'),
+            text=branding.get('title') or app.t('start.title'),
             color=label_color,
             border_color=label_color,
             border_width=Window.height * 0.006,
@@ -310,6 +312,20 @@ class StartScreen(BackgroundScreen):
         # BreezyBorderedLabel.on_size() recomputes font_size from width — no wh_bind needed
         overlay_layout.add_widget(start)
         self.start_label = start
+
+        if branding.get('subtitle'):
+            subtitle = Label(
+                text=branding['subtitle'],
+                color=label_color,
+                font_size=SMALL_FONT(),
+                halign='center',
+                valign='middle',
+                size_hint=(0.7, 0.07),
+                pos_hint={'x': 0.15, 'y': 0.29},
+            )
+            subtitle.bind(size=subtitle.setter('text_size'))
+            wh_bind(subtitle, 'font_size', SMALL_FONT)
+            overlay_layout.add_widget(subtitle)
 
         # Instructions
         instructions = PulsingLabel(
@@ -379,8 +395,6 @@ class StartScreen(BackgroundScreen):
         else:
             self.app.clear_pending_photo_error()
             self.app.purge_tmp()
-            if self.app.SHARE:
-                QRCodePopup.preload_async()
 
     def on_exit(self, kwargs={}):
         Logger.info('StartScreen: on_exit().')
@@ -772,10 +786,9 @@ class SelectFormatScreen(ColorScreen):
         grid_container.add_widget(self.cards_grid)
         scroll_view.add_widget(grid_container)
 
-        # Build format cards
+        # Build format cards from the active event's enabled layouts.
         self.format_cards = []
-        max_cards = min(3, len(self.app.print_formats))
-        for format_idx in range(max_cards):
+        for format_idx in self.app.get_available_format_indices():
             card = self._create_format_card(format_idx)
             self.cards_grid.add_widget(card)
             self.format_cards.append(card)
@@ -2516,8 +2529,6 @@ class ReviewScreen(ColorScreen):
         self._load_preview_async(FileUtils.get_small_path(self.app.get_collage()))
         if not single_photo:
             self._save_collage()
-        if self.app.SHARE:
-            QRCodePopup.preload_async()
 
     def _save_collage(self):
         if not self._save_started:
@@ -2602,7 +2613,7 @@ class ReviewScreen(ColorScreen):
         self._save_collage()
         if hasattr(self, 'qr_popup') and self.qr_popup.parent:
             return
-        self.qr_popup = QRCodePopup(on_dismiss=self._dismiss_qr_popup)
+        self.qr_popup = QRCodePopup(share_state=self.app.get_share_state(), on_dismiss=self._dismiss_qr_popup)
         self.layout.add_widget(self.qr_popup)
 
     def _dismiss_print_popup(self):
@@ -2827,180 +2838,207 @@ class CopyingScreen(ColorScreen):
             self.progress.text = str(kwargs.get('error') or self.app.t('copying.error_unknown'))
 
 class QRCodePopup(FloatLayout):
-    """Popup overlay to show QR code."""
-    
-    # Class-level cache for QR code texture (shared across all instances)
-    _qr_texture_cache = None
-    _qr_png_cache = None
-    _qr_generating = False
+    """Popup overlay showing the session-scoped download QR and copyable link.
+
+    The QR payload is the guest link for the session that was just saved; the popup
+    labels it honestly as a local-network or configured public link, and shows an
+    explicit unavailable state when no share URL can be built.
+    """
+
+    # Class-level cache keyed by payload so repeated popups never regenerate the QR.
+    _texture_cache = {}
+    _png_cache = {}
+    _inflight = set()
 
     @classmethod
-    def preload(cls):
-        """Build the QR texture on the UI thread if async preload did not finish yet."""
-        if cls._qr_texture_cache is not None:
+    def preload_async(cls, payload):
+        if not payload or payload in cls._texture_cache or payload in cls._inflight:
             return
-
-        if cls._qr_png_cache is not None:
-            started_at = time.monotonic()
-            cls._cache_texture_from_png(cls._qr_png_cache)
-            Logger.info('QRCodePopup: QR texture cached in %.2fs', time.monotonic() - started_at)
-            return
-
-        cls.preload_async()
-
-    @classmethod
-    def preload_async(cls):
-        """Generate QR PNG in a worker, then create the Kivy texture on the UI thread."""
-        if cls._qr_texture_cache is not None or cls._qr_generating:
-            return
-
-        cls._qr_generating = True
+        cls._inflight.add(payload)
 
         def generate_png():
             started_at = time.monotonic()
             try:
-                png = cls._build_qr_png()
+                png = build_qr_png(payload)
             except Exception as exc:
-                cls._qr_generating = False
+                cls._inflight.discard(payload)
                 Logger.error('QRCodePopup: QR async generation failed: %s', exc)
                 return
 
             def cache_on_main(dt):
-                cls._qr_png_cache = png
-                cls._cache_texture_from_png(png)
-                cls._qr_generating = False
-                Logger.info('QRCodePopup: QR code generated and cached in %.2fs', time.monotonic() - started_at)
+                cls._png_cache[payload] = png
+                cls._texture_cache[payload] = cls._png_to_texture(png)
+                cls._inflight.discard(payload)
+                Logger.info('QRCodePopup: QR generated in %.2fs', time.monotonic() - started_at)
 
             Clock.schedule_once(cache_on_main, 0)
 
         threading.Thread(target=generate_png, name='photobooth-qr-preload', daemon=True).start()
 
     @classmethod
-    def _build_qr_png(cls):
-        import qrcode
+    def _png_to_texture(cls, png):
+        return CoreImage(io.BytesIO(png), ext='png').texture
 
-        wifi_qr_data = "WIFI:T:nopass;S:PhotoBooth;P:;H:false;;"
-
-        qr = qrcode.QRCode(
-            version=1,
-            error_correction=qrcode.constants.ERROR_CORRECT_L,
-            box_size=10,
-            border=4,
-        )
-        qr.add_data(wifi_qr_data)
-        qr.make(fit=True)
-
-        img = qr.make_image(fill_color="black", back_color="white")
-        buf = io.BytesIO()
-        img.save(buf, format='PNG')
-        return buf.getvalue()
-
-    @classmethod
-    def _cache_texture_from_png(cls, png):
-        buf = io.BytesIO(png)
-        core_image = CoreImage(buf, ext='png')
-        cls._qr_texture_cache = core_image.texture
-    
-    def __init__(self, on_dismiss=None, **kwargs):
+    def __init__(self, share_state=None, on_dismiss=None, **kwargs):
         super(QRCodePopup, self).__init__(**kwargs)
         self.on_dismiss = on_dismiss
         self._close_scheduled = False
         self._translator = self._resolve_translator(on_dismiss)
-        
-        # Semi-transparent overlay
+        self._share_state = dict(share_state or {})
+        self._url = self._share_state.get('url')
+
         with self.canvas.before:
             Color(0, 0, 0, 0.8)
             self.bg_rect = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
-        
+
         from kivy.graphics import RoundedRectangle
 
-        # Card uses size_hint so it reflows automatically on Window resize.
-        # Portrait hint: 60% wide, 85% tall — FloatLayout centers it via pos_hint.
         self.card = BoxLayout(
             orientation='vertical',
-            size_hint=(0.6, 0.85),
+            size_hint=(0.62, 0.88),
             pos_hint={'center_x': 0.5, 'center_y': 0.5},
-            padding=Window.height * 0.03,
-            spacing=Window.height * 0.015,
+            padding=Window.height * 0.025,
+            spacing=Window.height * 0.012,
         )
         with self.card.canvas.before:
             Color(1, 1, 1, 1)
             self.card_rect = RoundedRectangle(pos=self.card.pos, size=self.card.size, radius=[Window.height * 0.022])
         self.card.bind(pos=self._update_card, size=self._update_card)
 
-        scan_label = ResizeLabel(
-            text=self._t('qr.scan', 'SCAN ME'),
-            size_hint=(1, 0.1),
-            wh_fraction=0.055,
-            bold=True,
-            color=(0, 0, 0, 1),
-            halign='center',
-            valign='middle',
-        )
-        self.card.add_widget(scan_label)
-
-        # QR Code image fills remaining space
-        self.qr_image = Image(
-            size_hint=(1, 1),
-            fit_mode='contain',
-        )
-        self.card.add_widget(self.qr_image)
-
-        hint_label = ResizeLabel(
-            text=self._t('qr.hint', 'Go to http://192.168.4.1'),
+        title = ResizeLabel(
+            text=self._t('share.title', 'SHARE YOUR PHOTO'),
             size_hint=(1, 0.08),
-            wh_fraction=0.022,
+            wh_fraction=0.045,
             bold=True,
             color=(0, 0, 0, 1),
             halign='center',
             valign='middle',
         )
-        self.card.add_widget(hint_label)
+        self.card.add_widget(title)
+
+        kind = self._share_state.get('kind')
+        if self._url and kind == 'public':
+            kind_text = self._t('qr.public_link', 'PUBLIC LINK — WORKS ANYWHERE')
+            kind_color = (0.14, 0.45, 0.24, 1)
+        elif self._url:
+            kind_text = self._t('qr.local_network', 'LOCAL NETWORK — SAME WI-FI ONLY')
+            kind_color = (0.62, 0.45, 0.1, 1)
+        else:
+            kind_text = self._t('qr.not_configured', 'SHARING NOT CONFIGURED')
+            kind_color = (0.55, 0.18, 0.16, 1)
+        kind_label = ResizeLabel(
+            text=kind_text,
+            size_hint=(1, 0.05),
+            wh_fraction=0.021,
+            bold=True,
+            color=kind_color,
+            halign='center',
+            valign='middle',
+        )
+        self.card.add_widget(kind_label)
+
+        if self._url:
+            self.qr_image = Image(size_hint=(1, 1), fit_mode='contain')
+            self.card.add_widget(self.qr_image)
+            self._render_qr(self._url)
+        else:
+            self.qr_image = None
+            unavailable = ResizeLabel(
+                text=self._share_state.get('reason') or self._t(
+                    'qr.unavailable',
+                    'The guest download link is unavailable. Ask an operator to check sharing settings.',
+                ),
+                size_hint=(1, 1),
+                wh_fraction=0.024,
+                color=(0.25, 0.25, 0.25, 1),
+                halign='center',
+                valign='middle',
+            )
+            unavailable.bind(size=unavailable.setter('text_size'))
+            self.card.add_widget(unavailable)
+
+        self.hint_label = ResizeLabel(
+            text=self._url or self._t('qr.no_link', 'No link to copy'),
+            size_hint=(1, 0.10),
+            wh_fraction=0.019,
+            color=(0.2, 0.2, 0.2, 1),
+            halign='center',
+            valign='middle',
+        )
+        self.hint_label.bind(size=self.hint_label.setter('text_size'))
+        self.card.add_widget(self.hint_label)
+
+        if self._url:
+            self.btn_copy = make_icon_text_button(
+                icon=ICON_QRCODE,
+                text=self._t('qr.copy_link', 'COPY LINK'),
+                size_hint=(1, 0.11),
+                icon_font=ICON_TTF,
+                icon_font_size_fraction=0.034,
+                text_font_size_fraction=0.027,
+                bgcolor=SHARE_COLOR,
+                on_release=self._copy_link,
+            )
+            self.card.add_widget(self.btn_copy)
 
         btn_close = make_icon_button(
             ICON_CANCEL,
-            size=0.10,
+            size=0.09,
             pos_hint={'center_x': 0.5, 'center_y': 0.5},
             font=ICON_TTF,
-            font_size_fraction=0.055,
+            font_size_fraction=0.05,
             bgcolor=CANCEL_COLOR,
-            on_release=self._close
+            on_release=self._close,
         )
-        # Wrap in a fixed-height anchor so the button doesn't stretch
-        btn_container = AnchorLayout(
-            size_hint=(1, 0.15),
-            anchor_x='center',
-            anchor_y='center',
-        )
+        btn_container = AnchorLayout(size_hint=(1, 0.13), anchor_x='center', anchor_y='center')
         btn_container.add_widget(btn_close)
         self.card.add_widget(btn_container)
 
         self.add_widget(self.card)
-        self._generate_qr_code()
-    
+
+    def _render_qr(self, payload):
+        cached = QRCodePopup._texture_cache.get(payload)
+        if cached is not None:
+            self.qr_image.texture = cached
+            return
+        QRCodePopup.preload_async(payload)
+        Clock.schedule_interval(self._poll_qr, 0.1)
+
+    def _poll_qr(self, dt):
+        if not self.parent or self._url is None:
+            return False
+        texture = QRCodePopup._texture_cache.get(self._url)
+        if texture is not None:
+            self.qr_image.texture = texture
+            return False
+        return True
+
+    def _copy_link(self, obj):
+        if not self._url:
+            return
+        try:
+            from kivy.core.clipboard import Clipboard
+            Clipboard.copy(self._url)
+        except Exception as exc:
+            Logger.warning('QRCodePopup: could not copy link: %s', exc)
+            return
+        if getattr(self, 'btn_copy', None) is not None:
+            self.btn_copy.text = self._t('qr.link_copied', 'LINK COPIED')
+
     def on_touch_down(self, touch):
         """Block all touch events from reaching widgets below the popup."""
-        # Only allow touches on the card to be processed
         if self.card.collide_point(*touch.pos):
             return super(QRCodePopup, self).on_touch_down(touch)
-        # Block all other touches
         return True
-    
+
     def _update_bg(self, *args):
         self.bg_rect.pos = self.pos
         self.bg_rect.size = self.size
-    
+
     def _update_card(self, instance, *args):
         self.card_rect.pos = instance.pos
         self.card_rect.size = instance.size
-    
-    def _generate_qr_code(self):
-        """Generate WiFi QR code with caching for better performance."""
-        QRCodePopup.preload()
-        if QRCodePopup._qr_texture_cache is not None:
-            self.qr_image.texture = QRCodePopup._qr_texture_cache
-            Logger.info('QRCodePopup: Using cached QR code')
 
     def _resolve_translator(self, on_dismiss):
         owner = getattr(on_dismiss, '__self__', None)
@@ -3011,7 +3049,7 @@ class QRCodePopup(FloatLayout):
         if callable(self._translator):
             return self._translator(key, default=default, **kwargs)
         return default if default is not None else key
-    
+
     def _close(self, obj):
         if not isinstance(obj.last_touch, MouseMotionEvent): return
         if self._close_scheduled:
