@@ -36,6 +36,9 @@ def png_data_uri(encoded):
 
 def v2_template(name='My Layout', page=(600, 1800)):
     width, height = page
+    margin = max(10, min(width, height) // 20)
+    slot_width = width - (2 * margin)
+    slot_height = max(50, (height - (3 * margin)) // 2)
     return {
         'schema_version': 2,
         'name': name,
@@ -43,18 +46,18 @@ def v2_template(name='My Layout', page=(600, 1800)):
         'page': {'width': width, 'height': height},
         'photos': [
             {
-                'x': 30,
-                'y': 30,
-                'width': width - 60,
-                'height': 520,
+                'x': margin,
+                'y': margin,
+                'width': slot_width,
+                'height': slot_height,
                 'source': 0,
                 'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0},
             },
             {
-                'x': 30,
-                'y': 600,
-                'width': width - 60,
-                'height': 520,
+                'x': margin,
+                'y': (2 * margin) + slot_height,
+                'width': slot_width,
+                'height': slot_height,
                 'source': 1,
                 'crop': {'x': 0.25, 'y': 0.75, 'zoom': 1.5},
             },
@@ -379,3 +382,33 @@ def test_start_screen_background_upload_uses_writable_data_root(tmp_path, monkey
 
     server._delete_start_screen_background_upload()
     assert not uploaded_path.exists()
+
+
+def test_preview_honours_repeated_sources_and_crop_centre(tmp_path):
+    """The server render (same assemble path as the booth) reflects v2 fields."""
+    server, _ = make_server(tmp_path)
+    client = server.app.test_client()
+    login(client)
+    layout = v2_template(page=(300, 400))
+    margin = 10
+    slot_width = 280
+    slot_height = 110
+    layout['photos'] = [
+        {'x': margin, 'y': margin, 'width': slot_width, 'height': slot_height,
+         'source': 0, 'crop': {'x': 0.1, 'y': 0.5, 'zoom': 1.0}},
+        {'x': margin, 'y': 130, 'width': slot_width, 'height': slot_height,
+         'source': 1, 'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0}},
+        {'x': margin, 'y': 250, 'width': slot_width, 'height': slot_height,
+         'source': 0, 'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0}},
+    ]
+
+    first = client.post('/api/templates/preview', json={'template': layout})
+    assert first.status_code == 200, first.get_json()
+    image = decode_png(first)
+    assert image.shape[0] == 400
+    assert image.shape[1] == 300
+
+    layout['photos'][0]['crop'] = {'x': 0.9, 'y': 0.5, 'zoom': 2.0}
+    second = client.post('/api/templates/preview', json={'template': layout})
+    assert second.status_code == 200
+    assert second.get_data() != first.get_data(), 'crop/zoom change must alter the server render'
