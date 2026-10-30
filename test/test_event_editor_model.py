@@ -852,3 +852,191 @@ def test_preflight_layered_v3_missing_referenced_artwork(tmp_path):
 
     assert any(issue['code'] == 'layout_artwork_missing' for issue in result['issues'])
     assert result['can_launch'] is False
+
+
+# ---------------------------------------------------------------------------
+# audit #2/#3 regressions: Edit Layout target + pending event form edits
+# ---------------------------------------------------------------------------
+
+def test_resolve_edit_layout_target_handles_missing_layouts():
+    from libs.event_editor import resolve_edit_layout_target
+
+    assert resolve_edit_layout_target({'settings': {'templates': []}}, None) == (None, None)
+    assert resolve_edit_layout_target({'settings': {}}, None) == (None, None)
+    assert resolve_edit_layout_target({'settings': {'templates': None}}, None) == (None, None)
+    assert resolve_edit_layout_target(None, None) == (
+        None, 'Select or create an event before editing its layout.')
+    assert resolve_edit_layout_target(
+        {'settings': {'templates': ['one.json', 'two.json']}}, None) == ('one.json', None)
+    assert resolve_edit_layout_target(
+        {'settings': {'templates': ['one.json']}}, 'two.json') == ('two.json', None)
+    # A malformed templates value must not raise (the audited crash path).
+    assert resolve_edit_layout_target({'settings': {'templates': 'not-a-list'}}, None) == (None, None)
+
+
+def _require_widget_checks():
+    import os
+
+    if os.environ.get('PHOTOBOOTH_KIVY_WIDGET_TESTS') != '1':
+        pytest.skip('set PHOTOBOOTH_KIVY_WIDGET_TESTS=1 to run the real Kivy widget checks')
+    os.environ.setdefault('KIVY_NO_FILELOG', '1')
+    os.environ.setdefault('KIVY_NO_ARGS', '1')
+
+
+def make_event_screen(tmp_path, layouts=('one.json',), event_name='Widget event',
+                      templates=('one.json',)):
+    """Create a real EventEditorScreen over a disposable EventStore/templates dir."""
+    _require_widget_checks()
+    templates_dir = Path(tmp_path) / 'templates'
+    templates_dir.mkdir(parents=True, exist_ok=True)
+    for filename in layouts:
+        write_layout(templates_dir, filename, v2_layout(filename))
+    store = EventStore(Path(tmp_path) / 'events')
+    event = store.create_event(event_name, settings={'templates': list(templates)})
+
+    from libs.event_editor import EventEditorScreen
+
+    class FakeApp:
+        def __init__(self):
+            self.event_store = store
+            self.last_transition = None
+            self.active_session = None
+
+        def transition_to(self, name, **kwargs):
+            self.last_transition = name
+
+    app = FakeApp()
+    screen = EventEditorScreen(app, templates_dir=templates_dir)
+    screen.model.select_event(event['id'])
+    screen._refresh_all()
+    return screen, store, event, templates_dir
+
+
+def test_edit_layout_without_assigned_layout_does_not_crash(tmp_path):
+    _require_widget_checks()
+    templates_dir = Path(tmp_path) / 'templates'
+    templates_dir.mkdir(parents=True, exist_ok=True)
+    store = EventStore(Path(tmp_path) / 'events')
+    event = store.create_event('New event without layout', settings={'templates': []})
+
+    from libs.event_editor import EventEditorScreen
+
+    class FakeApp:
+        def __init__(self):
+            self.event_store = store
+            self.last_transition = None
+
+        def transition_to(self, name, **kwargs):
+            self.last_transition = name
+
+    screen = EventEditorScreen(FakeApp(), templates_dir=templates_dir)
+    calls = []
+    screen.edit_layout_callback = lambda filename: calls.append(filename)
+    try:
+        screen.model.select_event(event['id'])
+        screen._refresh_all()
+        screen.on_edit_layout()  # audited AttributeError path
+    finally:
+        screen.on_exit()
+
+    assert calls == [None], 'a new event with no layout must request a blank editor'
+    assert 'new layout' in screen.status_label.text.lower()
+    assert 'not configured' not in screen.status_label.text.lower()
+
+
+def test_edit_layout_preserves_pending_timing_and_branding(tmp_path):
+    screen, store, event, _ = make_event_screen(tmp_path)
+    calls = []
+    screen.edit_layout_callback = lambda filename: calls.append(filename)
+    try:
+        screen.timing_inputs['countdown_first'].text = '11'
+        screen.branding_inputs['title'].text = 'Pending title'
+        assert screen.has_unsaved_changes() is True
+
+        screen.on_edit_layout()
+
+        assert calls == ['one.json']
+        assert screen.model.draft['settings']['countdown_first'] == 11
+        assert screen.model.draft['branding']['title'] == 'Pending title'
+        assert screen.model.dirty is True
+
+        # Simulate the layout-editor round trip (screen exit -> re-entry).
+        screen.on_exit()
+        screen.on_entry()
+
+        assert screen.timing_inputs['countdown_first'].text == '11'
+        assert screen.branding_inputs['title'].text == 'Pending title'
+        assert screen.model.draft['settings']['countdown_first'] == 11
+        assert screen.has_unsaved_changes() is True
+    finally:
+        screen.on_exit()
+
+
+def test_edit_layout_invalid_field_blocks_navigation_without_data_loss(tmp_path):
+    screen, store, event, _ = make_event_screen(tmp_path)
+    calls = []
+    screen.edit_layout_callback = lambda filename: calls.append(filename)
+    try:
+        before = copy.deepcopy(screen.model.draft)
+        screen.timing_inputs['countdown_first'].text = 'not-a-number'
+
+        screen.on_edit_layout()
+
+        assert calls == [], 'invalid pending input must not navigate away'
+        assert 'whole number' in screen.status_label.text.lower()
+        assert screen.model.draft == before
+        assert screen.timing_inputs['countdown_first'].text == 'not-a-number'
+        assert store.get_event(event['id']) == before
+    finally:
+        screen.on_exit()
+
+
+def test_rename_persists_pending_settings_without_loss(tmp_path):
+    screen, store, event, _ = make_event_screen(tmp_path)
+    try:
+        screen.timing_inputs['countdown_first'].text = '11'
+        screen.branding_inputs['title'].text = 'Pending title'
+        screen.name_input.text = 'Renamed widget event'
+
+        screen.on_rename_event()
+
+        stored = store.get_event(event['id'])
+        assert stored['name'] == 'Renamed widget event'
+        assert stored['settings']['countdown_first'] == 11
+        assert stored['branding']['title'] == 'Pending title'
+        assert screen.model.dirty is False
+    finally:
+        screen.on_exit()
+
+
+def test_duplicate_persists_pending_settings_in_the_copy(tmp_path):
+    screen, store, event, _ = make_event_screen(tmp_path)
+    try:
+        screen.timing_inputs['countdown_first'].text = '11'
+        screen.branding_inputs['title'].text = 'Pending title'
+
+        screen.on_duplicate_event()
+
+        duplicate_id = screen.model.current_event_id
+        assert duplicate_id != event['id']
+        duplicate = store.get_event(duplicate_id)
+        assert duplicate['settings']['countdown_first'] == 11
+        assert duplicate['branding']['title'] == 'Pending title'
+        assert store.get_event(event['id'])['settings']['countdown_first'] == 11
+    finally:
+        screen.on_exit()
+
+
+def test_new_event_with_dirty_form_requires_confirmation(tmp_path):
+    screen, store, event, _ = make_event_screen(tmp_path)
+    try:
+        screen.timing_inputs['countdown_first'].text = '11'
+        before_events = len(store.list_events())
+
+        screen.on_new_event()
+
+        assert len(store.list_events()) == before_events, 'dirty form must not silently create a new event'
+        assert screen._overlays, 'the existing unsaved-change confirmation should be shown'
+        assert screen.model.draft['settings']['countdown_first'] == 11
+    finally:
+        screen.on_exit()

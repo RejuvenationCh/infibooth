@@ -593,6 +593,12 @@ class EventEditorScreen(screens.ColorScreen):
         self._confirm_if_unsaved(lambda: self._select_event(event_id))
 
     def on_new_event(self, *args):
+        if not self._flush_form():
+            return
+        self._confirm_if_unsaved(self._open_new_event_overlay,
+                                 message='Discard unsaved changes to the current event and create a new one?')
+
+    def _open_new_event_overlay(self):
         body = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(60), spacing=dp(6))
         body.add_widget(_label('Event name', height=dp(24)))
         name_input = _input(height=dp(34))
@@ -615,6 +621,12 @@ class EventEditorScreen(screens.ColorScreen):
         self.set_status('Event created')
 
     def on_duplicate_event(self, *args):
+        if not self._flush_form():
+            return
+        # Duplicate must copy what the operator currently sees, so persist a dirty
+        # draft first instead of silently duplicating the older stored document.
+        if self.model.dirty and not self.save_current():
+            return
         try:
             duplicate = self.model.duplicate_event(active_session=self._active_session())
         except EventEditorError as exc:
@@ -628,14 +640,18 @@ class EventEditorScreen(screens.ColorScreen):
         if not name or self.model.current_event_id is None:
             self.set_status('Enter a name for the selected event.', error=True)
             return
+        if not self._flush_form():
+            return
         try:
-            self.model.rename_event(self.model.current_event_id, name,
-                                    active_session=self._active_session())
+            # Persist the new name together with the pending settings edits instead
+            # of reloading the older stored document over a dirty draft.
+            self.model.set_name(name)
+            self.model.save(active_session=self._active_session())
         except EventEditorError as exc:
             self.set_status(str(exc), error=True)
             return
         self._refresh_all()
-        self.set_status('Event renamed')
+        self.set_status('Event renamed and settings saved')
 
     # -- settings actions ---------------------------------------------------
 
@@ -662,23 +678,44 @@ class EventEditorScreen(screens.ColorScreen):
         self._refresh_preflight()
         self.set_status('Layout assignment updated')
 
+    def _flush_form(self):
+        """Apply pending form edits to the event draft; invalid input stops navigation."""
+        errors = self.apply_form_to_model()
+        if errors:
+            self.set_status(errors[0], error=True)
+            return False
+        return True
+
     def on_edit_layout(self, *args):
-        filename = self._selected_layout
-        if filename is None:
-            assigned = list((self.model.draft or {}).get('settings') or {}).get('templates') or []
-            filename = assigned[0] if assigned else None
+        # Flush pending timing/branding edits first so the layout-editor round trip
+        # keeps them; invalid fields block navigation with the value left intact.
+        if not self._flush_form():
+            return
+
+        filename, target_error = resolve_edit_layout_target(
+            self.model.draft, self._selected_layout)
+        if target_error:
+            self.set_status(target_error, error=True)
+            return
+
         if callable(self.edit_layout_callback):
             try:
                 self.edit_layout_callback(filename)
-                return
             except Exception as exc:
                 self.set_status(f'Could not open the layout editor: {exc}', error=True)
                 return
-        transition = getattr(self.app, 'transition_to', None)
-        if callable(transition):
-            transition(screens.ScreenMgr.LAYOUT_EDITOR)
         else:
-            self.set_status('Layout editor callback is not configured.', error=True)
+            transition = getattr(self.app, 'transition_to', None)
+            if callable(transition):
+                transition(screens.ScreenMgr.LAYOUT_EDITOR)
+            else:
+                self.set_status('Layout editor callback is not configured.', error=True)
+                return
+
+        if filename:
+            self.set_status(f'Editing layout {filename}; event changes are kept.')
+        else:
+            self.set_status('Creating a new layout; event changes are kept.')
 
     def on_save(self, *args):
         self.save_current()
@@ -797,6 +834,28 @@ class EventEditorScreen(screens.ColorScreen):
         except Exception as exc:  # noqa: BLE001 - check hook reports failures
             return {'ok': False, 'steps': steps, 'error': str(exc)}
         return {'ok': all(steps.values()), 'steps': steps, 'summary': self.model.status_summary()}
+
+
+def resolve_edit_layout_target(draft, selected_layout=None):
+    """Return ``(filename, error)`` for the Edit Layout action.
+
+    ``filename=None`` means "create a blank layout" (new event / no assignment).
+    Never raises; the previous implementation called ``.get`` on a list and
+    crashed for a new event with no templates.
+    """
+    if isinstance(selected_layout, str) and selected_layout.strip():
+        return selected_layout.strip(), None
+    if not isinstance(draft, dict):
+        return None, 'Select or create an event before editing its layout.'
+    settings = draft.get('settings')
+    if not isinstance(settings, dict):
+        return None, None
+    templates = settings.get('templates')
+    if isinstance(templates, list):
+        for candidate in templates:
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip(), None
+    return None, None
 
 
 def _tint_home():
