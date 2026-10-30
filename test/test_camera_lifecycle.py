@@ -91,6 +91,12 @@ class FakeAdapterCamera:
         self.data_entered = threading.Event()
         self.preview_error = None
         self.config = SimpleConfig()
+        self.summary_text = None
+
+    def summary(self):
+        if self.summary_text is None:
+            raise AttributeError('summary not configured on fake')
+        return self.summary_text
 
     def _assert_open(self):
         assert self.closed == 0, 'native camera used after close'
@@ -404,3 +410,33 @@ def test_gphoto_transient_preview_failures_stay_healthy_below_threshold(lifecycl
     assert _wait_until(lambda: camera._preview_failures >= 2)
     assert camera.is_healthy() is True
     camera.close()
+
+
+def test_sony_preview_is_not_rotated_180(lifecycle):
+    """Physical ZV-E10 preview frames are upright; legacy 180 would flip them."""
+    lifecycle.summary_text = 'Manufacturer: Sony Corporation\nModel: ZV-E10'
+    camera = _camera(lifecycle)
+    try:
+        assert camera._manufacturer_hint == 'Sony Corporation'
+        assert camera.get_preview_rotation() == 0
+        assert camera._preview_rotate_180 is False
+    finally:
+        camera.close()
+
+
+def test_non_sony_preview_keeps_legacy_180_rotation(lifecycle):
+    lifecycle.summary_text = 'Manufacturer: Canon Inc.\nModel: EOS 2000D'
+    camera = _camera(lifecycle)
+    try:
+        assert camera.get_preview_rotation() == 180
+    finally:
+        camera.close()
+
+
+def test_unknown_manufacturer_preview_keeps_legacy_rotation(lifecycle):
+    camera = _camera(lifecycle)  # fake adapter has no summary()
+    try:
+        assert camera._manufacturer_hint is None
+        assert camera.get_preview_rotation() == 180
+    finally:
+        camera.close()

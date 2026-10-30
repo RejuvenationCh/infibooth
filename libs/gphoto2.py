@@ -167,7 +167,11 @@ def _resolve_selection(model, port):
     _call(port_info_list.load)
     port_index = _call(port_info_list.lookup_path, selected_port)
     port_info = _call(lambda: port_info_list[port_index])
-    return abilities, port_info
+    # The SWIG CameraAbilities/GPPortInfo proxies point into memory owned by these
+    # list objects. Returning the proxies alone lets the lists be garbage-collected
+    # and the next native call dereferences freed memory (observed SIGSEGV with a
+    # real Sony ZV-E10). The caller must keep both lists alive while using them.
+    return abilities_list, abilities, port_info_list, port_info
 
 
 class cameraList:
@@ -347,10 +351,14 @@ class camera:
             _raise_from_binding(exc)
         self._closed = False
         self._initialized = False
+        # Native selection structs are owned by their ability/port-info lists; hold
+        # references until the native handle is initialized/released.
+        self._selection_keepalive = None
         try:
             selection = _resolve_selection(model, port)
             if selection is not None:
-                abilities, port_info = selection
+                abilities_list, abilities, port_info_list, port_info = selection
+                self._selection_keepalive = (abilities_list, port_info_list)
                 _call(self._native.set_abilities, abilities)
                 _call(self._native.set_port_info, port_info)
             _call(self._native.init)
@@ -365,11 +373,14 @@ class camera:
         native, self._native = self._native, None
         self._closed = True
         if native is None:
+            self._selection_keepalive = None
             return
         try:
             native.exit()
         except Exception:
             pass
+        finally:
+            self._selection_keepalive = None
 
     def _require_camera(self):
         if self._closed or self._native is None:
@@ -420,11 +431,13 @@ class camera:
         self._closed = True
         native, self._native = self._native, None
         if native is None or not self._initialized:
+            self._selection_keepalive = None
             return
         try:
             _call(native.exit)
         finally:
             self._initialized = False
+            self._selection_keepalive = None
 
     def __del__(self):
         try:

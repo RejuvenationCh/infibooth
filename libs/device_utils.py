@@ -450,6 +450,13 @@ class Gphoto2Camera(CaptureDevice):
             raise CameraBackendError(
                 f'Could not open the gPhoto2 camera: {exc}. {_CAMERA_BUSY_HINT}') from exc
 
+        # Preview orientation: the historical code rotated every gPhoto preview by
+        # 180 degrees. Physical ZV-E10 frames are upright as delivered, so only keep
+        # the legacy rotation for non-Sony cameras (Sony PC Remote preview verified
+        # upright on macOS; other models keep the previous appearance).
+        self._manufacturer_hint = self._read_manufacturer_hint()
+        self._preview_rotate_180 = self._manufacturer_hint != 'Sony Corporation'
+
         # Liveview settings are best effort: never block using the camera.
         self.setting_diagnostics = self._apply_parameters(self.dslr_liveview_params)
 
@@ -481,6 +488,21 @@ class Gphoto2Camera(CaptureDevice):
             return f'f/{bare_value}'
 
         return normalized
+
+    def _read_manufacturer_hint(self):
+        try:
+            text = str(self._instance.summary())
+        except Exception:
+            return None
+        for line in text.splitlines():
+            if line.strip().lower().startswith('manufacturer:'):
+                value = line.split(':', 1)[1].strip()
+                return value or None
+        return None
+
+    def get_preview_rotation(self):
+        """Degrees the preview loop applies (0 or 180); for diagnostics/tests."""
+        return 180 if self._preview_rotate_180 else 0
 
     @staticmethod
     def _manufacturer(config):
@@ -594,7 +616,8 @@ class Gphoto2Camera(CaptureDevice):
                 buf = np.frombuffer(data, dtype=np.uint8)
                 im = cv2.imdecode(buf, self._imread_preview)
                 if im is not None:
-                    im = cv2.rotate(im, cv2.ROTATE_180)
+                    if self._preview_rotate_180:
+                        im = cv2.rotate(im, cv2.ROTATE_180)
                     if self._close_requested:
                         break
                     with self._preview_lock:

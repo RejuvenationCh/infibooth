@@ -6,6 +6,7 @@ so the tests prove the adapter owns its bytes before dropping native objects.
 """
 
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -76,8 +77,13 @@ class FakeCameraList:
 
 
 class FakeAbilities:
-    def __init__(self, model):
+    def __init__(self, binding, owner, model):
+        self._binding = binding
+        self._owner_ref = weakref.ref(owner)
         self.model = model
+
+    def owner_alive(self):
+        return self._owner_ref() is not None
 
 
 class FakeAbilitiesList:
@@ -94,12 +100,17 @@ class FakeAbilitiesList:
         return self._binding.models.index(model)
 
     def __getitem__(self, index):
-        return FakeAbilities(self._binding.models[index])
+        return FakeAbilities(self._binding, self, self._binding.models[index])
 
 
 class FakePortInfo:
-    def __init__(self, path):
+    def __init__(self, binding, owner, path):
+        self._binding = binding
+        self._owner_ref = weakref.ref(owner)
         self.path = path
+
+    def owner_alive(self):
+        return self._owner_ref() is not None
 
 
 class FakePortInfoList:
@@ -116,7 +127,7 @@ class FakePortInfoList:
         return self._binding.ports.index(path)
 
     def __getitem__(self, index):
-        return FakePortInfo(self._binding.ports[index])
+        return FakePortInfo(self._binding, self, self._binding.ports[index])
 
 
 class FakeCamera:
@@ -168,9 +179,13 @@ class FakeCamera:
         self.committed_configs.append(config)
 
     def set_abilities(self, abilities):
+        if hasattr(abilities, 'owner_alive') and not abilities.owner_alive():
+            raise RuntimeError('native abilities used after their owner list was collected')
         self.abilities = abilities
 
     def set_port_info(self, port_info):
+        if hasattr(port_info, 'owner_alive') and not port_info.owner_alive():
+            raise RuntimeError('native port info used after its owner list was collected')
         self.port_info = port_info
 
     def trigger_capture(self):
@@ -562,3 +577,27 @@ def test_libgphoto2error_preserves_result_and_message():
     assert error.result == -60
     assert error.message == 'Could not lock the device'
     assert str(error) == 'Could not lock the device (-60)'
+
+
+def test_explicit_selection_keeps_native_owner_lists_alive(binding):
+    """Regression: the ZV-E10 SIGSEGV when selection proxies outlived their lists.
+
+    The SWIG CameraAbilities/GPPortInfo objects point into memory owned by their
+    ability/port-info lists; the adapter must keep both lists referenced until the
+    native camera has consumed them (and while it is open).
+    """
+    binding.detected = [('Sony ZV-E10 (Control)', 'usb:001,004')]
+    binding.models = ['Sony ZV-E10 (Control)']
+    binding.ports = ['usb:001,004']
+
+    camera = gphoto2_adapter.camera(model='Sony ZV-E10 (Control)')
+
+    selected = binding.last_camera
+    assert selected.abilities is not None
+    assert selected.port_info is not None
+    assert selected.abilities.owner_alive()
+    assert selected.port_info.owner_alive()
+    assert camera._selection_keepalive is not None
+
+    camera.close()
+    assert camera._selection_keepalive is None

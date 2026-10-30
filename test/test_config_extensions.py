@@ -54,10 +54,13 @@ def test_events_directory_is_absolute(tmp_path, monkeypatch):
     assert directory.endswith('DCIM/events')
 
 
-def test_camera_settings_defaults():
+def test_camera_settings_defaults(tmp_path, monkeypatch):
     pytest.importorskip('libs.camera_settings')
     from libs.camera_settings import CameraSettings
 
+    config_file = tmp_path / 'config.ini'
+    config_file.write_text('[Global]\n', encoding='utf-8')
+    monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
     settings = Config().get_camera_settings()
     assert isinstance(settings, CameraSettings)
     assert settings.backend == 'auto'
