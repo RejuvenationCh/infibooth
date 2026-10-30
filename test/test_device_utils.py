@@ -253,3 +253,114 @@ def test_trigger_print_uses_print_collage_for_duplicated_strip(tmp_path):
     assert app.trigger_print(1, format=0) == 123
     assert printer.file_path == str(print_collage)
     assert printer.print_params == {'PageSize': 'w288h432-div2', 'copies': '1'}
+
+
+# --- explicit camera settings are preserved through app construction paths ----
+
+from libs.camera_settings import CameraSettings
+
+
+def _app_with_camera_settings():
+    settings = CameraSettings(backend='gphoto2', model='Sony ZV-E10 (Control)')
+    app = PhotoboothApp.__new__(PhotoboothApp)
+    app.PRINTER = None
+    app.CALIBRATION = None
+    app._dslr_liveview_params = {}
+    app._dslr_capture_params = {}
+    app._camera_settings = settings
+    return app, settings
+
+
+def test_build_devices_forwards_the_startup_camera_settings(monkeypatch):
+    app, settings = _app_with_camera_settings()
+    seen = {}
+
+    class Devices:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr('photoboothapp.DeviceUtils', Devices)
+
+    app._build_devices()
+
+    assert seen['camera_settings'] is settings
+
+
+def test_camera_reconnect_forwards_the_same_camera_settings(monkeypatch):
+    app, settings = _app_with_camera_settings()
+    seen = []
+
+    class Devices:
+        def __init__(self, **kwargs):
+            self.closed = False
+            if kwargs.get('camera_settings') is not None:
+                seen.append(kwargs['camera_settings'])
+
+        def close(self):
+            self.closed = True
+
+    app.devices = Devices()
+    app._device_reconnect_lock = __import__('threading').Lock()
+    app._device_reconnecting = False
+    app._device_reconnect_last_attempt = 0
+    monkeypatch.setattr('photoboothapp.DeviceUtils', Devices)
+
+    class ImmediateThread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr('photoboothapp.threading.Thread', ImmediateThread)
+
+    app.request_camera_reconnect()
+
+    assert seen == [settings]
+    assert app.devices.closed is False
+    assert app._device_reconnecting is False
+
+
+def test_reset_devices_forwards_the_same_camera_settings(monkeypatch):
+    app, settings = _app_with_camera_settings()
+    seen = []
+
+    class Devices:
+        def __init__(self, **kwargs):
+            self.closed = False
+            if kwargs.get('camera_settings') is not None:
+                seen.append(kwargs['camera_settings'])
+
+        def close(self):
+            self.closed = True
+
+    app.devices = Devices()
+    app._log_runtime_snapshot = lambda *args, **kwargs: None
+    monkeypatch.setattr('photoboothapp.DeviceUtils', Devices)
+
+    app.reset_devices(reason='test')
+
+    assert seen == [settings]
+    assert app.devices.closed is False
+
+
+def test_device_capture_passes_preserve_original_path_to_the_backend():
+    class Capture:
+        def __init__(self):
+            self.called_with = None
+
+        def capture(self, output_name, **kwargs):
+            self.called_with = kwargs
+
+    devices = object.__new__(DeviceUtils)
+    devices._capture = Capture()
+    devices._zoom = (0.9, 0.5)
+
+    devices.capture('shot.jpg', aspect_ratio=1.5, preserve_original_path='originals/00.jpg')
+
+    assert devices._capture.called_with == {
+        'aspect_ratio': 1.5,
+        'zoom': (0.9, 0.5),
+        'flash_fn': None,
+        'preserve_original_path': 'originals/00.jpg',
+    }
