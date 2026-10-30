@@ -995,3 +995,63 @@ def test_start_session_accepts_layout_with_photo_slots(tmp_path):
     session = app.start_session(0)
     assert session is store.session
     assert store.starts
+
+
+# --- Session timing snapshot (event settings -> frozen session consumers) -----
+
+def test_session_timings_are_computed_from_event_settings(tmp_path):
+    app = make_app()
+    event = {'settings': {
+        'countdown': 7,
+        'countdown_first': 0,
+        'countdown_next': 3,
+        'confirm_timeout_seconds': 45,
+        'review_timeout_seconds': 90,
+    }}
+    app._apply_event_runtime_settings(event)
+    assert app.get_countdown(0) == 0
+    assert app.get_countdown(1) == 3
+    assert app.get_confirm_timeout() == 45
+    assert app.get_review_timeout() == 90
+
+
+def test_session_timings_old_events_fall_back_to_countdown(tmp_path):
+    app = make_app(COUNTDOWN=5)
+    app._apply_event_runtime_settings({'settings': {'countdown': 8}})
+    assert app.get_countdown(0) == 8
+    assert app.get_countdown(1) == 8
+    assert app.get_confirm_timeout() == 30
+    assert app.get_review_timeout() == 60
+
+    app._apply_event_runtime_settings({'settings': {}})
+    assert app.get_countdown(0) == 5
+    assert app.get_confirm_timeout() == 30
+    assert app.get_review_timeout() == 60
+
+
+def test_session_timings_are_clamped():
+    app = make_app()
+    app._apply_event_runtime_settings({'settings': {
+        'countdown': -4, 'countdown_first': 999, 'countdown_next': 'bad',
+        'confirm_timeout_seconds': 0, 'review_timeout_seconds': 9999,
+    }})
+    assert app.get_countdown(0) == 60
+    assert app.get_countdown(1) == 0
+    assert app.get_confirm_timeout() == 1
+    assert app.get_review_timeout() == 300
+
+
+def test_layout_reload_is_deferred_until_session_ends(tmp_path, monkeypatch):
+    app = make_app(sm=None)
+    app._pending_layout_reload = False
+    fake_session = type('S', (), {'status': 'active'})()
+    app._active_session = fake_session
+    loaded = []
+    monkeypatch.setattr('photoboothapp.load_templates', lambda: loaded.append(1) or [])
+    app.reload_layouts()
+    assert app._pending_layout_reload is True
+    assert loaded == []
+    app._active_session = None
+    app._apply_pending_layout_reload()
+    assert loaded == [1]
+    assert app._pending_layout_reload is False

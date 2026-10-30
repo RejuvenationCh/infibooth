@@ -1532,16 +1532,33 @@ class CountdownScreen(ColorScreen):
                 child.background_color = CANCEL_COLOR
                 break
         
-        # Reset timer
-        self.time_remaining = self.app.COUNTDOWN
-        self.total_countdown = self.app.COUNTDOWN
+        # Reset timer from the frozen event snapshot (first and subsequent shots can
+        # have different countdowns).
+        countdown_seconds = 0
+        get_countdown = getattr(self.app, 'get_countdown', None)
+        if callable(get_countdown):
+            try:
+                countdown_seconds = max(0, int(get_countdown(self._current_shot)))
+            except Exception:
+                countdown_seconds = max(0, int(getattr(self.app, 'COUNTDOWN', 5)))
+        else:
+            countdown_seconds = max(0, int(getattr(self.app, 'COUNTDOWN', 5)))
+        self.total_countdown = max(1, countdown_seconds)
         self.start_time = Clock.get_boottime()
+        self._clock_progress = Clock.schedule_interval(self.timer_progress, 1/30.0)
+        if countdown_seconds <= 0:
+            # Zero countdown must trigger exactly one immediate capture.
+            self.time_remaining = 1
+            self.circular_counter.set_text('0')
+            self.circular_counter.set_progress(0.0)
+            self._clock = Clock.schedule_once(self.timer_event, 0)
+            if self.app.ringled:
+                self.app.ringled.start_countdown(0)
+            return
+        self.time_remaining = countdown_seconds
         self.circular_counter.set_text(str(self.time_remaining))
         self.circular_counter.set_progress(1.0)
-        
-        # Start countdown
         self._clock = Clock.schedule_once(self.timer_event, 1)
-        self._clock_progress = Clock.schedule_interval(self.timer_progress, 1/30.0)
         if self.app.ringled:
             self.app.ringled.start_countdown(self.time_remaining)
 
@@ -2074,21 +2091,24 @@ class ConfirmCaptureScreen(ColorScreen):
     def _start_home_timeout(self):
         self._stop_home_timeout()
         self._home_timeout_started_at = Clock.get_boottime()
+        self._home_timeout_seconds = self._session_timeout('get_confirm_timeout', CONFIRM_CAPTURE_HOME_TIMEOUT_SECONDS)
         self.btn_home.progress = 1.0
-        self._home_timeout_clock = Clock.schedule_once(self.timer_event, CONFIRM_CAPTURE_HOME_TIMEOUT_SECONDS)
+        self._home_timeout_clock = Clock.schedule_once(self.timer_event, self._home_timeout_seconds)
         self._home_progress_clock = Clock.schedule_interval(self._update_home_progress, 1/30.0)
 
-    def _stop_home_timeout(self):
-        if self._home_timeout_clock:
-            Clock.unschedule(self._home_timeout_clock)
-            self._home_timeout_clock = None
-        if self._home_progress_clock:
-            Clock.unschedule(self._home_progress_clock)
-            self._home_progress_clock = None
+    def _session_timeout(self, getter_name, fallback):
+        getter = getattr(self.app, getter_name, None)
+        if callable(getter):
+            try:
+                return max(1, int(getter()))
+            except Exception:
+                return fallback
+        return fallback
 
     def _update_home_progress(self, dt):
         elapsed = Clock.get_boottime() - self._home_timeout_started_at
-        self.btn_home.progress = max(0, 1.0 - (elapsed / CONFIRM_CAPTURE_HOME_TIMEOUT_SECONDS))
+        timeout = getattr(self, '_home_timeout_seconds', CONFIRM_CAPTURE_HOME_TIMEOUT_SECONDS)
+        self.btn_home.progress = max(0, 1.0 - (elapsed / timeout))
 
     def keep_event(self, obj):
         if obj is not None and not isinstance(obj.last_touch, MouseMotionEvent): return
@@ -2641,21 +2661,24 @@ class ReviewScreen(ColorScreen):
     def _start_home_timeout(self):
         self._stop_home_timeout()
         self._home_timeout_started_at = Clock.get_boottime()
+        self._home_timeout_seconds = self._session_timeout('get_review_timeout', HOME_TIMEOUT_SECONDS)
         self.btn_home.progress = 1.0
-        self._home_timeout_clock = Clock.schedule_once(self.timer_event, HOME_TIMEOUT_SECONDS)
+        self._home_timeout_clock = Clock.schedule_once(self.timer_event, self._home_timeout_seconds)
         self._home_progress_clock = Clock.schedule_interval(self._update_home_progress, 1/30.0)
 
-    def _stop_home_timeout(self):
-        if self._home_timeout_clock:
-            Clock.unschedule(self._home_timeout_clock)
-            self._home_timeout_clock = None
-        if self._home_progress_clock:
-            Clock.unschedule(self._home_progress_clock)
-            self._home_progress_clock = None
+    def _session_timeout(self, getter_name, fallback):
+        getter = getattr(self.app, getter_name, None)
+        if callable(getter):
+            try:
+                return max(1, int(getter()))
+            except Exception:
+                return fallback
+        return fallback
 
     def _update_home_progress(self, dt):
         elapsed = Clock.get_boottime() - self._home_timeout_started_at
-        self.btn_home.progress = max(0, 1.0 - (elapsed / HOME_TIMEOUT_SECONDS))
+        timeout = getattr(self, '_home_timeout_seconds', HOME_TIMEOUT_SECONDS)
+        self.btn_home.progress = max(0, 1.0 - (elapsed / timeout))
 
     def home_event(self, obj):
         if obj is not None and not isinstance(obj.last_touch, MouseMotionEvent): return

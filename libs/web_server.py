@@ -299,6 +299,21 @@ class WebServer:
 
         return candidate
 
+    @staticmethod
+    def _template_schema_version(data):
+        try:
+            return int(data.get('schema_version', 1))
+        except Exception:
+            return 1
+
+    def _template_is_layered_v3(self, filename):
+        path = os.path.join(self.templates_directory, os.path.basename(filename or ''))
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                return self._template_schema_version(json.load(handle)) >= 3
+        except Exception:
+            return False
+
     def _load_template_definitions(self):
         """Load all template JSON files from the templates directory."""
         templates = []
@@ -319,9 +334,12 @@ class WebServer:
                     template_data = json.load(handle)
 
                 if isinstance(template_data, dict):
+                    schema_version = self._template_schema_version(template_data)
                     templates.append({
                         'filename': filename,
                         'template': template_data,
+                        'schema_version': schema_version,
+                        'editable': schema_version < 3,
                     })
             except Exception as e:
                 Logger.error(f'WebServer: Error loading template {filename}: {e}')
@@ -1586,35 +1604,21 @@ class WebServer:
     # ------------------------------------------------------------------
 
     def _validate_template_layout(self, template_data):
-        """Return a list of layout errors (empty when valid).
-
-        The authoritative validator lives in libs.layout_schema (imported inside
-        this function, no import-time side effects). A thin shape fallback keeps
-        the editor usable if that module is unavailable.
-        """
+        """Validate a posted template; layered v3 uses the document adapter, v1/v2 the schema."""
+        if self._template_schema_version(template_data) >= 3:
+            try:
+                from libs.layout_document import load_document, validate_document
+            except Exception as exc:
+                return [f'Layered layout support is unavailable: {exc}']
+            try:
+                return validate_document(load_document(template_data))
+            except Exception as exc:
+                return [str(exc)]
         try:
             from libs.layout_schema import validate_layout
         except Exception:
-            validate_layout = None
-
-        if callable(validate_layout):
-            try:
-                errors = validate_layout(template_data)
-            except ValueError as exc:
-                return [str(exc)]
-            except Exception as exc:
-                Logger.error(f'WebServer: Layout validation failed: {exc}')
-                return ['Template layout could not be validated.']
-            if not errors:
-                return []
-            if isinstance(errors, str):
-                return [errors]
-            try:
-                return [str(error) for error in errors]
-            except TypeError:
-                return ['Template layout is invalid.']
-
-        return self._fallback_template_validation(template_data)
+            return []
+        return list(validate_layout(template_data) or [])
 
     def _fallback_template_validation(self, template_data):
         """Minimal shape checks used only when libs.layout_schema is missing."""
@@ -1914,6 +1918,16 @@ class WebServer:
             if not isinstance(template_data, dict):
                 return jsonify({'error': 'Missing template object'}), 400
 
+            if self._template_schema_version(template_data) >= 3:
+                return jsonify({
+                    'error': 'Layered v3 layouts can only be edited in the InfiBooth desktop app.',
+                    'code': 'desktop_editing_required'}), 409
+            requested_filename = payload.get('filename')
+            if requested_filename and self._template_is_layered_v3(requested_filename):
+                return jsonify({
+                    'error': 'Refusing to overwrite a layered v3 layout from the web editor.',
+                    'code': 'desktop_editing_required'}), 409
+
             validation_errors = self._validate_template_layout(template_data)
             if validation_errors:
                 return jsonify({
@@ -1921,7 +1935,6 @@ class WebServer:
                     'errors': validation_errors,
                 }), 400
 
-            requested_filename = payload.get('filename')
             filename = self._sanitize_template_filename(
                 requested_filename,
                 template_data.get('name', 'template')
@@ -1958,6 +1971,10 @@ class WebServer:
 
             if not os.path.isfile(template_path):
                 return jsonify({'error': 'Template not found'}), 404
+            if self._template_is_layered_v3(safe_filename):
+                return jsonify({
+                    'error': 'Layered v3 layouts can only be removed in the InfiBooth desktop app.',
+                    'code': 'desktop_editing_required'}), 409
 
             try:
                 os.remove(template_path)
@@ -2049,6 +2066,10 @@ class WebServer:
             template_path = os.path.join(self.templates_directory, safe_filename)
             if not os.path.isfile(template_path):
                 return jsonify({'error': 'Template not found.'}), 404
+            if self._template_is_layered_v3(safe_filename):
+                return jsonify({
+                    'error': 'Layered v3 layouts can only be duplicated in the InfiBooth desktop app.',
+                    'code': 'desktop_editing_required'}), 409
 
             try:
                 with open(template_path, 'r', encoding='utf-8') as handle:

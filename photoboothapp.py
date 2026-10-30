@@ -332,6 +332,7 @@ class PhotoboothApp(App):
         if new_state == ScreenMgr.START:
             # Returning home means this guest session is over; keep its originals.
             self.abandon_active_session()
+            self._apply_pending_layout_reload()
         self.sm.current_screen.on_exit()
         self.sm.current = new_state
         self.sm.current_screen.on_entry(kwargs)
@@ -427,7 +428,16 @@ class PhotoboothApp(App):
         return indices or all_indices
 
     def reload_layouts(self):
-        """Reload layout files after the desktop editor changes/adds any."""
+        """Reload layout files after the desktop editor changes/adds any.
+
+        A running guest session keeps its frozen snapshot and layout objects; the reload
+        is queued until the session ends so capture cannot switch layouts mid-session.
+        """
+        if self.has_active_session():
+            self._pending_layout_reload = True
+            Logger.info('PhotoboothApp: layout reload queued until the guest session ends')
+            return
+        self._pending_layout_reload = False
         try:
             self.refresh_active_event()
             self.print_formats = load_templates()
@@ -439,6 +449,10 @@ class PhotoboothApp(App):
             Logger.info('PhotoboothApp: reloaded %s layouts', len(self.print_formats))
         except Exception as exc:
             Logger.warning('PhotoboothApp: could not reload layouts: %s', exc)
+
+    def _apply_pending_layout_reload(self):
+        if getattr(self, '_pending_layout_reload', False) and not self.has_active_session():
+            self.reload_layouts()
 
     def get_share_state(self):
         """Guest link state for the review/share popup; never fake a configured link."""
@@ -675,14 +689,47 @@ class PhotoboothApp(App):
             Logger.debug('PhotoboothApp: camera info unavailable: %s', exc)
         return info
 
-    def _apply_event_runtime_settings(self, event):
-        """The session snapshot controls countdown/filters/sharing for this guest only."""
+    @staticmethod
+    def _int_setting(settings, key, fallback, minimum, maximum):
+        try:
+            value = int(settings.get(key, fallback))
+        except (TypeError, ValueError):
+            return fallback
+        return max(minimum, min(maximum, value))
+
+    def _compute_session_timings(self, event):
         settings = (event or {}).get('settings') or {}
-        if 'countdown' in settings:
-            try:
-                self.COUNTDOWN = max(0, int(settings['countdown']))
-            except (TypeError, ValueError):
-                Logger.warning('PhotoboothApp: ignoring invalid event countdown: %r', settings.get('countdown'))
+        base_countdown = self._int_setting(settings, 'countdown', 5, 0, 60)
+        first = self._int_setting(settings, 'countdown_first', base_countdown, 0, 60)
+        nxt = self._int_setting(settings, 'countdown_next', base_countdown, 0, 60)
+        confirm = self._int_setting(settings, 'confirm_timeout_seconds', 30, 1, 300)
+        review = self._int_setting(settings, 'review_timeout_seconds', 60, 1, 300)
+        return {'countdown_first': first, 'countdown_next': nxt,
+                'confirm_timeout': confirm, 'review_timeout': review}
+
+    def has_active_session(self):
+        session = getattr(self, '_active_session', None)
+        return session is not None and getattr(session, 'status', 'active') == 'active'
+
+    def get_countdown(self, shot_idx=0):
+        timings = getattr(self, '_session_timings', None) or {}
+        if timings:
+            return timings['countdown_first' if shot_idx == 0 else 'countdown_next']
+        return max(0, int(getattr(self, 'COUNTDOWN', 5)))
+
+    def get_confirm_timeout(self):
+        timings = getattr(self, '_session_timings', None) or {}
+        return int(timings.get('confirm_timeout', 30))
+
+    def get_review_timeout(self):
+        timings = getattr(self, '_session_timings', None) or {}
+        return int(timings.get('review_timeout', 60))
+
+    def _apply_event_runtime_settings(self, event):
+        """The frozen session snapshot controls countdown/filters/sharing for this guest only."""
+        settings = (event or {}).get('settings') or {}
+        self._session_timings = self._compute_session_timings(event)
+        self.COUNTDOWN = self._int_setting(settings, 'countdown', 5, 0, 60)
         if 'filters' in settings:
             self.FILTERS = bool(settings['filters'])
         if 'share_enabled' in settings:
@@ -720,13 +767,13 @@ class PhotoboothApp(App):
             Logger.warning('PhotoboothApp: abandoning a still-active session before starting a new one')
             self.abandon_active_session()
         template = self.print_formats[format_idx]
+        self._apply_event_runtime_settings(event)
         session = store.start(event, template.get_filename(), self._session_device_info())
         self._active_session = session
         self._capture_serial = 0
         self._share_state = None
         self._session_tmp_directory = os.path.join(self.tmp_directory, 'session_' + session.id[:8])
         os.makedirs(self._session_tmp_directory, exist_ok=True)
-        self._apply_event_runtime_settings(event)
         Logger.info(
             'PhotoboothApp: session started id=%s event=%s format=%s',
             session.id, event.get('id'), template.get_filename(),
@@ -810,6 +857,7 @@ class PhotoboothApp(App):
         finally:
             self._active_session = None
             self._session_tmp_directory = None
+            self._apply_pending_layout_reload()
         return self._share_state
 
     def _build_share_state(self, session):
