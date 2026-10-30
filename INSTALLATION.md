@@ -249,3 +249,58 @@ The photobooth automatically detects USB drives and copies all photos:
 ## Support and Updates
 
 For updates, bug reports, or feature requests, please visit the project repository.
+
+## macOS (Apple Silicon)
+
+Everything above describes the Raspberry Pi/Linux installation. macOS uses the
+same application code but a dedicated, platform-aware entry point; the full
+macOS guide (permissions, camera selection, sharing, printing, troubleshooting)
+is [docs/MACOS.md](docs/MACOS.md).
+
+### Requirements
+
+- Apple Silicon Mac with Homebrew and a native Python 3.12 (`brew install python@3.12`)
+- A camera: built-in/UVC webcam works after the base install; a libgphoto2
+  camera (e.g. Sony ZV-E10 in PC Remote mode) needs the optional tethering
+  dependencies
+- Internet access for the first dependency install
+
+### Install and launch
+
+From the checkout:
+
+```bash
+cd /path/to/py-photobooth-simple-macos
+bash install.sh                  # dispatches to install-macos.sh on macOS
+```
+
+Optional components are opt-in:
+
+```bash
+bash install.sh --with-camera    # tethered-camera support (gphoto2 wheel)
+bash install.sh --with-print     # optional CUPS printing (pycups)
+bash install.sh --gphoto2-cli    # optional Homebrew gphoto2 CLI for diagnostics
+```
+
+The macOS installer creates or updates the project-local `.venv` with Python
+3.12, verifies the interpreter architecture, and installs
+`requirements.txt`. It runs without administrator rights, does not touch
+`config.ini` or stored photos, and never installs system services or changes
+privacy settings. Re-running it is the supported update path. If Python 3.12 is
+missing it stops with the `brew install python@3.12` hint (or use
+`PHOTOBOOTH_PYTHON=/path/to/python3.12`).
+
+Launch by double-clicking `run-photobooth.command` in Finder, or:
+
+```bash
+bash run-photobooth.command
+```
+
+The launcher changes into its own repository directory and runs
+`.venv/bin/python photoboothapp.py`; it never installs anything on launch.
+
+Camera choice is configured in `config.ini` (`[Camera] BACKEND`, `MODEL`,
+`OPENCV_INDEX`); the webcam/OpenCV route needs no optional dependencies, and the
+Sony/tethered setup is covered in [docs/CAMERA.md](docs/CAMERA.md) and
+[docs/MACOS.md](docs/MACOS.md). Printing is disabled by default
+(`[Print] PRINTER = None`) and no printer is required for normal use.

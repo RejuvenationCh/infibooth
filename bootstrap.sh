@@ -4,14 +4,20 @@ set -euo pipefail
 
 REPO_URL="${PHOTOBOOTH_REPO_URL:-https://github.com/IArchi/py-photobooth-simple.git}"
 INSTALL_DIR="${PHOTOBOOTH_INSTALL_DIR:-$HOME/py-photobooth-simple}"
+UNAME_S="$(uname -s 2>/dev/null || true)"
 
 if ! command -v git >/dev/null 2>&1; then
-    printf 'Git is required. Install it with: sudo apt-get install -y git\n' >&2
+    if [ "$UNAME_S" = "Darwin" ]; then
+        printf 'Git is required. Install it with: xcode-select --install (or: brew install git)\n' >&2
+    else
+        printf 'Git is required. Install it with: sudo apt-get install -y git\n' >&2
+    fi
     exit 1
 fi
 
 if [ -e "$INSTALL_DIR" ]; then
     printf 'Installation directory already exists: %s\n' "$INSTALL_DIR" >&2
+    printf 'To install or update that checkout, run: bash "%s/install.sh"\n' "$INSTALL_DIR" >&2
     exit 1
 fi
 

@@ -9,6 +9,21 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 NEED_REBOOT=false
 SKIP_ONLINE_STEPS=false
 
+# ============================================================================
+# macOS dispatch
+# ============================================================================
+# Hand off to the dedicated macOS installer before any Linux/Raspberry Pi
+# probe, prompt, package command or system write. The Linux path below is
+# unchanged for every other platform.
+UNAME_S="$(uname -s 2>/dev/null || true)"
+if [ "$UNAME_S" = "Darwin" ]; then
+    if [ ! -f "$SCRIPT_DIR/install-macos.sh" ]; then
+        echo "ERROR: install-macos.sh was not found next to install.sh" >&2
+        exit 1
+    fi
+    exec bash "$SCRIPT_DIR/install-macos.sh" "$@"
+fi
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'

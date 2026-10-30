@@ -221,3 +221,41 @@ This project is open source and available under the MIT License.
 ## Support
 
 For detailed installation instructions, troubleshooting, and configuration options, please refer to [INSTALLATION.md](INSTALLATION.md).
+
+## macOS (Apple Silicon)
+
+The macOS port keeps the same application and the same Linux/Raspberry Pi
+installation path described above; only the install and launch entry points are
+platform-aware. Detailed, honest status (what was executed vs. what still needs a
+real camera/phone/printer) is in [docs/MACOS.md](docs/MACOS.md).
+
+```bash
+cd /path/to/py-photobooth-simple-macos
+
+# Webcam/OpenCV-only install (works without gphoto2/pycups)
+bash install.sh
+
+# Optional: tethered-camera support (gphoto2), optional CUPS printing,
+# optional gphoto2 command-line diagnostics
+bash install.sh --with-camera
+bash install.sh --with-print
+bash install.sh --gphoto2-cli
+```
+
+`install.sh` detects macOS and runs `install-macos.sh`, which creates/updates a
+project-local `.venv` with Homebrew's Python 3.12, verifies the interpreter
+architecture, and never modifies `config.ini`, `DCIM/`, system services, or
+privacy settings. Re-running it is the supported update path.
+
+Launch the booth from Finder by double-clicking `run-photobooth.command`, or:
+
+```bash
+bash run-photobooth.command
+```
+
+The launcher works from any working directory, uses `.venv/bin/python
+photoboothapp.py`, and never installs packages on launch. Camera selection uses
+the `[Camera]` section of `config.ini` (webcam vs. tethered); see
+[docs/MACOS.md](docs/MACOS.md) and [docs/CAMERA.md](docs/CAMERA.md) for Sony
+setup. Camera and Local Network permission prompts are described there; the
+installer does not change them.

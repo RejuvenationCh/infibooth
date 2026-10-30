@@ -1,0 +1,2 @@
+# Automated test dependencies for the project .venv (macOS arm64 verified).
+pytest==9.2.0
