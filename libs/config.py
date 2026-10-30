@@ -3,8 +3,15 @@ import ast
 import re
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CONFIG_PATH = PROJECT_ROOT / 'config.ini'
+from libs import app_paths
+
+# Read-only bundled resources (repo root in development, .app Resources when frozen).
+RESOURCE_ROOT = app_paths.resource_root()
+# Writable user data (repo root in development, Application Support when frozen).
+DATA_ROOT = app_paths.data_root()
+# Legacy name kept for importers; resources are the read-only side.
+PROJECT_ROOT = RESOURCE_ROOT
+CONFIG_PATH = app_paths.config_path()
 DEFAULT_STARTSCREEN_BACKGROUND_IMAGE = Path('./assets/backgrounds/bg_start.jpeg')
 DEFAULT_STARTSCREEN_TEXT_COLOR = '#FFFFFF'
 DEFAULT_STARTSCREEN_SHOW_TITLE = True
@@ -61,18 +68,21 @@ class Config:
         ).strip()
         background_path = Path(configured_path).expanduser() if configured_path else DEFAULT_STARTSCREEN_BACKGROUND_IMAGE
         if not background_path.is_absolute():
-            background_path = PROJECT_ROOT / background_path
+            # Custom/user assets live in the writable data root; bundled defaults fall back
+            # to the read-only resource root (dev: both are the repo root).
+            data_candidate = DATA_ROOT / background_path
+            background_path = data_candidate if data_candidate.exists() else RESOURCE_ROOT / background_path
         return background_path.resolve()
 
     def _has_missing_custom_startscreen_background(self):
         configured_background_path = self._get_startscreen_configured_background_path()
-        default_background_path = (PROJECT_ROOT / DEFAULT_STARTSCREEN_BACKGROUND_IMAGE).resolve()
+        default_background_path = (RESOURCE_ROOT / DEFAULT_STARTSCREEN_BACKGROUND_IMAGE).resolve()
         return configured_background_path != default_background_path and not configured_background_path.is_file()
 
     def get_startscreen_background_image(self):
         background_path = self._get_startscreen_configured_background_path()
         if not background_path.is_file():
-            background_path = DEFAULT_STARTSCREEN_BACKGROUND_IMAGE
+            background_path = RESOURCE_ROOT / DEFAULT_STARTSCREEN_BACKGROUND_IMAGE
         return str(background_path.resolve())
 
     def get_startscreen_text_color(self):
@@ -163,7 +173,7 @@ class Config:
         directory = self._get_string(('Events',), 'DATA_DIRECTORY', fallback='./DCIM/events')
         path = Path(directory).expanduser()
         if not path.is_absolute():
-            path = PROJECT_ROOT / path
+            path = DATA_ROOT / path
         return str(path.resolve())
 
     def get_active_event_override(self):
@@ -185,7 +195,7 @@ class Config:
         dcim_directory = self._get_string(('Storage', 'Picture'), 'DCIM_DIRECTORY', fallback='./DCIM')
         path = Path(dcim_directory).expanduser()
         if not path.is_absolute():
-            path = PROJECT_ROOT / path
+            path = DATA_ROOT / path
         return str(path.resolve())
 
     def get_disk_min_free_gb(self):

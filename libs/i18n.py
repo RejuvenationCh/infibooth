@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TRANSLATIONS_DIRECTORY = PROJECT_ROOT / 'translations'
+from libs import app_paths
+
+TRANSLATIONS_DIRECTORY = app_paths.translations_dir()
 DEFAULT_LANGUAGE = 'en'
 SUPPORTED_LANGUAGES = {'en', 'fr'}
 

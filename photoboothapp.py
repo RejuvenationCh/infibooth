@@ -10,9 +10,14 @@ import traceback
 from pathlib import Path
 from datetime import datetime, timezone
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-LOG_DIRECTORY = PROJECT_ROOT / 'logs'
-LOG_DIRECTORY.mkdir(exist_ok=True)
+from libs import app_paths
+
+# Read-only bundle resources vs writable user data (repo root for both in development).
+RESOURCE_ROOT = app_paths.resource_root()
+DATA_ROOT = app_paths.data_root()
+PROJECT_ROOT = RESOURCE_ROOT
+LOG_DIRECTORY = app_paths.logs_dir()
+LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
 from kivy.config import Config as KivyConfig
 KivyConfig.set('kivy', 'log_enable', '1')
@@ -28,7 +33,7 @@ from kivy.core.text import LabelBase
 from kivy.logger import Logger
 from kivy.uix.screenmanager import FadeTransition
 
-APP_FONT = PROJECT_ROOT / 'assets' / 'fonts' / 'Montserrat-Regular.ttf'
+APP_FONT = RESOURCE_ROOT / 'assets' / 'fonts' / 'Montserrat-Regular.ttf'
 LabelBase.register(
     name='Roboto',
     fn_regular=str(APP_FONT),
@@ -63,6 +68,9 @@ class PhotoboothApp(App):
         global RINGLED
         Logger.info('PhotoboothApp: __init__().')
         super(PhotoboothApp, self).__init__(**kwargs)
+
+        # First run of the packaged app seeds config/templates into the writable data root.
+        app_paths.seed_user_data()
 
         # Load configuration
         config = Config()
@@ -163,7 +171,7 @@ class PhotoboothApp(App):
             self.devices = None
         
         # Load templates from JSON files
-        self.print_formats = load_templates('templates')
+        self.print_formats = load_templates()
         
         # Check if templates were loaded
         if len(self.print_formats) == 0:

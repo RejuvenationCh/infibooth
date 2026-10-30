@@ -81,3 +81,26 @@ def test_camera_settings_reject_invalid_backend(tmp_path, monkeypatch):
     monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
     with pytest.raises(ValueError):
         Config().get_camera_settings()
+
+
+def test_data_root_env_override_for_packaged_app(tmp_path):
+    """PHOTOBOOTH_DATA_ROOT must redirect writable config/DCIM (used by the .app)."""
+    import os
+    import subprocess
+    import sys
+
+    (tmp_path / 'config.ini').write_text(
+        '[Storage]\nDCIM_DIRECTORY = ./DCIM\n', encoding='utf-8')
+    env = dict(os.environ, PHOTOBOOTH_DATA_ROOT=str(tmp_path))
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = (
+        'from libs.config import Config, CONFIG_PATH; '
+        'c = Config(); print(CONFIG_PATH); print(c.get_dcim_directory())'
+    )
+    result = subprocess.run(
+        [sys.executable, '-c', code], cwd=project_root, env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(tmp_path / 'config.ini') in result.stdout
+    assert str(tmp_path / 'DCIM') in result.stdout
