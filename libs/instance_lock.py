@@ -8,7 +8,6 @@ root; it is released automatically when the process exits, including crashes.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 try:
@@ -71,11 +70,11 @@ class InstanceLock:
             handle.close()
         except OSError:
             pass
-        try:
-            if sys.platform != 'win32':
-                self.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        # The lock file is intentionally persistent. Ownership is the OS advisory
+        # lock only; deleting the pathname would allow a new file (and therefore a
+        # second independent lock) to be created while another process still holds
+        # the old inode. A stale PID written in the file is informational only and
+        # never blocks or grants ownership; the kernel releases the lock on exit.
 
     def __enter__(self):
         if not self.acquire():

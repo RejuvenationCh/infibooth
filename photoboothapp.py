@@ -401,27 +401,52 @@ class PhotoboothApp(App):
         return self.i18n.t(key, default=default, **kwargs)
 
     def on_stop(self):
-        self._log_runtime_snapshot('shutdown')
-        lock = getattr(self, '_instance_lock', None)
-        if lock is not None:
-            lock.release()
-        self.abandon_active_session()
-        if self.ringled:
-            self.ringled.clear()
-        if getattr(self, 'delivery_worker', None):
+        """Stop every protected resource while still holding instance ownership.
+
+        The advisory lock is intentionally NOT released here: a second app must not be
+        able to acquire the library/camera while this process is still closing the
+        session, workers or camera. The kernel releases the flock when the process
+        exits (normal quit or crash); the lock file itself persists. Each cleanup step
+        is independent so one failure cannot skip the remaining cleanup.
+        """
+        if getattr(self, '_shutdown_complete', False):
+            return
+        try:
             try:
-                self.delivery_worker.stop()
+                self._log_runtime_snapshot('shutdown')
             except Exception as exc:
-                Logger.warning('PhotoboothApp: could not stop delivery worker: %s', exc)
-        if getattr(self, 'web_server', None):
-            self.web_server.stop()
-        if getattr(self, 'usb_transfer', None):
-            self.usb_transfer.stop()
-        if getattr(self, 'devices', None):
-            try:
-                self.devices.close()
-            except Exception as exc:
-                Logger.warning('PhotoboothApp: camera close during shutdown failed: %s', exc)
+                Logger.warning('PhotoboothApp: shutdown snapshot failed: %s', exc)
+
+            cleanup_steps = (
+                ('active session', getattr(self, 'abandon_active_session', None)),
+                ('ringled', getattr(getattr(self, 'ringled', None), 'clear', None)),
+                ('delivery worker', getattr(getattr(self, 'delivery_worker', None), 'stop', None)),
+                ('web server', getattr(getattr(self, 'web_server', None), 'stop', None)),
+                ('usb transfer', getattr(getattr(self, 'usb_transfer', None), 'stop', None)),
+                ('camera', getattr(getattr(self, 'devices', None), 'close', None)),
+            )
+            for name, cleanup in cleanup_steps:
+                if not callable(cleanup):
+                    continue
+                try:
+                    cleanup()
+                except Exception as exc:
+                    Logger.warning('PhotoboothApp: %s cleanup during shutdown failed: %s',
+                                   name, exc)
+            # Acceptance-only hook: keep the process (and therefore its flock) alive
+            # briefly after cleanup so an external test can prove a second launch is
+            # still refused while shutdown is finishing. No effect by default.
+            hold_seconds = os.environ.get('PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS', '').strip()
+            if hold_seconds:
+                try:
+                    time.sleep(max(0.0, min(30.0, float(hold_seconds))))
+                except ValueError:
+                    Logger.warning('PhotoboothApp: invalid PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS=%r',
+                                   hold_seconds)
+        finally:
+            # No explicit lock release: process exit is the ownership boundary. Keeping
+            # the flag makes repeated on_stop calls safe/idempotent.
+            self._shutdown_complete = True
 
     def request_restart(self):
         """Request a clean application restart from a background thread."""
