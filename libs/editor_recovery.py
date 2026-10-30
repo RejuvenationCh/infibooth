@@ -72,8 +72,8 @@ class EditorRecovery:
             app_paths.data_root() / RECOVERY_DIR_NAME)
         self.drafts_dir = self.root / 'drafts'
         self.legacy_backups_dir = self.root / 'legacy-backups'
-        self.drafts_dir.mkdir(parents=True, exist_ok=True)
-        self.legacy_backups_dir.mkdir(parents=True, exist_ok=True)
+        # Directories are created lazily on the first write: merely constructing
+        # a model must not touch the data root (tests/builds often never edit).
 
     # -- keys ---------------------------------------------------------------
 
@@ -108,6 +108,7 @@ class EditorRecovery:
         if not isinstance(document, dict):
             raise TypeError('draft document must be a dict')
         key = self.draft_key(document_id, source_filename)
+        self._ensure_dirs()
         epoch = _timestamp(updated_at)
         payload = {
             'draft_version': DRAFT_VERSION,
@@ -232,6 +233,7 @@ class EditorRecovery:
         digest = hashlib.sha256(raw).hexdigest()
         stem = _safe_name(source.stem) or 'legacy'
         target = self.legacy_backups_dir / f'{stem}-{digest[:16]}.json.bak'
+        self._ensure_dirs()
         if target.is_file():
             return target
         fd, temporary = tempfile.mkstemp(prefix='.legacy-backup-', suffix='.tmp',
@@ -249,6 +251,10 @@ class EditorRecovery:
         return target
 
     # -- internals ----------------------------------------------------------
+
+    def _ensure_dirs(self):
+        self.drafts_dir.mkdir(parents=True, exist_ok=True)
+        self.legacy_backups_dir.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def _mtime(path):

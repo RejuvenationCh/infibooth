@@ -191,6 +191,7 @@ def test_discard_with_only_a_source_filename_clears_that_document(tmp_path):
 
 def test_discard_keeps_corrupt_entries_removable(tmp_path):
     store = _recovery(tmp_path)
+    store.drafts_dir.mkdir(parents=True, exist_ok=True)
     corrupt = store.drafts_dir / 'broken.draft.json'
     corrupt.write_text('nope', encoding='utf-8')
     entries = store.list_drafts(include_corrupt=True)
