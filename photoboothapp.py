@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 
 from libs import app_paths
 
+# The headless self-test must not be parsed by Kivy's argv handling (unknown option
+# aborts with exit 2 before our entry point runs). This env var disables Kivy args.
+if '--self-test' in sys.argv:
+    os.environ['KIVY_NO_ARGS'] = '1'
+
 # Read-only bundle resources vs writable user data (repo root for both in development).
 RESOURCE_ROOT = app_paths.resource_root()
 DATA_ROOT = app_paths.data_root()

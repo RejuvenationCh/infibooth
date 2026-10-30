@@ -882,7 +882,8 @@ def test_headless_self_test_passes_in_development(tmp_path):
     import sys
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = dict(os.environ, PHOTOBOOTH_DATA_ROOT=str(tmp_path), KIVY_NO_ARGS='1')
+    env = dict(os.environ, PHOTOBOOTH_DATA_ROOT=str(tmp_path))
+    env.pop('KIVY_NO_ARGS', None)
     result = subprocess.run(
         [sys.executable, os.path.join(project_root, 'photoboothapp.py'), '--self-test'],
         cwd=project_root, env=env, capture_output=True, text=True, timeout=180,
