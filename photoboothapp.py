@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from libs import app_paths
 from libs.instance_lock import InstanceLock
+from libs.version import APP_VERSION
 
 # The headless self-test must not be parsed by Kivy's argv handling (unknown option
 # aborts with exit 2 before our entry point runs). This env var disables Kivy args.
@@ -83,7 +84,6 @@ from libs.usb_transfer import UsbTransfer
 from libs.web_server import WebServer
 
 RINGLED = None
-APP_VERSION = '1.2'
 
 def signal_handler(sig, frame):
     print("\nCtrl+C detected. Exiting gracefully...")
