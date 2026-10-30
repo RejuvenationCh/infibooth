@@ -1,6 +1,6 @@
 # InfiBooth 1.2.0 — release / installation note (draft)
 
-> **Status:** release package built locally from final HEAD `293704c`
+> **Status:** release package built locally from final HEAD `54185e9`
 > (InfiBooth 1.2.0). The app is **ad-hoc signed for local integrity only**;
 > Developer ID signing and notarization remain pending external credentials (see
 > below). Artifact sizes and SHA-256 values are listed in this file.
@@ -14,24 +14,24 @@
 | `InfiBooth-1.2.0-arm64-SHA256SUMS.txt` | SHA-256 checksums for the DMG and ZIP. |
 | `build-metadata.json` | Version, build ID, git commit, Python/PyInstaller/dependency versions and build time. |
 
-## Artifacts built for this release (2026-10-30, HEAD 293704c)
+## Artifacts built for this release (2026-10-30, HEAD 54185e9)
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `InfiBooth-1.2.0-arm64.dmg` | 107,362,546 bytes (102 MB) | `7dc542312795001bd64b95fcb7ddfab42c59e2bf637a387522ee1071e428b504` |
-| `InfiBooth-1.2.0-arm64.zip` | 97,608,960 bytes (93 MiB) | `4d2f0dec9ee02c88e7eb58a178eb5f56236707bd9b645601dd89b09ab5783040` |
+| `InfiBooth-1.2.0-arm64.dmg` | 107,361,191 bytes (102 MB) | `f48cdb74cf7aaf7d1fdbd5d0a0c2020c4bcd4e3175bcccc30469b66560592d64` |
+| `InfiBooth-1.2.0-arm64.zip` | 97,610,059 bytes (93 MiB) | `17720976a20922222568ca219c10b6ec54c91f1b222c9fe18311470e6a2f894f` |
 | `InfiBooth.app` (built, not distributed directly) | 220 MB | bundle inside the DMG/ZIP |
 
 Both files are listed in `dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt` (and the
 stable `dist/SHA256SUMS`); `shasum -a 256 -c` passed for both.
 
 Build metadata (`dist/build-metadata.json`, also embedded in the bundle): version
-`1.2.0`, build ID `293704c`, git commit `293704c0dd76079e2961938b36baf96439d7fded`
+`1.2.0`, build ID `54185e9`, git commit `54185e9d83d7e81eb0c9fa0a257eb5aa8d9582d6`
 (tree clean), Python 3.12.14 (arm64), PyInstaller 6.22.3 with hooks 2026.9,
 macOS 27.0.1; dependencies Kivy 2.3.1, opencv-contrib-python 5.0.0.93, numpy 2.5.4,
 Flask 3.1.3, gphoto2 2.6.4, Pillow 13.0.0, qrcode 8.2, psutil 7.2.2, lxml 6.1.3.
 `Info.plist` carries `CFBundleShortVersionString`/`CFBundleVersion` = `1.2.0`,
-`InfiBoothBuildID` = `293704c`, `CFBundleIconFile` = `InfiBooth.icns` (1024 px,
+`InfiBoothBuildID` = `54185e9`, `CFBundleIconFile` = `InfiBooth.icns` (1024 px,
 original artwork), `CFBundleIdentifier` = `local.photobooth.app`.
 
 The app is self-contained: Python 3.12, Kivy, OpenCV, Flask, Pillow, qrcode,
@@ -99,7 +99,7 @@ the checksums). Full build documentation: [PACKAGING.md](PACKAGING.md).
 
 Pre-release verification (see [PACKAGING.md](PACKAGING.md) for commands):
 
-- Automated: final safe suite **1129 passed, 11 skipped** (the 11 skips are
+- Automated: final safe suite **1133 passed, 11 skipped** (the 11 skips are
   environment-gated); packaging tests **23 passed**, including version/icon/DMG/
   checksum checks, resource allowlist and no-real-photo-hash checks against the
   built artifact.
