@@ -531,3 +531,44 @@ def test_web_server_receives_stores_and_sharing_config(tmp_path, monkeypatch):
     assert sharing['token_ttl_seconds'] == 6 * 3600
     assert sharing['whatsapp_enabled'] is True
     assert sharing['email_enabled'] is False
+
+
+def test_build_share_state_uses_real_stores_and_public_configured_url(tmp_path):
+    from libs.events import EventStore
+    from libs.guest_access import GuestAccessStore
+    from libs.sessions import SessionStore
+
+    events_root = tmp_path / 'events'
+    event_store = EventStore(events_root)
+    event = event_store.create_event('Winter Gala', branding={'title': 'Winter Gala'})
+    event_store.set_active_event_id(event['id'])
+    sessions = SessionStore(events_root)
+    session = sessions.start(event, 'strip.json', {'backend': 'gphoto2'})
+    output = session.output_path('collage.jpg')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b'rendered-collage')
+    session.add_output('collage', output)
+    session.complete()
+    guest_access = GuestAccessStore(events_root / 'guest_tokens.json')
+
+    app = _event_app(
+        tmp_path,
+        SHARE=True,
+        WEB_PORT=5050,
+        SHARING_MODE='lan',
+        SHARE_BASE_URL='https://booth.example.com',
+        TOKEN_TTL_HOURS=24,
+        guest_access=guest_access,
+    )
+    state = app._build_share_state(session)
+
+    assert state['kind'] == 'public'
+    assert state['url'].startswith('https://booth.example.com/s/')
+    record = guest_access.resolve(state['token'])
+    assert record is not None
+    assert record['session_id'] == session.id
+    assert session.data['share']['token'] == state['token']
+    # The link is scoped to this session and resolves through the durable manifest.
+    resolved = sessions.find(record['session_id'])
+    assert resolved.id == session.id
+    assert resolved.data['outputs'][0]['kind'] == 'collage'
