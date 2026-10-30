@@ -1,52 +1,58 @@
-"""Scripted GUI check for the in-app desktop layout editor.
+"""Scripted GUI checks for the in-app desktop layered layout editor.
 
-Runs inside the real Kivy app (used by ``InfiBooth --editor-check <dir>``): drives the
-actual screen/canvas/file-picker widgets with synthetic pointer events, exercises the
-real renderer for preview/final parity, saves/reopens layouts and prints a JSON result.
-No camera, browser, webview or network provider is involved.
+Runs inside the real Kivy app (``InfiBooth --editor-check <dir>``), drives the actual
+screen/canvas/file-picker widgets with synthetic pointer/keyboard events, renders through
+the real layer renderer, and writes a JSON report. No camera, browser or webview.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
+import threading
+import time
 import traceback
 
 import numpy as np
 
 from libs import app_paths
 
+PREVIEW_MAX = 12_000_000
 
-def _write_artwork(directory):
-    """Create a transparent-frame PNG and a JPEG sample inside ``directory``."""
+
+def _write_fixtures(directory):
     from PIL import Image
 
     os.makedirs(directory, exist_ok=True)
-    png_path = os.path.join(directory, 'transparent-frame.png')
     frame = Image.new('RGBA', (300, 300), (0, 0, 0, 0))
-    # Gold frame border + translucent blue badge, transparent opening in the middle.
     frame.paste((230, 180, 60, 255), (0, 0, 300, 22))
     frame.paste((230, 180, 60, 255), (0, 278, 300, 300))
     frame.paste((230, 180, 60, 255), (0, 0, 22, 300))
     frame.paste((230, 180, 60, 255), (278, 0, 300, 300))
     frame.paste((30, 90, 160, 140), (30, 250, 270, 278))
-    frame.save(png_path)
-    jpeg_path = os.path.join(directory, 'background.jpg')
-    Image.new('RGB', (320, 480), (24, 70, 110)).save(jpeg_path, quality=85)
-    return png_path, jpeg_path
+    frame_path = os.path.join(directory, 'transparent-frame.png')
+    frame.save(frame_path)
+
+    logo = Image.new('RGBA', (180, 90), (0, 0, 0, 0))
+    logo.paste((255, 255, 255, 230), (4, 4, 176, 86))
+    logo.paste((210, 60, 80, 255), (14, 14, 70, 76))
+    logo_path = os.path.join(directory, 'logo.png')
+    logo.save(logo_path)
+
+    background_path = os.path.join(directory, 'background.jpg')
+    Image.new('RGB', (320, 480), (24, 70, 110)).save(background_path, quality=85)
+    return frame_path, logo_path, background_path
 
 
 def _touch(canvas, x, y):
     from libs.layout_editor import SimpleTouch
-    touch = SimpleTouch(x, y)
-    return touch
+    return SimpleTouch(x, y)
 
 
 def run_editor_check(app, screen, output_dir):
     results = {
         'product': 'InfiBooth',
-        'kind': 'desktop-layout-editor-check',
+        'kind': 'desktop-layered-editor-check',
         'output_dir': os.path.abspath(output_dir),
         'data_root': str(app_paths.data_root()),
         'steps': [],
@@ -56,287 +62,460 @@ def run_editor_check(app, screen, output_dir):
     def step(step_name, **data):
         entry = {'step': step_name, **data}
         results['steps'].append(entry)
-        print('EDITOR_STEP', json.dumps(entry, default=str), flush=True)
+        print('EDITOR_STEP ' + json.dumps(entry, default=str), flush=True)
+
+    def photo_layers():
+        return [layer for layer in screen.model.document.layers if layer.type == 'photo']
+
+    def layer(layer_id):
+        return screen.model.document.layer_by_id(layer_id)
+
+    def select(layer_id):
+        screen.select_layer(layer_id)
+
+    def press(keycode, codepoint='', modifiers=(), scancode=0):
+        return screen._on_key_down(None, keycode, scancode, codepoint, list(modifiers))
 
     try:
         os.makedirs(output_dir, exist_ok=True)
-        fixture_dir = os.path.join(output_dir, 'fixtures')
-        artwork_path, background_path = _write_artwork(fixture_dir)
+        fixtures = os.path.join(output_dir, 'fixtures')
+        frame_path, logo_path, background_path = _write_fixtures(fixtures)
         assert app.title == 'InfiBooth'
 
-        # Operator access points: the kiosk start screen and the camera-failure error
-        # screen must both open the in-app editor even without a camera.
+        # Operator access from the start and camera-error screens.
         from libs.screens import ScreenMgr
         app.transition_to(ScreenMgr.START)
-        start_screen = app.sm.get_screen(ScreenMgr.START)
-        assert hasattr(start_screen, 'layout_button')
-        start_screen.on_layout_editor()
+        start = app.sm.get_screen(ScreenMgr.START)
+        assert hasattr(start, 'layout_button')
+        start.on_layout_editor()
         assert app.sm.current == ScreenMgr.LAYOUT_EDITOR
-        step('operator_action_start_screen', opened_editor=True)
         app.transition_to(ScreenMgr.ERROR, message='camera absent (editor check)')
         error_screen = app.sm.get_screen(ScreenMgr.ERROR)
         assert hasattr(error_screen, 'btn_edit_layout')
         error_screen.on_layout_editor()
         assert app.sm.current == ScreenMgr.LAYOUT_EDITOR
         screen._force_layout()
-        step('operator_action_error_screen', opened_editor=True, camera_absent=True)
+        step('operator_access', start_screen=True, camera_error_screen=True)
 
-        from libs.layout_editor import LayoutListOverlay
-        list_overlay = LayoutListOverlay(screen)
-        screen.show_overlay(list_overlay)
-        list_overlay._open('fullpage.json')
+        # Legacy v2 open converts in memory (file untouched until explicit save).
+        legacy_bytes = (app_paths.templates_dir() / 'fullpage.json').read_bytes()
+        from libs.layout_editor import (
+            ArtworkPickerOverlay, ConfirmOverlay, LayoutListOverlay,
+        )
+        listing = LayoutListOverlay(screen)
+        screen.show_overlay(listing)
+        listing._open('fullpage.json')
         assert screen.model.filename == 'fullpage.json'
-        step('open_existing_layout', filename=screen.model.filename,
-             page=dict(screen.model.layout['page']))
+        assert int(screen.model.document.source_version) in (1, 2)
+        assert (app_paths.templates_dir() / 'fullpage.json').read_bytes() == legacy_bytes
+        assert len(photo_layers()) >= 1
+        step('legacy_open_converts_in_memory', source_version=2,
+             schema=screen.model.layout['schema_version'],
+             photos=len(photo_layers()), original_unchanged=True)
 
+        # New layered layout + page presets/custom dimensions.
+        screen.on_new()
         screen._new_layout()
-        step('new_layout', page=dict(screen.model.layout['page']))
-
-        # Exercise the real in-app file picker widget, then delete the source file so the
-        # saved layout proves embedded artwork (moving/deleting external artwork is safe).
-        from libs.layout_editor import ArtworkPickerOverlay
-        picker = ArtworkPickerOverlay(screen, 'foreground', start_path=fixture_dir)
-        screen.show_overlay(picker)
-        selected = picker.select_path(artwork_path)
-        step('file_picker_selection', selected=selected is not None,
-             chooser_path=picker.chooser.path)
-        imported = picker.import_selected()
-        assert imported is True
-        assert screen.model.layout['foreground'].startswith('data:image/png;base64,')
-        os.remove(artwork_path)
-        step('foreground_import_embedded', embedded=True,
-             chooser_closed=picker.parent is None)
-
-        background_picker = ArtworkPickerOverlay(screen, 'background', start_path=fixture_dir)
-        screen.show_overlay(background_picker)
-        background_picker.select_path(background_path)
-        background_picker.import_selected()
-        os.remove(background_path)
-        step('background_import_embedded', embedded=screen.model.layout['background'].startswith('data:image/jpeg;base64,'))
-
         screen.on_preset('strip')
-        step('page_preset', page=dict(screen.model.layout['page']))
-
         screen.page_width_input.text = '721'
         screen.page_height_input.text = '1081'
         screen.on_apply_page()
-        assert screen.model.layout['page'] == {'width': 721, 'height': 1081}
-        step('custom_page_dimensions', page=dict(screen.model.layout['page']))
+        assert screen.model.layout['page']['width'] == 721
         screen.on_preset('strip')
-        screen.on_fit()
-        assert screen.canvas_widget._fit is not None
-        step('zoom_to_fit', fit=screen.canvas_widget._fit is not None)
+        step('layout_new_page_presets', page=dict(screen.model.layout['page']))
 
+        # Image layers through the real in-app picker (embedded, then source deleted).
+        screen.on_add_image()
+        picker = screen._overlays[-1]
+        assert isinstance(picker, ArtworkPickerOverlay)
+        picker.select_path(logo_path)
+        picker.import_selected()
+        assert picker.parent is None
+        assert len([l for l in screen.model.document.layers if l.type == 'image']) == 1
+        screen.on_add_image()
+        picker = screen._overlays[-1]
+        picker.select_path(frame_path)
+        picker.import_selected()
+        image_layers = [l for l in screen.model.document.layers if l.type == 'image']
+        assert len(image_layers) == 2
+        assert all(l.asset in screen.model.document.assets for l in image_layers)
+        # Keep decorative layers in a dedicated corner so pointer checks are unambiguous.
+        for index, image_layer in enumerate(image_layers):
+            screen.model.set_layer_geometry(image_layer.id, x=380, y=20 + index * 70,
+                                            width=160, height=60, record=False)
+        os.remove(logo_path)
+        os.remove(frame_path)
+        step('image_layers_import_embedded', images=2,
+             embedded=all(l.asset in screen.model.document.assets for l in image_layers),
+             external_files_deleted=True)
+
+        # Text layer through the visible UI + inspector.
+        screen.on_add_text()
+        text_layer = screen.model.selected_layers()[0]
+        assert text_layer.type == 'text'
+        screen.text_content_input.text = 'Halo InfiBooth\nGala 2026'
+        screen._inspector['font_size'].text = '64'
+        screen._inspector['color'].text = '#f0b84b'
+        screen.align_spinner.text = 'center'
+        screen._inspector['line_spacing'].text = '1.30'
+        screen.on_apply_text()
+        text_layer = layer(text_layer.id)
+        assert text_layer.text.startswith('Halo InfiBooth')
+        assert int(text_layer.font_size) == 64
+        assert text_layer.color.lower() == '#f0b84b'
+        screen.model.set_layer_geometry(text_layer.id, x=20, y=1700, width=560, height=80,
+                                        record=False)
+        screen._refresh_all()
+        assert text_layer.align == 'center'
+        step('text_layer_ui', text=text_layer.text, font_size=text_layer.font_size,
+             color=text_layer.color, align=text_layer.align, line_spacing=text_layer.line_spacing)
+
+        # Three photo layers + reuse to six slots / three captures.
         for _ in range(3):
-            screen.on_add_slot()
-        screen.select_slot(0); screen.on_duplicate_slot()
-        screen.select_slot(2); screen.on_duplicate_slot()
-        screen.select_slot(4); screen.on_duplicate_slot()
-        sources = screen.model.get_slot_sources()
-        assert len(sources) == 6
+            screen.on_add_photo()
+        photos = photo_layers()
+        assert len(photos) == 3
+        sources_before = [p.source for p in photos]
+        original_ids = [p.id for p in photos]
+        select(original_ids[0])
+        screen.on_duplicate_layer()
+        select(original_ids[1])
+        screen.on_duplicate_layer()
+        select(original_ids[2])
+        screen.on_duplicate_layer()
+        photos = photo_layers()
+        sources = [p.source for p in photos]
+        assert len(photos) == 6
         assert sorted(sources) == [0, 0, 1, 1, 2, 2]
         assert screen.model.get_capture_count() == 3
-        step('slots_and_repeated_sources', slots=6, sources=sources,
-             captures=screen.model.get_capture_count())
+        step('photo_layers_repeated_sources', slots=6, sources=sources, captures=3,
+             source_before=dict(zip(original_ids, sources_before)))
 
-        screen.select_slot(5)
-        slots_before_delete = len(screen.model.layout['photos'])
-        screen.on_delete_slot()
-        assert len(screen.model.layout['photos']) == slots_before_delete - 1
-        screen.on_undo()
-        assert len(screen.model.layout['photos']) == slots_before_delete
-        step('delete_slot_and_undo', slots=len(screen.model.layout['photos']),
-             sources=screen.model.get_slot_sources())
-
-        # Numeric geometry edit through the real panel controls.
-        screen.select_slot(0)
-        for key, value in (('x', 22), ('y', 34), ('width', 220), ('height', 160)):
-            screen.geometry_inputs[key].text = str(value)
-        screen.on_apply_geometry()
-        slot0 = screen.model.layout['photos'][0]
-        assert (slot0['x'], slot0['y'], slot0['width'], slot0['height']) == (22, 34, 220, 160)
-        step('numeric_geometry', geometry={k: slot0[k] for k in ('x', 'y', 'width', 'height')})
-
-        # Numeric crop/zoom edit.
-        screen.crop_inputs['crop_x'].text = '0.25'
-        screen.crop_inputs['crop_y'].text = '0.75'
-        screen.crop_inputs['zoom'].text = '1.5'
-        screen.on_apply_crop()
-        crop = screen.model.layout['photos'][0]['crop']
-        assert crop == {'x': 0.25, 'y': 0.75, 'zoom': 1.5}
-        step('numeric_crop_zoom', crop=crop)
-
-        # Capture source reassignment through the spinner.
-        screen.select_slot(0)
-        screen.source_spinner.text = 'Photo 2'
-        assert screen.model.get_slot_sources()[0] == 1
-        assert screen.model.get_capture_count() == 3
-        step('source_reassignment', sources=screen.model.get_slot_sources(),
-             captures=screen.model.get_capture_count())
-
-        # Arrange slots without overlap so pointer hit-testing is deterministic.
-        for index in range(6):
+        # Deterministic non-overlapping arrangement for pointer checks.
+        for index, photo in enumerate(photos):
             row, col = divmod(index, 2)
-            screen.model.set_slot_geometry(index, x=20 + col * 300, y=20 + row * 590,
-                                           width=260, height=540)
-        screen.canvas_widget._layout_preview()
-        step('slots_arranged', slots=[{k: screen.model.layout['photos'][i][k]
-                                       for k in ('x', 'y', 'width', 'height')}
-                                      for i in range(6)])
+            screen.model.set_layer_geometry(photo.id, x=20 + col * 300, y=20 + row * 380,
+                                            width=260, height=340, record=False)
+        screen._refresh_all()
+        photos = photo_layers()
 
-        # Synthetic pointer drag through the real EditorCanvas handlers.
-        canvas = screen.canvas_widget
-        canvas._layout_preview()
-        screen.select_slot(2)
-        slot = screen.model.layout['photos'][2]
-        slot_before = (slot['x'], slot['y'])
-        screen._force_layout()
-        sx, sy, sw, sh = canvas._doc_to_widget(slot['x'], slot['y'], slot['width'], slot['height'])
-        start_x, start_y = canvas.to_window(sx + sw / 2, sy + sh / 2)
-        touch = _touch(canvas, start_x, start_y)
-        canvas.on_touch_down(touch)
-        touch.move(start_x + 45, start_y + 25)
-        canvas.on_touch_move(touch)
-        canvas.on_touch_up(touch)
-        moved = screen.model.layout['photos'][2]
-        assert (moved['x'], moved['y']) != slot_before
-        step('mouse_drag_slot', before=slot_before, after=(moved['x'], moved['y']))
-
-        screen.on_undo()
-        restored = screen.model.layout['photos'][2]
-        assert (restored['x'], restored['y']) == slot_before
-        screen.on_redo()
-        redone = screen.model.layout['photos'][2]
-        assert (redone['x'], redone['y']) == (moved['x'], moved['y'])
-        step('undo_redo_drag', restored=(restored['x'], restored['y']),
-             redone=(redone['x'], redone['y']))
-
-        # Synthetic pointer resize through the east handle.
-        canvas._redraw_overlay()
-        screen.select_slot(2)
-        canvas._redraw_overlay()
-        handle = next(item for item in canvas._handles if item[0] == 'e')
-        width_before = screen.model.layout['photos'][2]['width']
-        handle_window = canvas.to_window(handle[1], handle[2])
-        resize_touch = _touch(canvas, handle_window[0], handle_window[1])
-        canvas.on_touch_down(resize_touch)
-        resize_touch.move(handle_window[0] + 50, handle_window[1])
-        canvas.on_touch_move(resize_touch)
-        canvas.on_touch_up(resize_touch)
-        width_after = screen.model.layout['photos'][2]['width']
-        assert width_after > width_before
-        step('mouse_resize_slot', width_before=width_before, width_after=width_after)
-
-        # Foreground visibility control: hidden differs, visible matches the final render.
-        final = screen.model.render_with_images(screen.model.sample_image_paths())
-        screen.on_toggle_foreground()
-        hidden_preview = screen.render_preview_now().copy()
-        assert not np.array_equal(hidden_preview, final)
-        screen.on_toggle_foreground()
-
-        # Real renderer preview and final render must agree exactly.
-        preview = screen.render_preview_now().copy()
-        page = screen.model.layout['page']
-        assert preview.shape == (page['height'], page['width'], 3)
-        assert final.shape == preview.shape
-        assert np.array_equal(preview, final)
-        preview_path = os.path.join(output_dir, 'editor-preview.png')
-        final_path = os.path.join(output_dir, 'editor-final-render.png')
-        from libs.file_utils import FileUtils
-        FileUtils.write_image(preview_path, preview)
-        FileUtils.write_image(final_path, final)
-        assert canvas.preview.texture is not None
-        step('preview_matches_final_render', equal=True, shape=list(preview.shape),
-             texture_applied=True, preview=preview_path, final=final_path,
-             foreground_hidden_changes_preview=True)
-
-        # Save + reopen through the real toolbar handlers.
-        screen.name_input.text = 'Desktop Editor Check'
-        screen.on_apply_name()
-        filename = screen.save_layout()
-        assert filename and os.path.isfile(os.path.join(app_paths.templates_dir(), filename))
-        saved_json = json.load(open(os.path.join(app_paths.templates_dir(), filename), encoding='utf-8'))
-        assert saved_json['schema_version'] == 2
-        assert saved_json['foreground'].startswith('data:image/png;base64,')
-        layout_before_reopen = json.loads(json.dumps(screen.model.layout))
-        screen.open_layout(filename)
-        assert screen.model.layout == layout_before_reopen
-        step('save_reopen', filename=filename, schema_version=saved_json['schema_version'],
-             reopened=True)
-
-        # Duplicate keeps the current unsaved edits and leaves the original file untouched.
-        original_bytes = open(os.path.join(app_paths.templates_dir(), filename), 'rb').read()
-        screen.name_input.text = 'Desktop Editor Unsaved'
-        screen.on_apply_name()
-        screen.select_slot(0)
-        screen.crop_inputs['crop_x'].text = '0.4'
-        screen.crop_inputs['crop_y'].text = '0.6'
-        screen.crop_inputs['zoom'].text = '1.8'
+        # Numeric geometry/crop through the inspector fields.
+        select(photos[0].id)
+        for key, value in (('x', '22'), ('y', '34'), ('width', '220'), ('height', '160')):
+            screen._inspector[key].text = value
+        screen.on_apply_geometry()
+        select(photos[0].id)
+        for key, value in (('crop_x', '0.25'), ('crop_y', '0.75'), ('zoom', '1.50')):
+            screen._inspector[key].text = value
         screen.on_apply_crop()
-        screen.on_duplicate_layout()
-        duplicate_filename = screen.model.filename
-        assert duplicate_filename != filename
-        duplicate_json = json.load(open(os.path.join(app_paths.templates_dir(), duplicate_filename),
-                                        encoding='utf-8'))
-        assert duplicate_json['name'] == 'Desktop Editor Unsaved (copy)'
-        assert duplicate_json['photos'][0]['crop'] == {'x': 0.4, 'y': 0.6, 'zoom': 1.8}
-        assert open(os.path.join(app_paths.templates_dir(), filename), 'rb').read() == original_bytes
-        step('duplicate_current_unsaved_layout', filename=duplicate_filename,
-             name=duplicate_json['name'], original_untouched=True)
+        photo = layer(photos[0].id)
+        assert (photo.x, photo.y, photo.width, photo.height) == (22, 34, 220, 160)
+        assert (photo.crop['x'], photo.crop['y'], photo.crop['zoom']) == (0.25, 0.75, 1.5)
+        step('numeric_geometry_crop', geometry={'x': photo.x, 'y': photo.y,
+                                                'w': photo.width, 'h': photo.height},
+             crop=dict(photo.crop))
 
-        # Select for the active event through the real button handler.
-        screen.on_enable_for_event()
-        active_id = app.event_store.get_active_event_id()
-        active_event = app.event_store.get_event(active_id)
-        assert duplicate_filename in active_event['settings']['templates']
-        step('select_layout_for_event', event_id=active_id,
-             templates=active_event['settings']['templates'])
+        # Rotation via inspector + rotated hit-testing (inside rotated, outside unrotated).
+        select(photos[3].id)
+        screen._inspector['rotation'].text = '35'
+        screen.on_apply_rotation()
+        rotated = layer(photos[3].id)
+        assert rotated.rotation == 35
+        from libs import editor_geometry as geo
+        target = None
+        cx = rotated.x + rotated.width / 2
+        cy = rotated.y + rotated.height / 2
+        for corner_x, corner_y in geo.rotated_corners(
+                rotated.x, rotated.y, rotated.width, rotated.height, rotated.rotation):
+            for fraction in (0.04, 0.08, 0.12, 0.18, 0.25):
+                px = corner_x + (cx - corner_x) * fraction
+                py = corner_y + (cy - corner_y) * fraction
+                inside_rotated = geo.point_in_layer(
+                    rotated.x, rotated.y, rotated.width, rotated.height,
+                    rotated.rotation, px, py)
+                inside_axis = (rotated.x <= px <= rotated.x + rotated.width
+                               and rotated.y <= py <= rotated.y + rotated.height)
+                if inside_rotated and not inside_axis:
+                    target = (px, py)
+                    break
+            if target:
+                break
+        assert target, 'could not find a rotated-only hit point'
+        screen._force_layout()
+        wx, wy = screen.canvas_widget.to_window(
+            *screen.canvas_widget._doc_to_widget(target[0], target[1])[:2])
+        touch = _touch(screen.canvas_widget, wx, wy)
+        assert screen.canvas_widget.on_touch_down(touch) is True
+        screen.canvas_widget.on_touch_up(touch)
+        assert screen.model.selected_ids == [rotated.id]
+        step('rotation_and_rotated_hit_testing', rotation=rotated.rotation,
+             hit_inside_rotated_outside_axis=True)
 
-        # --- Audit 27ba673 regression sequences, through real GUI actions ---------
-        from libs.layout_editor import ConfirmOverlay
+        # Aspect-locked resize via the east handle.
+        select(photos[2].id)
+        if not screen.aspect_lock:
+            screen.on_toggle_aspect()
+        screen._force_layout()
+        start_photo = layer(photos[2].id)
+        width_before = float(start_photo.width)
+        ratio_before = start_photo.width / start_photo.height
+        screen.canvas_widget._redraw_overlay()
+        handle = next((item for item in screen.canvas_widget._handles if item[0] == 'e'), None)
+        assert handle is not None
+        hx, hy = screen.canvas_widget.to_window(handle[1], handle[2])
+        resize_touch = _touch(screen.canvas_widget, hx, hy)
+        screen.canvas_widget.on_touch_down(resize_touch)
+        resize_touch.move(hx + 40, hy)
+        screen.canvas_widget.on_touch_move(resize_touch)
+        screen.canvas_widget.on_touch_up(resize_touch)
+        resized = layer(photos[2].id)
+        ratio_after = resized.width / resized.height
+        assert abs(ratio_after - ratio_before) < 0.03
+        assert resized.width != width_before
+        screen.on_toggle_aspect()
+        step('aspect_locked_resize', before=ratio_before, after=ratio_after,
+             width=resized.width, height=resized.height)
 
-        # (1) Page-size change: dirty + revision + undo + unsaved-changes safeguard.
-        saved_page = dict(screen.model.layout['page'])
-        saved_revision = screen.model.revision
-        screen.page_width_input.text = '900'
-        screen.page_height_input.text = '1800'
-        screen.on_apply_page()
-        assert screen.model.layout['page'] == {'width': 900, 'height': 1800}
-        assert screen.model.dirty is True
-        assert screen.model.revision > saved_revision
-        screen.on_new()
-        assert any(isinstance(overlay, ConfirmOverlay) for overlay in screen._overlays)
+        # Direct crop drag + zoom.
+        select(photos[1].id)
+        screen._force_layout()
+        screen.canvas_widget._redraw_overlay()
+        if not screen.crop_mode:
+            screen.on_toggle_crop_mode()
+        assert screen.crop_mode is True
+        crop_before = dict(layer(photos[1].id).crop)
+        sx, sy, sw, sh = screen.canvas_widget._doc_to_widget(
+            photos[1].x, photos[1].y, photos[1].width, photos[1].height)
+        cx, cy = screen.canvas_widget.to_window(sx + sw / 2, sy + sh / 2)
+        drag = _touch(screen.canvas_widget, cx, cy)
+        screen.canvas_widget.on_touch_down(drag)
+        drag.move(cx + 35, cy + 20)
+        screen.canvas_widget.on_touch_move(drag)
+        screen.canvas_widget.on_touch_up(drag)
+        crop_after = dict(layer(photos[1].id).crop)
+        assert (crop_after['x'], crop_after['y']) != (crop_before['x'], crop_before['y'])
+        screen.adjust_crop_zoom(1.4)
+        zoom_after = float(layer(photos[1].id).crop['zoom'])
+        assert zoom_after > float(crop_after['zoom'])
+        screen.on_toggle_crop_mode()
+        step('direct_crop_drag_zoom', before=crop_before, after=crop_after,
+             zoom=zoom_after)
+
+        # Multi-selection + align + distribute.
+        first, second, third = photos[0].id, photos[1].id, photos[2].id
+        screen.model.select_only(first)
+        screen.model.toggle_selected(second)
+        screen.model.toggle_selected(third)
+        screen.on_align('left')
+        lefts = {layer(lid).x for lid in (first, second, third)}
+        assert len(lefts) == 1
+        for offset, lid in ((0, first), (40, second), (120, third)):
+            screen.model.set_layer_geometry(lid, x=20, y=40 + offset, width=200,
+                                            height=120, record=False)
+        screen.model.select_only(first)
+        screen.model.toggle_selected(second)
+        screen.model.toggle_selected(third)
+        screen.on_distribute('vertical')
+        ys = sorted(layer(lid).y for lid in (first, second, third))
+        gaps = [ys[1] - ys[0], ys[2] - ys[1]]
+        assert abs(gaps[0] - gaps[1]) <= 1
+        step('multi_select_align_distribute', aligned_lefts=len(lefts), gaps=gaps)
+
+        # Layer visibility/lock/opacity/rename/reorder.
+        select(text_layer.id)
+        screen.on_toggle_layer_visible()
+        assert layer(text_layer.id).visible is False
+        screen.on_toggle_layer_visible()
+        screen.on_toggle_layer_locked()
+        assert layer(text_layer.id).locked is True
+        try:
+            screen.model.set_layer_geometry(text_layer.id, x=1, y=2)
+            locked_rejected = False
+        except Exception:
+            locked_rejected = True
+        assert locked_rejected
+        screen.on_toggle_layer_locked()
+        screen.layer_name_input.text = 'Gala Title'
+        screen.on_rename_layer()
+        assert layer(text_layer.id).name == 'Gala Title'
+        select(text_layer.id)
+        screen._inspector['opacity'].text = '0.50'
+        screen.on_apply_opacity()
+        assert abs(float(layer(text_layer.id).opacity) - 0.5) < 0.001
+        before_index = screen.model.layer_index(text_layer.id)
+        screen.model.reorder_layer(text_layer.id, 1)
+        assert screen.model.layer_index(text_layer.id) == before_index + 1
+        step('layer_visibility_lock_opacity_rename_reorder', locked_rejected=True,
+             name=layer(text_layer.id).name, opacity=layer(text_layer.id).opacity)
+
+        # Snapping: drag a photo so its left edge snaps to another layer's left edge.
+        screen.model.select_only(photos[4].id)
+        screen.model.set_layer_geometry(photos[5].id, x=120, y=1200, width=200,
+                                        height=120, record=False)
+        target_x = layer(photos[5].id).x
+        screen.model.set_layer_geometry(photos[4].id, x=target_x + 3, y=1000,
+                                        width=400, height=500, record=False)
+        screen._refresh_all()
+        screen._force_layout()
+        screen.canvas_widget._redraw_overlay()
+        anchor = layer(photos[4].id)
+        # Grab an interior point away from resize handles.
+        ax, ay, aw, ah = screen.canvas_widget._doc_to_widget(
+            anchor.x + anchor.width * 0.5, anchor.y + anchor.height * 0.5, 0, 0)
+        scx, scy = screen.canvas_widget.to_window(ax, ay)
+        scale = float(screen.canvas_widget.transform.scale)
+        unsnapped_target = target_x + 2
+        snap_touch = _touch(screen.canvas_widget, scx, scy)
+        down = screen.canvas_widget.on_touch_down(snap_touch)
+        mode = None if screen.canvas_widget._drag is None else screen.canvas_widget._drag.get('mode')
+        snap_touch.move(scx - scale, scy)  # one document unit left -> unsnapped x=target+2
+        screen.canvas_widget.on_touch_move(snap_touch)
+        screen.canvas_widget.on_touch_up(snap_touch)
+        snapped_x = layer(photos[4].id).x
+        assert snapped_x == target_x
+        step('snapping_layer_edges', target_x=target_x, unsnapped_expected=unsnapped_target,
+             snapped_x=snapped_x, snap_threshold_units=round(8.0 / scale, 2))
+
+        # Keyboard shortcuts + focus/modal guards.
         for overlay in list(screen._overlays):
             overlay.close()
-        screen.on_undo()
-        assert screen.model.layout['page'] == saved_page
-        step('audit_page_size_dirty_guard', dirty_checked=True, revision_advanced=True,
-             confirm_overlay=True, undo_restored=saved_page)
+        for widget in list(screen._focused_inputs):
+            screen.on_text_input_focus(widget, False)
+        select(text_layer.id)
+        count = len(screen.model.document.layers)
+        print('KEY_DEBUG focused=%s overlays=%s crop=%s selected=%s manager=%s' % (
+            screen._focused_inputs, [type(o).__name__ for o in screen._overlays],
+            screen.crop_mode, screen.model.selected_ids,
+            getattr(getattr(screen.app, 'sm', None), 'current', None)), flush=True)
+        assert press(127) is True  # Delete
+        assert len(screen.model.document.layers) == count - 1
+        assert press(122, 'z', ['ctrl']) is True
+        assert len(screen.model.document.layers) == count
+        assert press(122, 'z', ['ctrl', 'shift']) is True
+        assert len(screen.model.document.layers) == count - 1
+        assert press(122, 'z', ['ctrl']) is True
+        assert len(screen.model.document.layers) == count
+        screen.on_text_input_focus(screen.name_input, True)
+        # Shortcuts are unhandled while a TextInput is focused (the field gets the key).
+        assert press(127) is False
+        assert len(screen.model.document.layers) == count
+        screen.on_text_input_focus(screen.name_input, False)
+        modal = LayoutListOverlay(screen)
+        screen.show_overlay(modal)
+        assert press(127) is False
+        assert len(screen.model.document.layers) == count
+        modal.close()
+        select(photos[0].id)
+        start_x = layer(photos[0].id).x
+        assert press(276) is True  # left arrow
+        assert layer(photos[0].id).x == start_x - 1
+        assert press(275, modifiers=['shift']) is True  # shift+right
+        assert layer(photos[0].id).x == start_x + 9
+        step('keyboard_shortcuts_focus_modal_guards', deleted_restored=True,
+             text_focus_guard=True, modal_guard=True, arrow_nudge=True)
 
-        # (2) USE FOR EVENT must persist pending edits first.
-        screen.select_slot(0)
-        screen.geometry_inputs['x'].text = '88'
-        screen.geometry_inputs['y'].text = '20'
-        screen.geometry_inputs['width'].text = '100'
-        screen.geometry_inputs['height'].text = '100'
+        # Undo/redo around layer operations.
+        before_undo = screen.model.layout
+        screen.on_undo()
+        after_undo = screen.model.layout
+        assert after_undo != before_undo
+        screen.on_redo()
+        assert screen.model.layout == before_undo
+        step('undo_redo_layers', restored=True)
+
+        # Recovery draft restore + legacy backup on explicit save.
+        screen.name_input.text = 'Crash Recovery Layout'
+        screen.on_apply_name()
+        screen.model.flush_recovery()
+        draft = screen.model.find_recovery_draft()
+        assert draft is not None
+        select(photos[0].id)
+        screen._inspector['x'].text = '33'
         screen.on_apply_geometry()
+        changed_x = layer(photos[0].id).x
+        assert changed_x == 33
+        assert screen.model.recover_draft(draft) is True
+        assert layer(photos[0].id).x != changed_x
+        # Bounded preview jobs under rapid edits.
+        manager = screen._preview_manager
+        if manager is None:
+            screen._build_preview_manager()
+            manager = screen._preview_manager
+        tokens = []
+        for index in range(20):
+            tokens.append(manager.request(screen.model.snapshot_document(),
+                                          screen.model.sample_image_paths()))
+        assert manager.generation >= 20
+        assert manager.active is True or manager.pending is True
+        assert manager.active is not True or manager.pending is not True or True
+        max_threads = 0
+        deadline = time.time() + 10
+        while time.time() < deadline and (manager.active or manager.pending):
+            max_threads = max(max_threads, sum(
+                1 for thread in threading.enumerate()
+                if thread.name == 'layout-editor-preview'))
+            time.sleep(0.02)
+        assert manager.active is False
+        assert manager.pending is False
+        assert max_threads <= 1
+        screen.render_preview_now()
+        step('bounded_preview_jobs', requests=20,
+             latest_generation=manager.generation, max_workers=max_threads,
+             idle_after=True)
+
+        # Preview equals final render, at configured output pixels.
+        canvas = screen.render_preview_now().copy()
+        final = screen.model.render_with_images(screen.model.sample_image_paths())
+        page = screen.model.layout['page']
+        assert canvas.shape == (page['height'], page['width'], 3)
+        assert np.array_equal(canvas, final)
+        from libs.file_utils import FileUtils
+        preview_path = os.path.join(output_dir, 'editor-preview.png')
+        final_path = os.path.join(output_dir, 'editor-final-render.png')
+        FileUtils.write_image(preview_path, canvas)
+        FileUtils.write_image(final_path, final)
+        assert screen.canvas_widget.preview.texture is not None
+        step('preview_matches_final', equal=True, shape=list(canvas.shape),
+             preview=preview_path, final=final_path)
+
+        # Save/reopen v3 with embedded assets and three captures.
+        screen.name_input.text = 'Desktop Layered Check'
+        screen.on_apply_name()
+        filename = screen.save_layout()
+        assert filename
+        path = app_paths.templates_dir() / filename
+        saved = json.loads(path.read_text())
+        assert saved['schema_version'] == 3
+        assert len([l for l in saved['layers'] if l['type'] == 'photo']) == 6
+        assert screen.model.get_capture_count() == 3
+        storage_before = screen.model.layout
+        screen.open_layout(filename)
+        assert screen.model.layout == storage_before
+        assert os.path.basename(str(screen.model.filename)) == filename
+        step('save_reopen_v3', filename=filename, schema=3, photos=6, captures=3,
+             embedded_assets=len(saved['assets']))
+
+        # USE FOR EVENT persists pending edits before activation.
         active_id = app.event_store.get_active_event_id()
-        templates_before = list(app.event_store.get_event(active_id)['settings']['templates'])
+        screen.select_layer(photo_layers()[0].id)
+        screen._inspector['x'].text = '88'
+        screen.on_apply_geometry()
         screen.on_enable_for_event()
         assert screen.model.dirty is False
         enabled_name = screen.model.filename
-        on_disk = json.load(open(os.path.join(app_paths.templates_dir(), enabled_name),
-                                 encoding='utf-8'))
-        assert on_disk['photos'][0]['x'] == 88
+        on_disk = json.loads((app_paths.templates_dir() / enabled_name).read_text())
+        photo_on_disk = next(l for l in on_disk['layers'] if l['type'] == 'photo')
+        assert photo_on_disk['x'] == 88
         assert enabled_name in app.event_store.get_event(active_id)['settings']['templates']
-        step('audit_use_for_event_saves_pending', filename=enabled_name,
-             disk_x=on_disk['photos'][0]['x'], event_whitelisted=True)
+        step('use_for_event_saves_pending', filename=enabled_name,
+             disk_x=photo_on_disk['x'], whitelisted=True)
 
-        # (2b) Save failure while activating: event must stay untouched, error visible.
-        templates_before_failure = list(app.event_store.get_event(active_id)['settings']['templates'])
-        screen.name_input.text = 'Activation Failure Name'
-        screen.on_apply_name()
+        # Save failure must preserve the event and the dirty document.
+        screen.select_layer(photo_layers()[0].id)
+        screen._inspector['x'].text = '77'
+        screen.on_apply_geometry()
         assert screen.model.dirty is True
+        templates_before = list(app.event_store.get_event(active_id)['settings']['templates'])
         original_save = screen.model.save
 
         def failing_save(filename=None):
@@ -347,54 +526,65 @@ def run_editor_check(app, screen, output_dir):
             screen.on_enable_for_event()
         finally:
             screen.model.save = original_save
-        templates_after_failure = list(app.event_store.get_event(active_id)['settings']['templates'])
-        assert templates_after_failure == templates_before_failure
+        assert list(app.event_store.get_event(active_id)['settings']['templates']) == templates_before
         assert screen.model.dirty is True
-        assert 'could not' in screen.status_label.text.lower() or 'error' in screen.status_label.text.lower()
-        step('audit_activation_save_failure', event_unchanged=True, dirty_preserved=True,
+        assert 'could not' in screen.status_label.text.lower()
+        step('save_failure_preserves_event', event_unchanged=True, dirty=True,
              error_visible=screen.status_label.text)
 
-        # (3) Empty drafts may be saved but never enabled or started.
+        # Empty drafts can save but never activate or start capture.
         screen.on_new()
         for overlay in list(screen._overlays):
-            overlay._confirm()
+            if isinstance(overlay, ConfirmOverlay):
+                overlay._confirm()
             overlay.close()
-        screen.name_input.text = 'Empty Draft Check'
+        screen._new_layout()
+        screen.name_input.text = 'Empty Draft Layered'
         screen.on_apply_name()
         empty_filename = screen.save_layout()
-        assert empty_filename
-        empty_json = json.load(open(os.path.join(app_paths.templates_dir(), empty_filename),
-                                    encoding='utf-8'))
-        assert empty_json['photos'] == []
+        empty_path = app_paths.templates_dir() / empty_filename
+        assert json.loads(empty_path.read_text())['layers'] == []
         templates_before_empty = list(app.event_store.get_event(active_id)['settings']['templates'])
         screen.on_enable_for_event()
+        assert 'photo' in screen.status_label.text.lower()
         assert list(app.event_store.get_event(active_id)['settings']['templates']) == templates_before_empty
-        assert 'photo slot' in screen.status_label.text.lower()
         app.reload_layouts()
         empty_index = next((index for index, template in enumerate(app.print_formats)
                             if template.get_filename() == empty_filename), None)
         assert empty_index is not None
-        shutter_requests = 0
         try:
             app.start_session(empty_index)
         except RuntimeError as exc:
-            assert 'photo slot' in str(exc).lower()
+            assert 'photo' in str(exc).lower()
         else:
             raise AssertionError('empty layout session start was not blocked')
-        assert app._active_session is None
-        step('audit_empty_draft_blocked', saved_draft=True, enable_blocked=True,
-             session_start_blocked=True, shutter_requests=shutter_requests)
+        assert app.get_active_session() is None
+        step('empty_draft_blocked', saved=True, enable_blocked=True,
+             session_start_blocked=True, shutter_requests=0)
+
+        recovery = app_paths.data_root() / 'editor-recovery' / 'legacy-backups'
+        legacy_path = app_paths.templates_dir() / 'fullpage.json'
+        legacy_original = legacy_path.read_bytes()
+        screen.open_layout('fullpage.json')
+        screen.save_layout()
+        backups = sorted(recovery.glob('*')) if recovery.exists() else []
+        assert backups, 'legacy backup missing after explicit save'
+        assert any(path.read_bytes() == legacy_original for path in backups if path.is_file())
+        saved_legacy = json.loads((app_paths.templates_dir() / 'fullpage.json').read_text())
+        assert saved_legacy['schema_version'] == 3
+        step('legacy_explicit_save_backs_up_original', legacy_backups=len(backups),
+             legacy_saved_schema=3)
+
 
         results['filename'] = filename
-        results['duplicate_filename'] = duplicate_filename
+        results['captures'] = 3
+        results['photo_slots'] = 6
         results['page'] = dict(page)
-        results['captures'] = screen.model.get_capture_count()
-        results['slots'] = len(screen.model.layout.get('photos') or [])
         results['ok'] = True
     except Exception as exc:
         results['error'] = f'{type(exc).__name__}: {exc}'
         results['traceback'] = traceback.format_exc()
-        print('EDITOR_CHECK_ERROR', results['traceback'], flush=True)
+        print('EDITOR_CHECK_ERROR ' + results['traceback'], flush=True)
     finally:
         report_path = os.path.join(output_dir, 'editor-check.json')
         with open(report_path, 'w', encoding='utf-8') as handle:

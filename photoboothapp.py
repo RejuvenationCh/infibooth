@@ -20,13 +20,14 @@ if '--self-test' in sys.argv:
 
 # Packaged GUI verification for the in-app desktop layout editor (no browser).
 _EDITOR_CHECK = '--editor-check' in sys.argv
-if _EDITOR_CHECK:
+_DESKTOP_CHECK = '--desktop-check' in sys.argv
+if _EDITOR_CHECK or _DESKTOP_CHECK:
     os.environ['KIVY_NO_ARGS'] = '1'
 
 
-def _editor_check_output_dir():
+def _editor_check_output_dir(flag='--editor-check'):
     try:
-        index = sys.argv.index('--editor-check')
+        index = sys.argv.index(flag)
         value = sys.argv[index + 1] if index + 1 < len(sys.argv) else ''
     except ValueError:
         value = ''
@@ -257,6 +258,9 @@ class PhotoboothApp(App):
             # Camera absence must not block layout editing / editor verification.
             self._requested_screen = ScreenMgr.LAYOUT_EDITOR
             self._requested_kwargs = {}
+        if _DESKTOP_CHECK:
+            self._requested_screen = ScreenMgr.START
+            self._requested_kwargs = {}
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -278,11 +282,25 @@ class PhotoboothApp(App):
         if _EDITOR_CHECK:
             self._editor_check_dir = _editor_check_output_dir()
             Clock.schedule_once(self._start_editor_check, 0.8)
+        if _DESKTOP_CHECK:
+            self._desktop_check_dir = _editor_check_output_dir('--desktop-check')
+            Clock.schedule_once(self._start_desktop_check, 0.8)
         return self.sm
 
     def _on_window_size_changed(self, window, size):
         if getattr(self, 'sm', None) is not None:
             self.sm.size = size
+
+    def _start_desktop_check(self, dt):
+        Logger.info('PhotoboothApp: starting desktop event/editor check in %s', self._desktop_check_dir)
+        try:
+            from libs.desktop_check import run_desktop_check
+            self.exit_code = run_desktop_check(self, self._desktop_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: desktop check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+        Clock.schedule_once(lambda _dt: self.stop(), 0.3)
 
     def _start_editor_check(self, dt):
         Logger.info('PhotoboothApp: starting desktop editor check in %s', self._editor_check_dir)
