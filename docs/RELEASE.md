@@ -13,7 +13,7 @@ explicitly **not** claimed as verified.
 
 | Area | Delivered | Evidence status |
 |---|---|---|
-| Sony / tethered camera foundation | `python-gphoto2` compatibility facade (no ctypes/native-pointer code), explicit backend/model/port selection, one physical camera for **both** preview and capture, busy/missing-camera errors instead of silent webcam fallback, selection preserved through startup/reconnect/reset, generation-guarded capture lifecycle, exact camera bytes preserved as originals | mock/integration tests; **physical ZV-E10 unverified (not attached)** |
+| Sony / tethered camera foundation | `python-gphoto2` compatibility facade (no ctypes/native-pointer code), explicit backend/model/port selection, one physical camera for **both** preview and capture, busy/missing-camera errors instead of silent webcam fallback, selection preserved through startup/reconnect/reset, generation-guarded capture lifecycle, exact camera bytes preserved as originals (registered in the session manifest), idle-preview unplug detected by health checks, close/release accounting that refuses a second owner when the native handle may still be stuck | mock/integration tests + independent review; **physical ZV-E10 unverified (not attached)** |
 | Webcam / UVC | explicit OpenCV/AVFoundation backend + index, `CAP_AVFOUNDATION`, negotiated size/FPS read back, indices > 2 | mock tests; real Camera permission/live webcam unverified |
 | Events | versioned atomic JSON event store, create/duplicate/activate, frozen per-guest snapshot, per-event layout whitelist, branding (title/subtitle/accent), first-run default event from booth settings, operator CRUD in `/admin/events` | automated tests + real Flask integration |
 | Sessions / originals | isolated per-guest session directories, `originals/`, `working/`, `outputs/`, immutable event snapshot, late/stale results rejected, legacy `DCIM/save` timestamps still readable, same-second sessions collision-free (UUIDs) | automated + mock end-to-end (originals byte-identical after render/save) |
@@ -98,7 +98,7 @@ OpenCV 5.0.0, numpy 2.5.4, Flask 3.1.3, pytest 9.2.0, `gphoto2` 2.6.4 (bundled l
 Pillow 13.0.0, psutil 7.2.2. No Sony ZV-E10 attached during this work.
 
 ```text
-.venv/bin/python -m pytest            → 552 passed (safe suite; no camera/hardware opened)
+.venv/bin/python -m pytest            → 567 passed (safe suite; no camera/hardware opened)
 .venv/bin/python tools/camera_check.py --backend gphoto2
     → python-gphoto2 available, libgphoto2 2.5.34, "camera: none detected", exit 0 (no shutter)
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command   → OK
@@ -137,6 +137,22 @@ extensions, installer. Legacy hardware scripts stay excluded from collection
 - Storage: `DCIM/events/<event>/event.json`, `…/sessions/<session>/{session.json,originals,
   working,outputs}`; legacy `DCIM/save/<timestamp>/` retained for gallery/USB compatibility.
 
+## Independent review and acceptance results
+
+- **Camera/lifetime review** (camera owner, read-only over the integration diff) found and we fixed:
+  startup camera failure crashed before the maintenance screen (H1), originals were not registered
+  in the session manifest (M1), reset/reconnect could construct a second camera owner after a failed
+  close (M2), idle-preview unplug was not detected by diagnostics (M3), plus low-severity fixes:
+  operator-visible invalid camera config, guarded shutdown close, save-destination provenance,
+  detected port recording, and double-activation guard. Review also verified selection propagation,
+  single camera ownership, retake/serial original safety and Linux/Pi legacy paths.
+- **Real fresh-install acceptance** (isolated copy of the committed tree, actual PyPI install):
+  PASS — `bash install.sh` exit 0 (~16 s), fresh `.venv` Python 3.12.14, clean imports and
+  `pip check`, second run reuses the venv and preserves `config.ini` + photos byte-identically.
+  Evidence: `docs/reviews/install-acceptance.md`; doc inaccuracies found by that check were fixed.
+- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 567 automated tests with
+  no hardware/network/provider side effects.
+
 ## Security / privacy notes
 
 - Guest URLs use opaque per-session tokens with TTL/revocation; guest routes never accept paths,
@@ -161,8 +177,10 @@ extensions, installer. Legacy hardware scripts stay excluded from collection
    (source build needs Xcode CLT/CUPS headers).
 5. **Kivy window launch / permissions** — not launched during this work to avoid opening the Mac
    camera; `run-photobooth.command` is mock-tested for paths/exit behavior, real launch pending.
-6. **Legacy countdown stress harness** — was already broken at the base commit (stale fake app);
-   see commit for the updated harness/result once available; it remains a deliberate manual check.
+6. **Legacy countdown stress harness** — `test/test_countdown_stress.py` was already broken at the
+   base commit (its FakeApp predates current screen/app interfaces) and stays excluded from automated
+   collection; it was not used as release evidence. The automated suites and the mock end-to-end
+   acceptance cover the same flow contracts.
 7. **Packaging** — no signed `.app`, no Intel build, no notarization.
 8. **macOS native hotspot** — not implemented; hotspot mode remains the legacy Pi payload.
 9. **Guest/operator web pages** — verified with the Flask test client and static analysis, not in a
