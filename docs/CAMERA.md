@@ -180,3 +180,7 @@ fixed: a SIGSEGV from SWIG selection proxies outliving their parent lists (commi
 an upside-down preview caused by the legacy 180-degree gPhoto rotation (Sony frames are upright;
 rotation now auto-detected per manufacturer). Details, dimensions and remaining checks:
 `docs/reviews/hardware-zve10.md`.
+
+macOS claim note: if opening fails with `Could not claim the USB device (-53)`, quit
+Image Capture/Photos/Sony Imaging Edge and run `killall PTPCamera ptpcamerad` (sudo if needed),
+then reconnect. The booth itself never kills camera processes automatically.

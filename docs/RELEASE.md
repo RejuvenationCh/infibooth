@@ -98,7 +98,7 @@ OpenCV 5.0.0, numpy 2.5.4, Flask 3.1.3, pytest 9.2.0, `gphoto2` 2.6.4 (bundled l
 Pillow 13.0.0, psutil 7.2.2. No Sony ZV-E10 attached during this work.
 
 ```text
-.venv/bin/python -m pytest            → 567 passed (safe suite; no camera/hardware opened)
+.venv/bin/python -m pytest            → 688 passed (safe suite; no camera/hardware opened)
 .venv/bin/python tools/camera_check.py --backend gphoto2
     → python-gphoto2 available, libgphoto2 2.5.34, "camera: none detected", exit 0 (no shutter)
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command   → OK
@@ -139,6 +139,48 @@ extensions, installer. Deliberate manual screen-flow check:
 - Storage: `DCIM/events/<event>/event.json`, `…/sessions/<session>/{session.json,originals,
   working,outputs}`; legacy `DCIM/save/<timestamp>/` retained for gallery/USB compatibility.
 
+## Layout/frame customization + launchable macOS `.app` (current stage)
+
+Users can now customize layouts and output, and run a self-contained local app:
+
+- **Artwork/layers:** import PNG/JPEG background and foreground artwork into a layout; imported
+  images are embedded as data URIs so moving the source files cannot break the saved layout;
+  transparent PNG foreground frames are alpha-composited over the photos.
+- **Photo slots:** add/position/resize frames, assign each frame a capture number, reuse one
+  capture in several frames, and adjust crop X/Y + zoom per frame. Custom page size
+  (100–10000 px, portrait/landscape), duplicate flags and print params are preserved.
+- **Persistence/selection:** save/reopen, duplicate and delete layouts in the existing browser
+  editor (minimal controls added; no visual redesign); the booth lists the event's enabled layouts.
+  A server-rendered preview uses the real renderer so editing matches the final output.
+- **Capture correctness:** captures stay full-frame (never pre-cropped to the first slot's aspect);
+  6 slots using 3 unique captures triggers exactly 3 captures; every slot renders its own
+  source/crop at the configured page resolution; session originals remain untouched raw camera
+  JPEGs. Legacy templates and old saved sessions render pixel-identically (verified vs the
+  pre-v2 algorithm: strip 1800×600 and fullpage 1800×1200, max diff 0).
+- **Launchable app:** `packaging/build_app.sh` produces an unsigned arm64 `PhotoBooth.app`
+  (~219 MB) bundling Python, Kivy, OpenCV, Flask and gphoto2 (incl. libgphoto2/libusb dylibs and
+  21 camlibs). It runs outside the checkout with no Homebrew Python or dev `.venv`; writable
+  `config.ini`, `templates/`, `logs/` and `DCIM/` seed into
+  `~/Library/Application Support/PhotoBooth` (`PHOTOBOOTH_DATA_ROOT` overrides). A headless
+  `--self-test` verifies frozen resource/data paths and a synthetic v2 render.
+
+**Verified for this stage:** 688 automated tests; 71 layout v2/legacy tests; capture-flow
+integration (3 full-frame captures for 6 slots/3 sources, originals hash-unchanged); manual v2
+render with the three real Sony ZV-E10 session originals (6 slots/3 sources, background +
+transparent foreground, repeated sources with different crops, correct 600×1800 page); legacy
+pixel-equality check; packaged-app self-test from `/tmp` (frozen:true, `ok:true`, default and
+fresh data roots); normal launch from `/tmp` reaching the Kivy main loop + web server with
+**zero** open files from the checkout and a clean SIGTERM shutdown. No camera was attached during
+the packaging run: the app reported the selected Sony as absent and did not fall back to the webcam.
+
+**Deferred / caveats (not claimed):** layout authoring still uses the existing browser editor
+(a Kivy-native slot editor would be a substantial new screen and was deliberately deferred);
+interactive editor/browser QA and the packaged app with a real camera attached, Finder
+double-click/TCC permission prompts, signing/notarization, and sharing/AI/video/visual redesign
+remain pending. On macOS, Apple's `ptpcamerad`/Image Capture can claim the camera before
+tethering; quit those apps and run `killall PTPCamera ptpcamerad` (sudo if needed), then reconnect
+— the booth never kills camera processes automatically.
+
 ## Independent review and acceptance results
 
 - **Camera/lifetime review** (camera owner, read-only over the integration diff) found and we fixed:
@@ -152,7 +194,7 @@ extensions, installer. Deliberate manual screen-flow check:
   PASS — `bash install.sh` exit 0 (~16 s), fresh `.venv` Python 3.12.14, clean imports and
   `pip check`, second run reuses the venv and preserves `config.ini` + photos byte-identically.
   Evidence: `docs/reviews/install-acceptance.md`; doc inaccuracies found by that check were fixed.
-- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 567 automated tests with
+- **Test suite** grew from 19 baseline tests (unsafe legacy collection) to 688 automated tests with
   no hardware/network/provider side effects.
 
 ## Security / privacy notes

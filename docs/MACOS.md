@@ -173,6 +173,15 @@ Build, launch and self-test evidence,
 the pending signing/permission checks, and troubleshooting are documented in
 [PACKAGING.md](PACKAGING.md).
 
+## Camera claimed by macOS (`ptpcamerad`)
+
+If the booth shows a camera error containing `Could not claim the USB device (-53)`, macOS's
+Image Capture/PTP daemon is holding the camera before tethering can. Quit Image Capture, Photos
+and Sony Imaging Edge, then run `killall PTPCamera ptpcamerad` in Terminal (add `sudo` if it
+reports "Operation not permitted") and reconnect the camera. Setting Image Capture → the camera →
+"Connecting this camera opens: **No application**" reduces recurrences. The booth never kills
+camera processes automatically.
+
 ## macOS permissions
 
 No privacy or network setting is changed automatically. Two prompts matter:
