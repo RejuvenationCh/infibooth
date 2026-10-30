@@ -1,10 +1,47 @@
-# InfiBooth 1.2.0 — release / installation note (draft)
+# InfiBooth release / installation notes
 
-> **Status:** release package built locally from build commit `c4d5078`
-> (docs-only commit on top of the reliability-fix code HEAD `aa276d3`, parent `4c4f0a7`)
-> (InfiBooth 1.2.0). The app is **ad-hoc signed for local integrity only**;
-> Developer ID signing and notarization remain pending external credentials (see
-> below). Artifact sizes and SHA-256 values are listed in this file.
+## 1.3.0 — operator workspace (packaging prepared; final artifacts pending integration GO)
+
+Version 1.3.0 is the approved operator-workspace release. `libs/version.py` is the
+single source for version/build identity (`APP_VERSION = '1.3.0'`, build id from a
+clean `git describe` or `PHOTOBOOTH_BUILD_ID`), imported by the running app and by
+the packaging scripts, so the bundle plist, DMG/ZIP names, checksums and metadata
+all follow the same value.
+
+Scope of this release (approved handoff): one stable operator Capture workspace
+(event/frame selectors, selected-camera preview, current photos, individual retake,
+frame proof and a clear next action); automatic sequence (default) and manual
+capture using the configured first/subsequent countdowns; a native three-pane frame
+editor (layers / canvas / contextual properties) preserving all existing layered
+editor capabilities; native Events, Sessions and Camera views; camera absence allows
+authoring and saving completed sessions, and there is no webcam fallback. No
+browser/webview; no sharing/video/GIF/AI/printing expansion.
+
+Packaging state (prepared — not yet an artifact claim):
+- `packaging/PhotoBooth.spec` declares the operator modules as hidden imports
+  (`libs.operator_workspace`, `libs.operator_capture_screen`, `libs.operator_capture`,
+  `libs.operator_session`, `libs.operator_views`) and adds each only when present at
+  build time, printing a warning otherwise.
+- The bundle still contains only `assets/`, `web/`, `translations/`, default
+  templates, default `config.ini`, gphoto2 native data and generated build metadata:
+  no prototype, test, reference, screenshot, DCIM/log or private user data.
+- The `InfiBooth-1.3.0-arm64.dmg`/`.zip`, SHA-256 checksums, embedded build metadata
+  and signing-status file are rebuilt from the Lead's final clean HEAD at GO. No
+  1.3.0 artifact, checksum, screenshot or acceptance result is claimed before that
+  build; operator-workspace packaged acceptance flags are documented once the Lead
+  defines them and are not invented here.
+- Signing truth for 1.3.0 is unchanged: ad-hoc local signature only (no Developer ID
+  or notarization credentials on this machine), Gatekeeper never bypassed; external
+  distribution remains pending external credentials.
+
+## 1.2.0 — previous release (built and locally verified 2026-10-30)
+
+> **Status:** 1.2.0 release package built locally from build commit `c4d5078`
+> (docs-only commit on top of the reliability-fix code HEAD `aa276d3`, parent `4c4f0a7`).
+> The app is **ad-hoc signed for local integrity only**; Developer ID signing and
+> notarization remain pending external credentials (see below). Artifact sizes and
+> SHA-256 values are listed in this file. These 1.2.0 values are historical and are
+> replaced by the 1.3.0 build at GO.
 
 ## What this package contains
 

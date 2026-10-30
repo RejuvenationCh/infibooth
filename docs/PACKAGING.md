@@ -120,6 +120,27 @@ metadata, icon presence, resource/data allowlists, absence of real-photo hashes 
 private config, checksums, DMG integrity and no source-checkout linkage in Mach-O
 load commands.
 
+### Operator-workspace packaging (1.3.0, prepared — final build pending Lead GO)
+
+- `libs/version.py` is bumped to `APP_VERSION = '1.3.0'` and remains the single
+  source used by the runtime app, the spec, and the build/DMG scripts; plist
+  version/build id, DMG/ZIP filenames, checksums and metadata all derive from it
+  (no version is hardcoded in the packaging scripts).
+- The spec declares the new operator modules as hidden imports and includes each
+  only when it exists at build time (with an explicit build-time warning otherwise):
+  `libs.operator_workspace`, `libs.operator_capture_screen`, `libs.operator_capture`,
+  `libs.operator_session`, `libs.operator_views`.
+- The bundle allowlist is unchanged. Tests assert that no prototype, test, reference,
+  screenshot, DCIM/log or private user data is bundled, and that no real-photo hashes
+  from the local library appear in the artifact.
+- Build commands are unchanged (`bash packaging/build_app.sh` → `sign_app.sh` →
+  `build_dmg.sh`). The final 1.3.0 app/DMG/ZIP/checksums/metadata are produced after
+  the Lead's final HEAD and GO; operator-workspace packaged acceptance flags are
+  defined by the Lead and documented with that build.
+- Signing remains ad-hoc only unless a real Developer ID/notary profile is configured;
+  the actual `codesign`/`spctl` results are recorded honestly. No notarization or
+  frictionless external-distribution claim is made for this local build.
+
 ### Instance lock / shutdown acceptance
 
 A second instance is refused by the OS advisory lock on `<data root>/.infibooth.lock`.

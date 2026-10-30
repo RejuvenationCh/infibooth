@@ -45,9 +45,21 @@ ZIP = DIST / f'{version.APP_NAME}-{version.APP_VERSION}-arm64.zip'
 SUMS = DIST / f'{version.APP_NAME}-{version.APP_VERSION}-arm64-SHA256SUMS.txt'
 SIGNING_STATUS = DIST / f'{version.APP_NAME}-{version.APP_VERSION}-arm64-signing.txt'
 
+def _release_artifact_matches_version():
+    """Artifact tests only run for a build of the current libs.version release."""
+    if not RELEASE_MARKER.is_file():
+        return False
+    try:
+        metadata = json.loads(RELEASE_MARKER.read_text())
+    except (OSError, ValueError):
+        return False
+    return metadata.get('version') == version.APP_VERSION
+
+
 needs_release_artifact = pytest.mark.skipif(
-    not RELEASE_MARKER.is_file(),
-    reason='final release artifact not built yet (Lead GO + bash packaging/build_app.sh)',
+    not _release_artifact_matches_version(),
+    reason='release artifact for the current version not built yet '
+           '(Lead GO + bash packaging/build_app.sh)',
 )
 
 
@@ -85,6 +97,8 @@ def test_requirements_packaging_pins_verified_versions():
 
 def test_version_is_single_sourced_semver_and_build_id_env_wins(monkeypatch):
     assert re.fullmatch(r'\d+\.\d+\.\d+', version.APP_VERSION), version.APP_VERSION
+    # 1.3.0 is the operator-workspace release; the runtime imports this same value.
+    assert version.APP_VERSION == '1.3.0', version.APP_VERSION
     error = ''
     monkeypatch.setenv(version.BUILD_ID_ENV, 'test-build-123')
     try:
@@ -116,8 +130,14 @@ def test_spec_bundles_required_read_only_resources_only():
         assert resource in text, f'spec must bundle {resource}'
     # Writable user data / checkout-only trees must never be datas sources.
     for forbidden in ("ROOT / 'DCIM'", "ROOT / 'logs'", "ROOT / '.venv'",
-                      "ROOT / 'docs'", "ROOT / 'test'", "ROOT / 'dist'"):
+                      "ROOT / 'docs'", "ROOT / 'test'", "ROOT / 'dist'",
+                      "ROOT / 'prototype'", "ROOT / 'screenshots'",
+                      "ROOT / 'references'", "ROOT / 'fixtures'",
+                      "ROOT / 'tmp'", "ROOT / 'artifacts'"):
         assert forbidden not in text, f'spec must not bundle {forbidden}'
+    # The disposable handoff prototype and private user paths must never leak in.
+    for forbidden in ('infibooth-deepseek-handoff', '/Users/', 'UX-DESIGN'):
+        assert forbidden not in text, f'spec must not reference {forbidden}'
 
 
 def test_spec_is_a_windowed_arm64_bundle_with_new_modules():
@@ -131,6 +151,35 @@ def test_spec_is_a_windowed_arm64_bundle_with_new_modules():
                    'libs.camera_check_mode', 'libs.recovery_check_mode',
                    'libs.live_session_check'):
         assert module in text, f'spec hiddenimports missing {module}'
+
+
+def test_packaging_targets_operator_workspace_130():
+    assert version.APP_VERSION == '1.3.0'
+    spec = SPEC.read_text()
+    operator_modules = (
+        'libs.operator_workspace',
+        'libs.operator_capture_screen',
+        'libs.operator_capture',
+        'libs.operator_session',
+        'libs.operator_views',
+    )
+    for module in operator_modules:
+        assert module in spec, f'spec operator hiddenimports missing {module}'
+    # Modules are added only when present at build time, with an explicit warning.
+    assert 'OPERATOR_MODULES' in spec
+    assert 'importlib.util.find_spec' in spec
+    assert 'operator module missing at build time' in spec
+    # Version/checksum/DMG names are derived from libs.version, never hardcoded.
+    build = BUILD_SCRIPT.read_text()
+    dmg = DMG_SCRIPT.read_text()
+    assert 'from libs.version import APP_VERSION' in build
+    assert 'from libs.version import APP_VERSION' in dmg
+    assert 'InfiBooth-1.3.0' not in build and 'InfiBooth-1.3.0' not in dmg
+    for doc in (RELEASE_NOTES.read_text(), (REPO_ROOT / 'docs' / 'PACKAGING.md').read_text()):
+        assert '1.3.0' in doc, 'release/packaging docs must describe 1.3.0'
+        lowered = doc.lower()
+        assert 'operator workspace' in lowered or 'operator-workspace' in lowered, (
+            'docs must describe the operator workspace')
 
 
 def test_spec_bundles_gphoto2_native_libraries_when_available():
@@ -198,7 +247,8 @@ def test_signing_script_is_honest_and_has_no_gatekeeper_bypass():
 
 def test_release_notes_cover_install_version_and_signing_status():
     text = RELEASE_NOTES.read_text()
-    for expected in ('InfiBooth', 'Applications', 'SHA-256', 'sign', 'notariz'):
+    for expected in ('InfiBooth', 'Applications', 'SHA-256', 'sign', 'notariz',
+                     'operator workspace'):
         assert expected.lower() in text.lower(), f'release notes missing {expected}'
     assert version.APP_VERSION in text
 
@@ -272,9 +322,11 @@ def test_release_app_contains_resources_and_no_user_data():
     assert (FRAMEWORKS / 'translations' / 'en.json').is_file()
     assert not (FRAMEWORKS / 'DCIM').exists()
     assert not (FRAMEWORKS / 'logs').exists()
+    forbidden_parts = {'DCIM', 'logs', 'prototype', 'screenshots',
+                      'references', 'fixtures', 'infibooth-deepseek-handoff'}
     for path in FRAMEWORKS.rglob('*'):
         rel = path.relative_to(FRAMEWORKS)
-        assert 'DCIM' not in rel.parts and 'logs' not in rel.parts, rel
+        assert not (forbidden_parts & set(rel.parts)), f'user/prototype data in bundle: {rel}'
 
 
 @needs_release_artifact

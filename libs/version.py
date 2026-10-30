@@ -1,12 +1,14 @@
 """Single source of InfiBooth product identity and build metadata (stdlib only).
 
 Imported by the PyInstaller spec and the build/DMG/signing scripts so the app
-bundle, DMG filename and release notes all derive from one place. The runtime
-``photoboothapp.APP_VERSION`` literal is kept in sync for now; it can later be
-replaced by ``from libs.version import APP_VERSION``.
+bundle, DMG filename and release notes all derive from one place. The runtime app
+imports ``APP_VERSION`` from this module as well.
 
 ``DATA_DIR_NAME`` intentionally stays ``PhotoBooth``: the product rename must not
 create a new empty library or abandon existing user data.
+
+``photoboothapp`` imports ``APP_VERSION`` from here at runtime, so this module is the
+single source for both the app and the packaging scripts.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from pathlib import Path
 APP_NAME = 'InfiBooth'
 DATA_DIR_NAME = 'PhotoBooth'
 BUNDLE_ID = 'local.photobooth.app'
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.3.0'
 
 BUILD_ID_ENV = 'PHOTOBOOTH_BUILD_ID'
 _REPO_ROOT = Path(__file__).resolve().parents[1]

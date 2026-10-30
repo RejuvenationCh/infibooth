@@ -9,6 +9,7 @@ root name is deliberately preserved from before the product rename.
 Build with ``bash packaging/build_app.sh`` (uses ``.venv/bin/python``).
 """
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -59,6 +60,26 @@ hiddenimports = [
     'libs.instance_lock', 'libs.camera_setup', 'libs.camera_setup_ui',
     'libs.camera_check_mode', 'libs.recovery_check_mode', 'libs.live_session_check',
 ]
+
+# Operator-workspace modules (1.3.0). Declared explicitly because the app imports
+# them lazily; added only when present so a partial integration tree still builds,
+# and a missing module is reported at build time instead of being silently dropped.
+OPERATOR_MODULES = [
+    'libs.operator_workspace',
+    'libs.operator_capture_screen',
+    'libs.operator_capture',
+    'libs.operator_session',
+    'libs.operator_views',
+]
+for _module in OPERATOR_MODULES:
+    try:
+        _module_spec = importlib.util.find_spec(_module)
+    except (ImportError, ModuleNotFoundError):
+        _module_spec = None
+    if _module_spec is None:
+        print(f'[spec] WARNING: operator module missing at build time: {_module}')
+        continue
+    hiddenimports.append(_module)
 
 # Optional tethered-camera binding: bundle python-gphoto2, its bundled
 # libgphoto2/libusb dylibs and the libgphoto2 camlibs/iolibs drivers. PyInstaller's
