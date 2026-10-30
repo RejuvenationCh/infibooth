@@ -392,3 +392,87 @@ def test_abandon_active_session_keeps_original_files(tmp_path):
 
     assert session.status == 'abandoned'
     assert app._active_session is None
+
+
+# --- Event store wiring ------------------------------------------------------
+
+from libs.events import EventStore
+
+
+def _event_app(tmp_path, **attrs):
+    app = make_app(
+        print_formats=[FakeFormat('strip.json', photos=4), FakeFormat('fullpage.json', photos=1)],
+        EVENTS_DIRECTORY=os.path.join(str(tmp_path), 'events'),
+        COUNTDOWN=7,
+        FILTERS=True,
+        SHARE=True,
+        PRINTER=None,
+        PUBLIC_GALLERY=False,
+        ACTIVE_EVENT_OVERRIDE=None,
+        active_event=None,
+        event_store=None,
+        session_store=None,
+        guest_access=None,
+        delivery_outbox=None,
+        delivery_worker=None,
+        WEB_PORT=5000,
+        SHARING_MODE='auto',
+        SHARE_BASE_URL=None,
+        WHATSAPP_ENABLED=True,
+        EMAIL_ENABLED=False,
+        EMAIL_SETTINGS={},
+        PUBLIC_UPLOAD_SETTINGS={},
+        **attrs,
+    )
+    return app
+
+
+def test_event_store_wiring_creates_one_default_event(tmp_path):
+    app = _event_app(tmp_path)
+    app._init_event_session_stores(None)
+
+    assert isinstance(app.event_store, EventStore)
+    events = app.event_store.list_events()
+    assert len(events) == 1
+    assert app.active_event['id'] == events[0]['id']
+    assert events[0]['settings']['templates'] == ['strip.json', 'fullpage.json']
+    assert events[0]['settings']['countdown'] == 7
+
+    # Re-running wiring must not duplicate the event.
+    app._init_event_session_stores(None)
+    assert len(app.event_store.list_events()) == 1
+
+
+def test_refresh_active_event_picks_up_operator_selection(tmp_path):
+    app = _event_app(tmp_path)
+    app._init_event_session_stores(None)
+    first = app.active_event
+    second = app.event_store.create_event('Second Event', settings={'templates': ['fullpage.json']})
+
+    app.event_store.set_active_event_id(second['id'])
+    refreshed = app.refresh_active_event()
+
+    assert refreshed['id'] == second['id']
+    assert refreshed['id'] != first['id']
+
+
+def test_active_event_override_wins(tmp_path):
+    app = _event_app(tmp_path)
+    app._init_event_session_stores(None)
+    explicit = app.event_store.create_event('Explicit Event')
+    app.ACTIVE_EVENT_OVERRIDE = explicit['id']
+
+    refreshed = app.refresh_active_event()
+
+    assert refreshed['id'] == explicit['id']
+
+
+def test_invalid_active_event_override_is_ignored(tmp_path):
+    app = _event_app(tmp_path)
+    app._init_event_session_stores(None)
+    app.ACTIVE_EVENT_OVERRIDE = 'f' * 32
+
+    refreshed = app.refresh_active_event()
+
+    assert refreshed is not None
+    assert refreshed['id'] != 'f' * 32

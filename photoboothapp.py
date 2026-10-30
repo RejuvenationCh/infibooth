@@ -185,6 +185,7 @@ class PhotoboothApp(App):
             os.path.join(self.save_directory, '.stats.json'),
             max_prints=self.MAX_PRINTS,
         )
+        self._init_event_session_stores(config)
 
         # Start USB transfer
         if self.USB_EXPORT:
@@ -243,8 +244,14 @@ class PhotoboothApp(App):
 
     def on_stop(self):
         self._log_runtime_snapshot('shutdown')
+        self.abandon_active_session()
         if self.ringled:
             self.ringled.clear()
+        if getattr(self, 'delivery_worker', None):
+            try:
+                self.delivery_worker.stop()
+            except Exception as exc:
+                Logger.warning('PhotoboothApp: could not stop delivery worker: %s', exc)
         if getattr(self, 'web_server', None):
             self.web_server.stop()
         if getattr(self, 'usb_transfer', None):
@@ -371,6 +378,141 @@ class PhotoboothApp(App):
             camera_settings=getattr(self, '_camera_settings', None),
         )
 
+    def _init_event_session_stores(self, config):
+        """Attach event/session/sharing stores; heavy modules stay optional and lazy."""
+        try:
+            from libs.events import EventStore
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: event storage module unavailable: %s', exc)
+            return
+        try:
+            self.event_store = EventStore(self.EVENTS_DIRECTORY)
+            self._ensure_active_event()
+        except Exception as exc:
+            Logger.error('PhotoboothApp: event store initialization failed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.event_store = None
+            return
+        try:
+            from libs.sessions import SessionStore
+            self.session_store = SessionStore(self.EVENTS_DIRECTORY)
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: session storage unavailable: %s', exc)
+            self.session_store = None
+        try:
+            from libs.guest_access import GuestAccessStore
+            self.guest_access = GuestAccessStore(
+                os.path.join(self.EVENTS_DIRECTORY, 'guest_tokens.json'),
+            )
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: guest access store unavailable: %s', exc)
+            self.guest_access = None
+        self._init_delivery(config)
+
+    def _init_delivery(self, config):
+        """Durable delivery worker; unconfigured providers stay visibly unconfigured."""
+        try:
+            from libs import delivery
+            self.delivery_outbox = delivery.Outbox(
+                os.path.join(self.EVENTS_DIRECTORY, 'delivery_outbox.json'),
+            )
+            adapters = delivery.build_adapters(
+                email_settings=self.EMAIL_SETTINGS,
+                public_base_url=self._resolved_share_base(),
+                public_upload_settings=self.PUBLIC_UPLOAD_SETTINGS,
+                whatsapp_enabled=self.WHATSAPP_ENABLED,
+                email_enabled=self.EMAIL_ENABLED,
+            )
+            self.delivery_worker = delivery.DeliveryWorker(self.delivery_outbox, adapters)
+            self.delivery_worker.start()
+            Logger.info('PhotoboothApp: delivery worker started adapters=%s', sorted(adapters))
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: delivery worker unavailable: %s', exc)
+            self.delivery_outbox = None
+            self.delivery_worker = None
+
+    def _resolved_share_base(self):
+        try:
+            from libs.sharing import resolve_share_base
+            return resolve_share_base(
+                self.WEB_PORT,
+                getattr(self, 'SHARING_MODE', 'auto'),
+                getattr(self, 'SHARE_BASE_URL', None),
+            )
+        except Exception as exc:
+            Logger.debug('PhotoboothApp: share base resolution unavailable: %s', exc)
+            return getattr(self, 'SHARE_BASE_URL', None)
+
+    def _ensure_active_event(self):
+        """Create a first event from current settings; select the operator's event."""
+        store = getattr(self, 'event_store', None)
+        if store is None:
+            return None
+        try:
+            events = store.list_events()
+            if not events:
+                templates = []
+                for fmt in getattr(self, 'print_formats', []) or []:
+                    getter = getattr(fmt, 'get_filename', None)
+                    name = getter() if callable(getter) else ''
+                    if name:
+                        templates.append(name)
+                settings = {
+                    'templates': templates,
+                    'countdown': int(getattr(self, 'COUNTDOWN', 5)),
+                    'filters': bool(getattr(self, 'FILTERS', False)),
+                    'share_enabled': bool(getattr(self, 'SHARE', True)),
+                    'print_enabled': bool(getattr(self, 'PRINTER', None)),
+                    'public_gallery': bool(getattr(self, 'PUBLIC_GALLERY', False)),
+                }
+                event = store.create_event('Photo Booth', settings=settings)
+                store.set_active_event_id(event['id'])
+                events = [event]
+                Logger.info('PhotoboothApp: created default event id=%s', event['id'])
+            event = None
+            override = getattr(self, 'ACTIVE_EVENT_OVERRIDE', None)
+            if override:
+                try:
+                    event = store.get_event(override)
+                except Exception as exc:
+                    Logger.warning('PhotoboothApp: configured ACTIVE_EVENT is invalid: %s', exc)
+            if event is None:
+                active_id = store.get_active_event_id()
+                event = store.get_event(active_id) if active_id else None
+            if event is None:
+                event = events[0]
+                store.set_active_event_id(event['id'])
+            self.active_event = event
+            Logger.info('PhotoboothApp: active event id=%s name=%s', event.get('id'), event.get('name'))
+            return event
+        except Exception as exc:
+            Logger.error('PhotoboothApp: could not resolve active event: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.active_event = None
+            return None
+
+    def refresh_active_event(self):
+        """Pick up operator event changes between guests, never mid-session."""
+        store = getattr(self, 'event_store', None)
+        if store is None:
+            return getattr(self, 'active_event', None)
+        try:
+            event = None
+            override = getattr(self, 'ACTIVE_EVENT_OVERRIDE', None)
+            if override:
+                try:
+                    event = store.get_event(override)
+                except Exception as exc:
+                    Logger.warning('PhotoboothApp: configured ACTIVE_EVENT is invalid: %s', exc)
+            if event is None:
+                active_id = store.get_active_event_id()
+                event = store.get_event(active_id) if active_id else None
+            if event is not None:
+                self.active_event = event
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: active event refresh failed: %s', exc)
+        return getattr(self, 'active_event', None)
+
     # --- Guest session lifecycle -------------------------------------------------
 
     def _session_device_info(self):
@@ -403,6 +545,7 @@ class PhotoboothApp(App):
 
     def start_session(self, format_idx):
         """Start an isolated guest session; returns None when event storage is not wired."""
+        self.refresh_active_event()
         store = getattr(self, 'session_store', None)
         event = getattr(self, 'active_event', None)
         if store is None or not event:
