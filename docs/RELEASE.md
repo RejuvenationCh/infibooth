@@ -98,7 +98,7 @@ OpenCV 5.0.0, numpy 2.5.4, Flask 3.1.3, pytest 9.2.0, `gphoto2` 2.6.4 (bundled l
 Pillow 13.0.0, psutil 7.2.2. No Sony ZV-E10 attached during this work.
 
 ```text
-.venv/bin/python -m pytest            → 736 passed, 1 skipped (safe suite; browser pytest module is env-gated)
+.venv/bin/python -m pytest            → 1092 passed, 2 skipped (safe suite; browser pytest module is env-gated)
 .venv/bin/python tools/camera_check.py --backend gphoto2
     → python-gphoto2 available, libgphoto2 2.5.34, "camera: none detected", exit 0 (no shutter)
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command   → OK
@@ -180,6 +180,28 @@ double-click/TCC permission prompts, signing/notarization, and sharing/AI/video/
 remain pending. On macOS, Apple's `ptpcamerad`/Image Capture can claim the camera before
 tethering; quit those apps and run `killall PTPCamera ptpcamerad` (sudo if needed), then reconnect
 — the booth never kills camera processes automatically.
+
+## Layered canvas editor + desktop event setup (current milestone)
+
+Building on the audited editor, InfiBooth now has a layered in-app canvas and fully native desktop
+event setup:
+
+- Layered v3 documents: independent photo/image/text layers with name, lock, visibility, opacity,
+  rotation, aspect-locked resizing, direct crop drag/zoom, layer order/multi-selection, alignment,
+  distribution, edge/grid snapping, keyboard shortcuts, bounded preview workers, dirty-vs-saved
+  tracking, recovery drafts and legacy-file backups. Embedded artwork survives external file moves.
+- Legacy v1/v2 layouts open in memory and render pixel-identically; the browser editor now lists v3
+  layouts read-only and cannot overwrite/delete/duplicate them.
+- Native event setup: create/duplicate/rename/activate events; assign layouts with readiness markers
+  and EDIT LAYOUT; first/subsequent countdowns, confirm/review timeouts, filters and branding;
+  preflight (layout validity/visible photos/artwork/fonts/camera/storage); launch blocked by camera
+  absence, authoring unaffected; active-session edits blocked so the frozen snapshot never changes.
+- Runtime consumes the frozen session snapshot (per-shot countdown including zero = one immediate
+  capture; confirm/review timeouts); layout reloads are queued until a session ends; empty/hidden-only
+  layouts cannot start capture.
+- Evidence: real-widget `--editor-check` (22/22) and `--desktop-check` (11/11, incl. end-to-end
+  event→layout→activation→rendered output == editor preview); full suite 1092 passed, 2 skipped;
+  packaged verification in `docs/reviews/editor-event-milestone.md`.
 
 ## In-app desktop layout editor (current milestone)
 

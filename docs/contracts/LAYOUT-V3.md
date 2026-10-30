@@ -1,8 +1,10 @@
-# LAYOUT-V3 / editor-events contract (implementation stage after 27ba673)
+# LAYOUT-V3 / editor-events contract — IMPLEMENTED AND VERIFIED (after 27ba673)
 
 Authoritative interfaces for the parallel workstreams. Source plan:
 `INFIBOOTH_EDITOR_AND_EVENT_PLAN.md`; audit: `AUDIT_27BA673_DESKTOP_EDITOR.md`.
-Stage 1 (audited defects) is already fixed in `libs/layout_editor_model.py`,
+Status: every stage below is implemented, committed and exercised by the packaged checks
+(`--editor-check`, `--desktop-check`); see `docs/reviews/editor-event-milestone.md`. Stage 1
+(audited defects) is fixed in `libs/layout_editor_model.py`,
 `libs/layout_editor.py`, `photoboothapp.py`, `libs/screens.py` (commit `95b52f8`); do not redo it.
 
 Global rules: keep Kivy style, preserve Sony backend/originals/EventStore/packaging identity,

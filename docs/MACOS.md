@@ -182,14 +182,22 @@ Build, launch and self-test evidence,
 the pending signing/permission checks, and troubleshooting are documented in
 [PACKAGING.md](PACKAGING.md).
 
-## Editing layouts inside the app (no browser)
+## Editing layouts and events inside the app (no browser)
 
-Open `EDIT LAYOUT` from the start screen icon, the diagnostics screen button, or the camera-error
-screen. This is the in-app Kivy editor: import PNG/JPEG frames with the built-in file picker, place
-and drag photo slots, set capture sources and per-slot crop/zoom, preview with sample photos, then
-save/reopen/duplicate and use the layout for the active event. It writes the same layout-v2 JSON
-into `templates/` under the data root and embeds imported artwork, so the external artwork file can
-be moved afterwards. The browser template editor still exists but is not needed for layout editing.
+Open `EDIT LAYOUT` from the start screen icon, the diagnostics screen, or the camera-error screen.
+The layered editor supports photo, image/logo and text layers with name/visibility/lock/opacity,
+rotation, aspect-locked resize, direct crop drag/zoom, layer order/multi-select, alignment,
+distribution, snapping, keyboard shortcuts (ignored while a text field/modal is focused), Undo/Redo,
+recovery drafts and embedded artwork (moving the original artwork file afterwards is safe). It saves
+layered v3 JSON into `templates/`; legacy layouts open in memory and are backed up before first save.
+
+Open `EVENTS` from the start screen icon, diagnostics, or the camera-error screen to create,
+duplicate, rename and activate events; assign layouts (with EDIT LAYOUT shortcuts), set first/next
+countdowns, confirm/review inactivity timeouts, filters and branding, review preflight, then save and
+launch the booth. Camera absence blocks launching capture only; all authoring/event setup works
+without a camera. While a guest session is running, event edits/activation are blocked so the
+session's frozen settings/layouts cannot change mid-shoot. The browser template editor remains for
+v1/v2 layouts only and cannot modify layered v3 documents.
 
 ## Camera claimed by macOS (`ptpcamerad`)
 

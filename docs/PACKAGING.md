@@ -70,6 +70,21 @@ browser, or development venv is needed; the booth window starts directly and the
 Flask sharing server still starts for guest downloads. The `run-photobooth.command`
 launcher remains the source-checkout development path.
 
+### Desktop event/editor acceptance checks
+
+The rebuilt app can drive the real layered editor and native event setup headlessly:
+
+```bash
+PHOTOBOOTH_DATA_ROOT=$(mktemp -d) "$APP/Contents/MacOS/InfiBooth" --editor-check "$(mktemp -d)"
+PHOTOBOOTH_DATA_ROOT=$(mktemp -d) "$APP/Contents/MacOS/InfiBooth" --desktop-check "$(mktemp -d)"
+```
+
+`--editor-check` covers layered canvas editing, assets/recovery, repeated captures, preview/export
+parity and save/reopen; `--desktop-check` covers event creation/settings/assignment, preflight,
+session-safety and the end-to-end event → layout → activation → rendered-output match. Both write
+JSON reports plus preview/render artifacts and exit 0 only when every step passes. Existing data
+roots must be copied/isolated for verification; the checks never touch camera originals.
+
 ### In-app desktop editor check
 
 The packaged app can drive its real in-app layout editor headlessly (window opens, scripted GUI
