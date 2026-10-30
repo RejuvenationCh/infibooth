@@ -1,8 +1,9 @@
 # Distribution/reliability milestone acceptance — InfiBooth 1.2.0
 
 Baseline audited milestone `49b5771`. Final source HEAD at acceptance:
-`33c3ce9` (docs); release artifacts were built from packaging commit `bbc5f1e`
-(parent code HEAD `605128c`, which includes every product fix below). Worktree
+`778fc2f` (docs); the follow-up lock/shutdown fix is `aa276d3`, and final release
+artifacts were built from clean HEAD `c4d5078` (docs-only on top of `aa276d3`, no code
+difference). Earlier full-acceptance evidence below refers to build `bbc5f1e`. Worktree
 `/Users/rejuvenation/py-photobooth-simple-macos`, branch `macos-photobooth`.
 
 ## Audited defects fixed (regressions added)
@@ -60,18 +61,18 @@ do not delete it or use its contents to decide whether the app is running.
 
 ## Release artifacts
 
-- `dist/InfiBooth.app` — 220 MB, arm64, InfiBooth 1.2.0, build `bbc5f1e`.
-- `dist/InfiBooth-1.2.0-arm64.dmg` — 107,366,774 bytes, SHA-256
-  `e3a23c62d712ed7a3ca2e732197e508e131f21538783f4c7facb9f1e1cf11d18`.
-- `dist/InfiBooth-1.2.0-arm64.zip` — 97,618,254 bytes, SHA-256
-  `1c55df0533130267db8fe41d502e614a45552f3f12e30ee5ee4bb63a8eeb14b0`.
+- `dist/InfiBooth.app` — 220 MB, arm64, InfiBooth 1.2.0, build `c4d5078`.
+- `dist/InfiBooth-1.2.0-arm64.dmg` — 107,363,270 bytes, SHA-256
+  `011ff494301d514c07f40fb58e1ed828650f64a287df70f3aa43888ed73e53bb`.
+- `dist/InfiBooth-1.2.0-arm64.zip` — 97,618,670 bytes, SHA-256
+  `7ed9827180e2e9cf9bbf61fbe5c483477f601f450b658912925df9dbcf21c05f`.
 - Checksums in `dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt` / `dist/SHA256SUMS`;
   `shasum -a 256 -c` independently verified.
 - `dist/build-metadata.json` (+ versioned copy) and
   `dist/InfiBooth-1.2.0-arm64-signing.txt` record version/build id/git commit and signing state.
 - Plist: `CFBundleName/DisplayName/Executable = InfiBooth`, identifier
   `local.photobooth.app`, `CFBundleShortVersionString = CFBundleVersion = 1.2.0`,
-  `InfiBoothBuildID = bbc5f1e`, original `InfiBooth.icns` present. Data root stays
+  `InfiBoothBuildID = c4d5078`, original `InfiBooth.icns` present. Data root stays
   `~/Library/Application Support/PhotoBooth`; `PHOTOBOOTH_DATA_ROOT` honored.
 - DMG: `InfiBooth.app` + `Applications -> /Applications` symlink + Read Me; mounted
   `-nobrowse -readonly` independently, write rejected ("Read-only file system"), detached
@@ -80,7 +81,31 @@ do not delete it or use its contents to decide whether the app is running.
 - Security: no real photos, DCIM/logs, tests/docs, venv or private config in the bundle; no
   checkout dylib links or embedded checkout paths; no Gatekeeper/quarantine/permission changes.
 
-## Exact verification (final build `bbc5f1e`)
+## Follow-up artifact `c4d5078` packaged verification (independently run)
+
+- Artifact checksums independently verified (`shasum -a 256 -c`); plist build id
+  `c4d5078`; metadata commit `c4d5078acaf01149fb593dd7eb21d06e6f840819`, dirty=false.
+- `codesign --verify --deep --strict` PASS; `Signature=adhoc`; actual
+  `spctl --assess --type execute` exit 3 "rejected" (recorded, not bypassed); notarization
+  remains pending (no Developer ID/notary profile).
+- Packaged second-launch refusal while first app running: exit 2 with "already running".
+- Packaged shutdown ownership: first app entered shutdown with
+  `PHOTOBOOTH_SHUTDOWN_HOLD_SECONDS=8`; second launch was refused (exit 2) while the first
+  process was still alive in shutdown; first then exited 0. The lock file persisted.
+- Relaunch after normal exit: exit 0; persistent `.infibooth.lock` still present.
+- Crash recovery: first app SIGKILLed while running; persistent lock file remained; immediate
+  relaunch exited 0 (kernel released the flock; stale PID text did not block).
+- DMG independently mounted `-nobrowse -readonly`; write rejected; packaged `--self-test` from
+  the mounted image with fresh data root exited 0 (`frozen: true`, `ok: true`).
+- Focused regressions: `test/test_instance_lock.py` + `test/test_shutdown.py` 8 passed (all new
+  tests fail on baseline `4c4f0a7`). Full safe suite **1138 passed, 11 skipped**; opt-in
+  real-widget lifecycle **3 passed**.
+- Real App Support library unchanged (17 files, directory mtime unchanged); all acceptance
+  roots were temporary. Physical Sony acceptance was **not rerun for this artifact**; earlier
+  physical evidence remains tied to builds `54185e9`/`bbc5f1e` and is not claimed as this build's.
+
+## Previous full acceptance (build `bbc5f1e`)
+
 
 Source `macos-photobooth`:
 - `.venv/bin/python -m pytest` → **1133 passed, 11 skipped**.
@@ -119,7 +144,7 @@ Packaged final artifact, isolated temp `PHOTOBOOTH_DATA_ROOT`:
 - Physical camera: previous packaged blank-PORT `--camera-check` on build `54185e9` passed
   (preview 512×340, still 3008×2000, backend gphoto2/model Sony, released; busy-while-owned probe
   returned actionable -53 without webcam fallback, isolation verified against real App Support).
-  Final build `bbc5f1e` then passed the full live-session check above. No real DCIM writes were
+  Build `bbc5f1e` then passed the full live-session check above. No real DCIM writes were
   made by verification; all test data and stills stayed under `/tmp`.
 
 ## Signing / Gatekeeper
