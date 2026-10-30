@@ -27,7 +27,9 @@ _DESKTOP_CHECK = '--desktop-check' in sys.argv
 _CAMERA_CHECK = '--camera-check' in sys.argv
 _RECOVERY_WRITE = '--recovery-check-write' in sys.argv
 _RECOVERY_READ = '--recovery-check-read' in sys.argv
-if _EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE or _RECOVERY_READ:
+_LIVE_SESSION_CHECK = '--live-session-check' in sys.argv
+if (_EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE
+        or _RECOVERY_READ or _LIVE_SESSION_CHECK):
     os.environ['KIVY_NO_ARGS'] = '1'
 
 
@@ -287,6 +289,9 @@ class PhotoboothApp(App):
         if _RECOVERY_READ:
             self._requested_screen = ScreenMgr.START
             self._requested_kwargs = {}
+        if _LIVE_SESSION_CHECK:
+            self._requested_screen = ScreenMgr.START
+            self._requested_kwargs = {}
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -318,6 +323,9 @@ class PhotoboothApp(App):
             flag = '--recovery-check-write' if _RECOVERY_WRITE else '--recovery-check-read'
             self._recovery_check_dir = _editor_check_output_dir(flag)
             Clock.schedule_once(self._start_recovery_check, 1.0)
+        if _LIVE_SESSION_CHECK:
+            self._live_session_check_dir = _editor_check_output_dir('--live-session-check')
+            Clock.schedule_once(self._start_live_session_check, 1.0)
         quit_after = os.environ.get('PHOTOBOOTH_AUTO_QUIT_SECONDS', '').strip()
         if quit_after:
             try:
@@ -329,6 +337,17 @@ class PhotoboothApp(App):
     def _on_window_size_changed(self, window, size):
         if getattr(self, 'sm', None) is not None:
             self.sm.size = size
+
+    def _start_live_session_check(self, dt):
+        Logger.info('PhotoboothApp: starting live session check in %s', self._live_session_check_dir)
+        try:
+            from libs.live_session_check import run_live_session_check
+            self.exit_code = run_live_session_check(self, self._live_session_check_dir)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: live session check crashed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self.exit_code = 1
+        Clock.schedule_once(lambda _dt: self.stop(), 0.3)
 
     def _start_recovery_check(self, dt):
         try:
