@@ -171,6 +171,12 @@ def test_full_mock_release_flow(tmp_path, monkeypatch):
         assert _sha256(session.directory / 'originals' / name) == raw_hash
     assert len(app.devices.capture_calls) == 3
     assert app._capture_serial == 3
+    # Every capture is registered in the durable session manifest (original+working).
+    captures = session.data['captures']
+    assert len(captures) == 3
+    for entry in captures:
+        assert os.path.isfile(session.directory / entry['original'])
+        assert entry['working'] and os.path.isfile(session.directory / entry['working'])
 
     # 3. Render with the real layout engine, then save through the production path.
     app.trigger_collage(formats.index(strip))

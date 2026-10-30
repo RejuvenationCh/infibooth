@@ -213,13 +213,14 @@ def fake_sharing_module(monkeypatch, base, kind):
 
 
 def _session_app(tmp_path, store, **attrs):
-    app = make_app(
+    defaults = dict(
         print_formats=[FakeFormat('strip.json', photos=1)],
         session_store=store,
         tmp_directory=os.path.join(str(tmp_path), 'tmp'),
         devices=FakeDevices(),
-        **attrs,
     )
+    defaults.update(attrs)
+    app = make_app(**defaults)
     os.makedirs(app.tmp_directory)
     app.ensure_disk_space_or_maintenance = lambda: True
     app._log_disk_space = lambda context: None
@@ -284,7 +285,7 @@ def test_stale_capture_generation_never_reaches_camera(tmp_path):
     app = _session_app(tmp_path, FakeSessionStore(), _active_session=session)
 
     with pytest.raises(RuntimeError):
-        app._capture_shot(session, 3, '/tmp/out.jpg', 1.0, None, '/tmp/orig.jpg')
+        app._capture_shot(session, 3, 0, '/tmp/out.jpg', 1.0, None, '/tmp/orig.jpg')
 
     assert app.devices.captured == {}
 
@@ -697,3 +698,112 @@ def test_share_state_refreshes_stale_lan_address(monkeypatch):
     assert state['url'] == 'http://10.0.0.99:5000/s/token123456789ABCDEF'
     assert state['kind'] == 'local'
     assert app._share_state['url'] == state['url']
+
+
+# --- Camera-review hardening (H1/M1/M2/L1/L2/L3/L4/L7) -----------------------
+
+def test_diagnostic_status_is_safe_without_devices():
+    app = make_app(
+        devices=None,
+        stats_store=FakeStats(),
+        get_print_limit_info=lambda: {},
+        PRINTER=None,
+        web_server=type('W', (), {'is_running': lambda self: False})(),
+        WEB_PORT=5000,
+        get_disk_usage=lambda: {'free_gb': 10, 'total_gb': 100, 'used_percent': 10},
+        is_disk_space_critical=lambda: False,
+        _device_reconnecting=False,
+        request_camera_reconnect=lambda: None,
+    )
+
+    status = app.get_diagnostic_status()
+
+    assert status['camera_ok'] is False
+    assert status['printer_ok'] is False
+    assert status['web_ok'] is False
+
+
+def test_reset_devices_refuses_second_owner_when_close_fails(monkeypatch):
+    built = []
+
+    def fake_build():
+        built.append(1)
+        return object()
+
+    class StuckDevices:
+        restart_required = False
+
+        def close(self):
+            raise RuntimeError('native close blocked')
+
+    app = make_app(devices=StuckDevices(), _build_devices=fake_build)
+    app._log_runtime_snapshot = lambda *args, **kwargs: None
+
+    with pytest.raises(RuntimeError):
+        app.reset_devices(reason='test')
+
+    assert built == []
+
+
+def test_reset_devices_refuses_second_owner_when_restart_required(monkeypatch):
+    built = []
+
+    class RestartDevices:
+        restart_required = True
+
+        def close(self):
+            return None
+
+    app = make_app(devices=RestartDevices(), _build_devices=lambda: built.append(1) or object())
+    app._log_runtime_snapshot = lambda *args, **kwargs: None
+
+    with pytest.raises(RuntimeError):
+        app.reset_devices(reason='test')
+
+    assert built == []
+
+
+def test_reset_devices_rebuilds_after_clean_close(monkeypatch):
+    built = []
+
+    class CleanDevices:
+        restart_required = False
+
+        def close(self):
+            return None
+
+    app = make_app(devices=CleanDevices(), _build_devices=lambda: built.append(1) or object())
+    app._log_runtime_snapshot = lambda *args, **kwargs: None
+
+    app.reset_devices(reason='test')
+
+    assert built == [1]
+    assert app.devices is not None
+
+
+def test_start_session_abandons_previous_active_session(tmp_path):
+    previous = FakeSession()
+    store = FakeSessionStore()
+    app = _session_app(
+        tmp_path, store,
+        active_event={'id': 'e' * 32, 'settings': {'templates': ['strip.json']}},
+        _active_session=previous,
+    )
+
+    app.start_session(0)
+
+    assert previous.status == 'abandoned'
+    assert store.starts  # a new session was started
+
+
+def test_session_device_info_records_detected_port(tmp_path):
+    class DevicesWithPort(FakeDevices):
+        def get_diagnostic_status(self):
+            return {'backend': 'gphoto2', 'model': 'Sony ZV-E10 (Control)', 'port': 'usb:001,004'}
+
+    app = _session_app(tmp_path, FakeSessionStore(), devices=DevicesWithPort())
+
+    info = app._session_device_info()
+
+    assert info['port'] == 'usb:001,004'
+    assert info['model'] == 'Sony ZV-E10 (Control)'

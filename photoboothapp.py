@@ -212,10 +212,10 @@ class PhotoboothApp(App):
         if self.is_disk_space_critical():
             self._requested_screen = ScreenMgr.ERROR
             self._requested_kwargs = self._disk_maintenance_kwargs()
-        if self._camera_init_error:
+        if self._camera_init_error or self._camera_settings_error:
             self._requested_screen = ScreenMgr.ERROR
             self._requested_kwargs = {
-                'message': self._camera_init_error,
+                'message': self._camera_init_error or self._camera_settings_error,
                 'show_continue': False,
                 'show_restart': True,
             }
@@ -249,7 +249,10 @@ class PhotoboothApp(App):
         if getattr(self, 'usb_transfer', None):
             self.usb_transfer.stop()
         if getattr(self, 'devices', None):
-            self.devices.close()
+            try:
+                self.devices.close()
+            except Exception as exc:
+                Logger.warning('PhotoboothApp: camera close during shutdown failed: %s', exc)
 
     def request_restart(self):
         """Request a clean application restart from a background thread."""
@@ -578,6 +581,7 @@ class PhotoboothApp(App):
             status = self.devices.get_diagnostic_status()
             info['backend'] = status.get('backend') or info['backend']
             info['model'] = status.get('model') or info['model']
+            info['port'] = status.get('port') or info['port']
         except Exception as exc:
             Logger.debug('PhotoboothApp: camera info unavailable: %s', exc)
         return info
@@ -604,6 +608,10 @@ class PhotoboothApp(App):
             self._active_session = None
             self._session_tmp_directory = None
             return None
+        existing = getattr(self, '_active_session', None)
+        if existing is not None and getattr(existing, 'status', None) == 'active':
+            Logger.warning('PhotoboothApp: abandoning a still-active session before starting a new one')
+            self.abandon_active_session()
         template = self.print_formats[format_idx]
         session = store.start(event, template.get_filename(), self._session_device_info())
         self._active_session = session
@@ -644,7 +652,8 @@ class PhotoboothApp(App):
         self._share_state = None
         return self.start_session(format_idx)
 
-    def _capture_shot(self, session, generation, output_name, aspect_ratio, flash_fn, preserve_original_path):
+    def _capture_shot(self, session, generation, serial, output_name, aspect_ratio, flash_fn,
+                      preserve_original_path):
         # A stale capture must not reach the camera or promote its frame anywhere.
         session.guard(generation)
         self.devices.capture(
@@ -652,19 +661,29 @@ class PhotoboothApp(App):
             preserve_original_path=preserve_original_path,
         )
         session.guard(generation)
+        # Register the preserved original and its processed copy so session.json is
+        # the audit trail, not just the filesystem next to it.
+        try:
+            working_target = session.next_working_path(serial)
+            os.makedirs(os.path.dirname(working_target), exist_ok=True)
+            shutil.copy2(output_name, working_target)
+            session.add_capture(preserve_original_path, working_target)
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: could not register capture in session: %s', exc)
 
     def _current_tmp_directory(self):
         return getattr(self, '_session_tmp_directory', None) or self.tmp_directory
 
-    def _complete_active_session(self):
+    def _complete_active_session(self, session_directory=None):
         """Attach rendered outputs, complete the session and build its guest link."""
         session = getattr(self, '_active_session', None)
         if session is None:
             return None
+        session_directory = session_directory or self.last_saved_session_directory
         try:
-            if self.last_saved_session_directory:
+            if session_directory:
                 for name, kind in (('collage.jpg', 'collage'), ('collage_print.jpg', 'print')):
-                    source = os.path.join(self.last_saved_session_directory, name)
+                    source = os.path.join(session_directory, name)
                     if not os.path.exists(source):
                         continue
                     target = session.output_path(name)
@@ -912,11 +931,12 @@ class PhotoboothApp(App):
         flash_callback = self.ringled.flash if self.ringled else None
         session = getattr(self, '_active_session', None)
         if session is not None:
-            preserve_original_path = session.next_original_path(self._capture_serial)
+            serial = self._capture_serial
+            preserve_original_path = session.next_original_path(serial)
             generation = session.generation
             self._capture_serial += 1
             self._start_background_process(
-                'shot', self._capture_shot, session, generation,
+                'shot', self._capture_shot, session, generation, serial,
                 self.get_shot(shot_idx), aspect_ratio, flash_callback, preserve_original_path,
             )
         else:
@@ -972,9 +992,20 @@ class PhotoboothApp(App):
 
     def get_diagnostic_status(self):
         """Collect read-only health data without taking control of camera or printer."""
-        devices = self.devices.get_diagnostic_status()
+        devices = getattr(self, 'devices', None)
+        if devices is None:
+            devices_status = {
+                'camera_ok': False,
+                'camera_name': None,
+                'printer_ok': False,
+                'printer_name': None,
+                'printer_state': 'unavailable',
+                'printer_reasons': ['unavailable'],
+            }
+        else:
+            devices_status = devices.get_diagnostic_status()
         usage = self.get_disk_usage()
-        devices.update({
+        devices_status.update({
             'print_limit': self.get_print_limit_info(),
             'printer_config_name': self.PRINTER,
             'web_ok': self.web_server.is_running(),
@@ -983,9 +1014,9 @@ class PhotoboothApp(App):
             'storage': usage,
             'camera_reconnecting': self._device_reconnecting,
         })
-        if not devices['camera_ok']:
+        if not devices_status['camera_ok']:
             self.request_camera_reconnect()
-        return devices
+        return devices_status
 
     def cancel_stale_print_jobs(self):
         count = self.devices.cancel_stale_print_jobs(strict=True)
@@ -1003,19 +1034,22 @@ class PhotoboothApp(App):
 
         def reconnect():
             replacement = None
-            old_devices = self.devices
-            try:
-                # A disconnected gPhoto/Picamera handle must be released before rediscovery.
-                old_devices.close()
-                replacement = self._build_devices()
-                self.devices = replacement
-                Logger.info('PhotoboothApp: camera reconnected')
-            except Exception as exc:
-                Logger.warning('PhotoboothApp: camera reconnect failed: %s', exc)
-                if replacement:
-                    replacement.close()
-            finally:
-                with self._device_reconnect_lock:
+            # Hold the lock for the whole close/build so a diagnostics-triggered
+            # reconnect can never race reset_devices into two camera owners.
+            with self._device_reconnect_lock:
+                old_devices = getattr(self, 'devices', None)
+                try:
+                    if old_devices is not None:
+                        # A disconnected gPhoto/Picamera handle must be released first.
+                        old_devices.close()
+                    replacement = self._build_devices()
+                    self.devices = replacement
+                    Logger.info('PhotoboothApp: camera reconnected')
+                except Exception as exc:
+                    Logger.warning('PhotoboothApp: camera reconnect failed: %s', exc)
+                    if replacement:
+                        replacement.close()
+                finally:
                     self._device_reconnecting = False
 
         threading.Thread(target=reconnect, name='photobooth-camera-reconnect', daemon=True).start()
@@ -1100,14 +1134,28 @@ class PhotoboothApp(App):
 
     def reset_devices(self, reason='unknown'):
         Logger.warning('PhotoboothApp: resetting devices reason=%s', reason)
-        try:
-            if getattr(self, 'devices', None):
-                self.devices.close()
-        except Exception as exc:
-            Logger.warning('PhotoboothApp: device close during reset failed: %s', exc)
-
-        self.devices = self._build_devices()
+        lock = getattr(self, '_device_reconnect_lock', None)
+        if lock is None:
+            self._reset_devices_locked()
+        else:
+            with lock:
+                self._reset_devices_locked()
         self._log_runtime_snapshot('devices_reset')
+
+    def _reset_devices_locked(self):
+        old_devices = getattr(self, 'devices', None)
+        if old_devices is not None:
+            try:
+                old_devices.close()
+            except Exception as exc:
+                Logger.error('PhotoboothApp: refusing to build a second camera owner: %s', exc)
+                raise RuntimeError(
+                    'Camera handle is still owned by a stuck native operation; restart the booth.'
+                ) from exc
+            if getattr(old_devices, 'restart_required', False):
+                Logger.error('PhotoboothApp: previous camera requires an app restart before reuse')
+                raise RuntimeError('Camera handle could not be released; restart the booth.')
+        self.devices = self._build_devices()
 
     def recover_devices_and_return_home(self, reason='unknown'):
         def recover():
@@ -1163,7 +1211,7 @@ class PhotoboothApp(App):
         for _ in range(moved_files):
             self.stats_store.track_photo_taken(session_id=session_id)
         self._cleanup_session_tmp_directory()
-        self._complete_active_session()
+        self._complete_active_session(destination if moved_files else None)
 
     def _cleanup_session_tmp_directory(self):
         directory = getattr(self, '_session_tmp_directory', None)

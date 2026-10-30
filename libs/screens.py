@@ -1158,9 +1158,10 @@ class CountdownScreen(ColorScreen):
         # Display camera preview
         self.layout = AnchorLayout(padding=BORDER_THINKNESS, anchor_x='center', anchor_y='center')
         
+        devices = getattr(self.app, 'devices', None)
         self.camera = KivyCamera(
             app=self.app,
-            fps=self.app.devices.get_preview_fps(),
+            fps=devices.get_preview_fps() if devices is not None else 30,
             blur=self.app.BLUR_CAMERA,
             blur_refresh_frames=self.app.PREVIEW_BLUR_REFRESH_FRAMES,
             fit_mode='contain',
