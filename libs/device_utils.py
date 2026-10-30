@@ -393,10 +393,14 @@ class Gphoto2Camera(CaptureDevice):
 
     _PREVIEW_JOIN_TIMEOUT = 1.0
     _CLOSE_WAIT_TIMEOUT = 5.0
+    # Consecutive preview failures before the camera reports unhealthy to the
+    # diagnostics/reconnect path. Bounded state, no extra device probing.
+    _PREVIEW_FAILURE_THRESHOLD = 5
 
     def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
                  model=None, port=None):
         self._preview_failures = 0
+        self._preview_unhealthy = False
         self._closed = False
         self._close_requested = False
         self._state_generation = 0
@@ -554,6 +558,8 @@ class Gphoto2Camera(CaptureDevice):
 
     def _log_preview_failure(self, message):
         self._preview_failures += 1
+        if self._preview_failures >= self._PREVIEW_FAILURE_THRESHOLD:
+            self._preview_unhealthy = True
         if self._preview_failures in (5, 15) or self._preview_failures % 60 == 0:
             Logger.warning('Gphoto2Camera preview thread failed %s times: %s',
                            self._preview_failures, message)
@@ -582,6 +588,7 @@ class Gphoto2Camera(CaptureDevice):
                         self._preview_frame, self._preview_frame_back = im, self._preview_frame
                         self._preview_frame_id += 1
                     self._preview_failures = 0
+                    self._preview_unhealthy = False
                 else:
                     self._log_preview_failure('preview data was not a decodable image')
                 self._sleep_to_target_fps(loop_started_at, self._preview_fps)
@@ -652,6 +659,8 @@ class Gphoto2Camera(CaptureDevice):
             Logger.debug('Gphoto2Camera: DSLR setting diagnostics: %s', diagnostics)
 
         # Owned bytes: the native file can no longer be touched after this.
+        self._preview_failures = 0
+        self._preview_unhealthy = False
         data = native_file.get_data()
         if self._closed or self._close_requested or generation != self._state_generation:
             raise CameraBackendError(
@@ -718,7 +727,10 @@ class Gphoto2Camera(CaptureDevice):
             self._camera_lock.release()
 
     def is_healthy(self):
-        return self._instance is not None and not self._closed and not self._close_requested
+        return (self._instance is not None
+                and not self._closed
+                and not self._close_requested
+                and not self._preview_unhealthy)
 
 class Picamera2Camera(CaptureDevice):
     def __init__(self, port=0):

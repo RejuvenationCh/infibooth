@@ -89,6 +89,7 @@ class FakeAdapterCamera:
         self.capture_entered = threading.Event()
         self.data_gate = None
         self.data_entered = threading.Event()
+        self.preview_error = None
         self.config = SimpleConfig()
 
     def _assert_open(self):
@@ -120,6 +121,8 @@ class FakeAdapterCamera:
         self._assert_open()
         self.tracker.enter()
         try:
+            if self.preview_error is not None:
+                raise self.preview_error
             self.preview_started.set()
             if self.preview_gate is not None:
                 self.preview_gate.wait(5)
@@ -364,3 +367,40 @@ def test_picamera2_preserve_original_is_raw_frame_before_crop(monkeypatch, tmp_p
     assert working.shape[:2] == (120, 120)
     camera.close()
     assert camera._instance is None
+
+
+# --- preview-failure health detection (M3) -----------------------------------
+
+
+def test_gphoto_preview_failures_mark_camera_unhealthy(lifecycle):
+    lifecycle.preview_error = RuntimeError('camera unplugged')
+    camera = _camera(lifecycle)
+
+    camera.get_preview()
+
+    assert _wait_until(lambda: camera.is_healthy() is False)
+    camera.close()
+
+
+def test_gphoto_health_recovers_after_successful_preview(lifecycle):
+    lifecycle.preview_error = RuntimeError('camera unplugged')
+    camera = _camera(lifecycle)
+    camera.get_preview()
+    assert _wait_until(lambda: camera.is_healthy() is False)
+
+    lifecycle.preview_error = None
+
+    assert _wait_until(lambda: camera.is_healthy() is True)
+    camera.close()
+
+
+def test_gphoto_transient_preview_failures_stay_healthy_below_threshold(lifecycle):
+    lifecycle.preview_error = RuntimeError('transient USB error')
+    camera = _camera(lifecycle)
+    camera._PREVIEW_FAILURE_THRESHOLD = 50
+
+    camera.get_preview()
+
+    assert _wait_until(lambda: camera._preview_failures >= 2)
+    assert camera.is_healthy() is True
+    camera.close()
