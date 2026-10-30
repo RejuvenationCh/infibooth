@@ -194,9 +194,13 @@ class FakeGuestAccess:
 class FakeStats:
     def __init__(self):
         self.tracked = []
+        self.events = []
 
     def track_photo_taken(self, session_id=None):
         self.tracked.append(session_id)
+
+    def track_event(self, event_type):
+        self.events.append(event_type)
 
 
 def fake_sharing_module(monkeypatch, base, kind):
@@ -572,3 +576,103 @@ def test_build_share_state_uses_real_stores_and_public_configured_url(tmp_path):
     resolved = sessions.find(record['session_id'])
     assert resolved.id == session.id
     assert resolved.data['outputs'][0]['kind'] == 'collage'
+
+
+# --- Real web layer + delivery integration ------------------------------------
+
+def _real_stack(tmp_path):
+    from libs.events import EventStore
+    from libs.guest_access import GuestAccessStore
+    from libs.sessions import SessionStore
+
+    events_root = tmp_path / 'events'
+    event_store = EventStore(events_root)
+    event = event_store.create_event('Gala Night', branding={'title': 'Gala Night'})
+    event_store.set_active_event_id(event['id'])
+    sessions = SessionStore(events_root)
+    session = sessions.start(event, 'strip.json', {'backend': 'gphoto2', 'model': 'Sony ZV-E10 (Control)'})
+    output = session.output_path('collage.jpg')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b'guest-collage-bytes')
+    session.add_output('collage', output)
+    session.complete()
+    guest_access = GuestAccessStore(events_root / 'guest_tokens.json')
+    return event_store, sessions, session, guest_access
+
+
+def test_real_web_server_serves_only_the_token_session(tmp_path, monkeypatch):
+    from libs.web_server import WebServer as RealWebServer
+
+    class NoStartWebServer(RealWebServer):
+        def start(self, *args, **kwargs):
+            return True
+
+    monkeypatch.setattr(photoboothapp, 'WebServer', NoStartWebServer)
+    event_store, sessions, session, guest_access = _real_stack(tmp_path)
+    save_directory = tmp_path / 'save'
+    save_directory.mkdir()
+    app = _event_app(
+        tmp_path,
+        save_directory=str(save_directory),
+        stats_store=FakeStats(),
+        event_store=event_store,
+        session_store=sessions,
+        guest_access=guest_access,
+        SHARE=True,
+        WEB_PORT=5099,
+        SHARING_MODE='lan',
+        SHARE_BASE_URL='https://booth.example.com',
+        TOKEN_TTL_HOURS=24,
+    )
+    app._init_web_server(FakeConfig())
+    token = guest_access.create(session.id, session.event_id, ttl_seconds=3600)
+    client = app.web_server.app.test_client()
+
+    page = client.get(f'/s/{token}')
+    assert page.status_code == 200
+    assert b'collage' in page.data or b'Gala' in page.data
+
+    photo = client.get(f'/s/{token}/photo')
+    assert photo.status_code == 200
+    assert photo.data == b'guest-collage-bytes'
+    assert photo.headers['Content-Type'].startswith('image/')
+
+    download = client.get(f'/s/{token}/download')
+    assert download.status_code == 200
+    assert 'attachment' in download.headers['Content-Disposition'].lower()
+
+    # Unknown or revoked tokens never expose a session.
+    assert client.get('/s/unknown-token-xyz').status_code in (404, 410)
+    guest_access.revoke(token)
+    assert client.get(f'/s/{token}').status_code in (404, 410)
+
+
+def test_init_delivery_uses_durable_outbox_across_restarts(tmp_path, monkeypatch):
+    started = []
+
+    class FakeWorker:
+        def __init__(self, outbox, adapters):
+            self.outbox = outbox
+            self.adapters = adapters
+
+        def start(self):
+            started.append('start')
+
+        def stop(self):
+            started.append('stop')
+
+    monkeypatch.setattr('libs.delivery.DeliveryWorker', FakeWorker)
+    app = _event_app(tmp_path, EMAIL_ENABLED=False)
+
+    app._init_delivery(None)
+    assert started == ['start']
+    job = app.delivery_outbox.enqueue(
+        'email', 'c' * 32, '/tmp/rendered.jpg', recipient='guest@example.com',
+    )
+    assert set(app.delivery_worker.adapters) == {'email', 'whatsapp', 'public_link'}
+
+    # Simulate an app restart: a new Outbox instance reloads the persisted queue.
+    app._init_delivery(None)
+    jobs = app.delivery_outbox.jobs()
+    assert any(job['id'] == entry['id'] for entry in jobs)
+    assert any(state == 'queued' for entry in jobs for state in [entry.get('state')])
