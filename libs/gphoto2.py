@@ -14,9 +14,11 @@ file object is released, and paths are passed to libgphoto2 as UTF-8 strings.
 import os
 
 _INSTALL_HINT = (
-    'python-gphoto2 is not installed or cannot be loaded. Install it with '
-    '`.venv/bin/python -m pip install python-gphoto2`, or select the opencv '
-    'backend for webcam-only operation.'
+    'The gphoto2 Python binding (the maintained python-gphoto2 project; PyPI '
+    'distribution `gphoto2`) is not installed or cannot be loaded. Install it '
+    'with `.venv/bin/python -m pip install -r requirements-camera.txt` '
+    '(distribution `gphoto2`, verified 2.6.4), or select the opencv backend for '
+    'webcam-only operation.'
 )
 
 

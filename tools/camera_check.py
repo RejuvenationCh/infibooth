@@ -34,8 +34,9 @@ _SETUP_HINT = (
     'a separate 720p webcam mode, not tethered still capture.'
 )
 _DEPENDENCY_HINT = (
-    'Install python-gphoto2 for tethering, or use --backend opencv for a '
-    'webcam/video-input check.'
+    'Install the gphoto2 binding for tethering with '
+    '`.venv/bin/python -m pip install -r requirements-camera.txt`, or use '
+    '--backend opencv for a webcam/video-input check.'
 )
 
 
