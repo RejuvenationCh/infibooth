@@ -52,7 +52,66 @@ DEFAULT_BRANDING = {
     'logo': None,
 }
 
+# Optional timing settings (added after the first event schema). Absence must keep
+# working for old events: ``effective_timing`` applies the documented fallbacks.
+# ``countdown_first``/``countdown_next`` fall back to the event's existing
+# ``countdown`` (default 5); confirm/review timeouts fall back to 30/60 seconds.
+TIMING_BOUNDS = {
+    'countdown_first': (0, 60),
+    'countdown_next': (0, 60),
+    'confirm_timeout_seconds': (1, 300),
+    'review_timeout_seconds': (1, 300),
+}
+TIMING_DEFAULTS = {
+    'countdown_first': None,  # falls back to the event's ``countdown``
+    'countdown_next': None,
+    'confirm_timeout_seconds': 30,
+    'review_timeout_seconds': 60,
+}
+DEFAULT_COUNTDOWN = DEFAULT_SETTINGS['countdown']
+
 logger = logging.getLogger(__name__)
+
+
+def effective_timing(settings=None):
+    """Return the runtime timing values for an event settings dict.
+
+    Backward compatible: missing/invalid optional timing keys fall back to the
+    event's existing ``countdown`` (default 5) for countdowns and to 30/60
+    seconds for the confirm/review inactivity timeouts. This never mutates the
+    stored settings document.
+    """
+    if not isinstance(settings, dict):
+        settings = {}
+
+    countdown = settings.get('countdown', DEFAULT_COUNTDOWN)
+    if isinstance(countdown, bool) or not isinstance(countdown, int) or countdown < 0:
+        countdown = DEFAULT_COUNTDOWN
+
+    def bounded(value, field, fallback):
+        if field in TIMING_BOUNDS:
+            minimum, maximum = TIMING_BOUNDS[field]
+            if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+                return fallback
+        return value
+
+    countdown_first = bounded(settings.get('countdown_first'), 'countdown_first', countdown)
+    countdown_next = bounded(settings.get('countdown_next'), 'countdown_next', countdown)
+    confirm_timeout = bounded(
+        settings.get('confirm_timeout_seconds'), 'confirm_timeout_seconds',
+        TIMING_DEFAULTS['confirm_timeout_seconds'],
+    )
+    review_timeout = bounded(
+        settings.get('review_timeout_seconds'), 'review_timeout_seconds',
+        TIMING_DEFAULTS['review_timeout_seconds'],
+    )
+    return {
+        'countdown': countdown,
+        'countdown_first': countdown_first,
+        'countdown_next': countdown_next,
+        'confirm_timeout_seconds': confirm_timeout,
+        'review_timeout_seconds': review_timeout,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +265,17 @@ def _validate_settings(settings):
     if isinstance(countdown, bool) or not isinstance(countdown, int) or countdown < 0:
         raise ValueError('settings.countdown must be a non-negative integer')
     normalised['countdown'] = countdown
+
+    # Optional timing fields: validate only when present so old event documents
+    # stay byte-identical (no silent schema rewrite on load/save).
+    for field, (minimum, maximum) in TIMING_BOUNDS.items():
+        if field not in settings:
+            continue
+        value = settings[field]
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+            raise ValueError(
+                f'settings.{field} must be an integer between {minimum} and {maximum}')
+        normalised[field] = value
 
     for field in ('filters', 'share_enabled', 'print_enabled', 'public_gallery'):
         value = settings.get(field, DEFAULT_SETTINGS[field])
