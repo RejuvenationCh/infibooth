@@ -1448,12 +1448,17 @@ class PhotoboothApp(App):
         """Read-only camera readiness for event preflight (never swaps cameras)."""
         devices = getattr(self, 'devices', None)
         if devices is None:
+            detail = (getattr(self, '_camera_init_error', None)
+                      or getattr(self, '_camera_settings_error', None))
+            message = ('The selected Sony camera is not available. Connect it and use the '
+                       'documented USB/PTP steps; the built-in camera is never substituted.')
+            if detail:
+                message = f'{message} Detail: {detail}'
             return {
                 'available': False,
                 'backend': getattr(self, 'CAMERA_BACKEND', None),
                 'model': getattr(self, 'CAMERA_MODEL', None),
-                'message': ('The selected Sony camera is not available. Connect it and use the '
-                            'documented USB/PTP steps; the built-in camera is never substituted.'),
+                'message': message,
             }
         try:
             status = devices.get_diagnostic_status()

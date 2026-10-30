@@ -1174,3 +1174,13 @@ def test_layout_readiness_reads_v3_visible_photo_layers(tmp_path, monkeypatch):
     hidden['layers'][0]['visible'] = True
     (templates / 'hidden.json').write_text(json.dumps(hidden), encoding='utf-8')
     assert app.layout_capture_ready(0) is True
+
+
+def test_camera_status_surfaces_initialization_error(tmp_path):
+    app = make_app()
+    app.devices = None
+    app._camera_init_error = 'Multiple cameras match MODEL=...; Set [Camera] PORT'
+    status = app.get_camera_status()
+    assert status['available'] is False
+    assert 'Multiple cameras match' in status['message']
+    assert 'built-in camera is never substituted' in status['message']

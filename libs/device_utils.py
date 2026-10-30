@@ -1136,13 +1136,18 @@ class DeviceUtils:
                     'No tethered gPhoto2 camera is detected. Connect the camera in PC '
                     'Remote mode over USB, or select backend opencv explicitly. '
                     f'{_CAMERA_BUSY_HINT}')
-            if len(candidates) > 1:
+            models = {candidate_model for candidate_model, _ in candidates}
+            if len(candidates) > 1 and len(models) > 1:
                 raise CameraBackendError(
-                    'Multiple tethered cameras detected: '
+                    'Multiple different tethered cameras detected: '
                     f'{self._describe_candidates(candidates)}. Set [Camera] MODEL (and '
                     'PORT if the same model appears twice) so the booth never picks an '
                     'arbitrary camera. The built-in webcam is not used.')
-            model, port = candidates[0]
+            # libgphoto2 can expose one physical camera under several port aliases
+            # (seen on macOS Sony USB: usb:000,001 and usb:001,001). Try the
+            # identical-model candidates in order and use the first that actually
+            # opens; distinct models still require an explicit selection.
+            selection = candidates
         else:
             matches = [
                 (candidate_model, candidate_port)
@@ -1156,28 +1161,46 @@ class DeviceUtils:
                     f'Detected cameras: {self._describe_candidates(candidates)}. '
                     'Set [Camera] MODEL/PORT or select backend opencv explicitly; the '
                     'built-in webcam is not used when a tethered camera is selected.')
-            if len(matches) > 1:
+            models = {candidate_model for candidate_model, _ in matches}
+            if len(matches) > 1 and len(models) > 1:
                 ports = ', '.join(candidate_port for _, candidate_port in matches)
                 raise CameraBackendError(
                     f'Multiple cameras match MODEL={model!r}: {ports}. '
                     'Set [Camera] PORT to choose one.')
-            model, port = matches[0]
+            selection = matches
 
-        try:
-            camera = Gphoto2Camera(
-                dslr_liveview_params=liveview,
-                dslr_capture_params=capture,
-                model=model,
-                port=port,
-            )
-        except CameraBackendError as exc:
+        failures = []
+        camera = None
+        chosen_model, chosen_port = selection[0]
+        for candidate_model, candidate_port in selection:
+            try:
+                camera = Gphoto2Camera(
+                    dslr_liveview_params=liveview,
+                    dslr_capture_params=capture,
+                    model=candidate_model,
+                    port=candidate_port,
+                )
+            except Exception as exc:
+                failures.append(f'{candidate_model!r} at {candidate_port!r}: {exc}')
+                continue
+            chosen_model, chosen_port = candidate_model, candidate_port
+            if len(selection) > 1:
+                Logger.info(
+                    'DeviceUtils: resolved duplicate same-model gPhoto2 candidates by '
+                    'opening %r at %r (tried %s)',
+                    candidate_model, candidate_port,
+                    ', '.join(port for _, port in selection))
+            break
+        if camera is None:
+            if len(selection) == 1:
+                raise CameraBackendError(
+                    f'Selected gPhoto2 camera {chosen_model!r} at {chosen_port!r} is '
+                    f'unavailable: {failures[0]}. {_CAMERA_BUSY_HINT}')
             raise CameraBackendError(
-                f'Selected gPhoto2 camera {model!r} at {port!r} is unavailable: {exc}. '
-                f'{_CAMERA_BUSY_HINT}') from exc
-        except Exception as exc:
-            raise CameraBackendError(
-                f'Selected gPhoto2 camera {model!r} at {port!r} is unavailable: {exc}. '
-                f'{_CAMERA_BUSY_HINT}') from exc
+                'No usable port for the selected gPhoto2 camera '
+                f'{chosen_model!r}; tried {", ".join(p for _, p in selection)}. '
+                f'Attempts: {"; ".join(failures)}. {_CAMERA_BUSY_HINT}')
+        model, port = chosen_model, chosen_port
         self._preview = self._capture = camera
         self._backend = 'gphoto2'
         self._model = getattr(camera, 'model', None) or model

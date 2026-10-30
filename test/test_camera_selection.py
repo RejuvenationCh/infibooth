@@ -576,3 +576,91 @@ def test_camera_release_error_is_a_camera_backend_error():
     assert isinstance(error, CameraBackendError)
     assert error.restart_required is True
     assert device_utils.CameraReleaseError('x', restart_required=False).restart_required is False
+
+
+def test_blank_port_duplicate_same_model_ports_resolved_by_opening(cameras, monkeypatch):
+    """macOS libgphoto2 can list one Sony under several USB port aliases."""
+    fake_gp, _fakes = cameras
+    fake_gp.detected = [
+        ('Sony ZV-E10 (Control)', 'usb:000,001'),
+        ('Sony ZV-E10 (Control)', 'usb:001,001'),
+    ]
+    attempts = []
+
+    class PortFlakyCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            attempts.append(port)
+            if port == 'usb:000,001':
+                raise CameraBackendError('Could not claim the USB device (-53)')
+            self.model = model
+            self.port = port
+
+        def is_healthy(self):
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', PortFlakyCamera)
+    devices = _build(camera_settings=CameraSettings(backend='auto'))
+
+    assert attempts == ['usb:000,001', 'usb:001,001']
+    assert devices._preview is devices._capture
+    assert devices._port == 'usb:001,001'
+    assert devices._model == 'Sony ZV-E10 (Control)'
+
+
+def test_blank_port_duplicate_same_model_all_ports_fail_actionably(cameras, monkeypatch):
+    fake_gp, fakes = cameras
+    fake_gp.detected = [
+        ('Sony ZV-E10 (Control)', 'usb:000,001'),
+        ('Sony ZV-E10 (Control)', 'usb:001,001'),
+    ]
+    attempts = []
+
+    class AlwaysBusyCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            attempts.append(port)
+            raise CameraBackendError('Could not claim the USB device (-53)')
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', AlwaysBusyCamera)
+    with pytest.raises(CameraBackendError) as error:
+        _build(camera_settings=CameraSettings(backend='auto'))
+
+    message = str(error.value)
+    assert attempts == ['usb:000,001', 'usb:001,001']
+    assert 'usb:000,001' in message and 'usb:001,001' in message
+    assert 'built-in webcam is not used' in message or 'never' in message.lower()
+    assert fakes['cv2'].instances == []
+
+
+def test_explicit_model_duplicate_ports_tries_same_model_candidates(cameras, monkeypatch):
+    fake_gp, _fakes = cameras
+    fake_gp.detected = [
+        ('Sony ZV-E10 (Control)', 'usb:000,001'),
+        ('Sony ZV-E10 (Control)', 'usb:001,001'),
+    ]
+    attempts = []
+
+    class SecondPortCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            attempts.append(port)
+            if port != 'usb:001,001':
+                raise CameraBackendError('stale port alias')
+            self.model = model
+            self.port = port
+
+        def is_healthy(self):
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', SecondPortCamera)
+    devices = _build(camera_settings=CameraSettings(
+        backend='gphoto2', model='Sony ZV-E10 (Control)'))
+    assert devices._port == 'usb:001,001'
+    assert attempts == ['usb:000,001', 'usb:001,001']
