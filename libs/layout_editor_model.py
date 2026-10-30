@@ -321,6 +321,42 @@ class LayoutEditorModel:
     def _page(self):
         return self.document.page
 
+    def _runtime_source_path(self, filename):
+        """Absolute runtime path of a layout file for legacy reference artwork.
+
+        ``document.source_filename`` is never persisted (``to_storage`` omits it),
+        so this is a runtime-only base: the renderer resolves relative reference
+        assets against its directory. The path is validated to live inside the
+        writable templates directory; a portable basename (``model.filename``,
+        recovery keys, stored JSON) is unaffected. Returns ``None`` when the
+        name is missing/outside the templates directory, which makes the
+        renderer emit an explicit missing-reference warning instead of silently
+        resolving against the process CWD.
+        """
+        if not filename:
+            return None
+        try:
+            templates = self.templates_dir.resolve()
+        except OSError:
+            templates = self.templates_dir.absolute()
+        text = str(filename)
+        name = os.path.basename(text)
+        if not name or name != text:
+            # Only a plain portable basename may be rebased into templates_dir;
+            # separators/absolute paths are rejected rather than silently
+            # re-rooted (missing artwork then warns explicitly).
+            return None
+        candidate = templates / name
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        try:
+            resolved.relative_to(templates)
+        except ValueError:
+            return None
+        return str(resolved)
+
     # -- lifecycle ----------------------------------------------------------
 
     def new_layout(self, width=None, height=None, name='Untitled Layout'):
@@ -457,7 +493,8 @@ class LayoutEditorModel:
         except Exception as exc:
             raise LayoutEditorError(f'Cannot read layout {safe_name}: {exc}') from exc
         try:
-            document = layout_document.load_document(data, source_filename=safe_name)
+            document = layout_document.load_document(
+                data, source_filename=self._runtime_source_path(safe_name))
         except Exception as exc:
             raise LayoutEditorError(f'Cannot open layout {safe_name}: {exc}') from exc
         errors = layout_document.validate_document(document)
@@ -498,7 +535,8 @@ class LayoutEditorModel:
         self.filename = filename
         self.document.source_version = layout_document.SCHEMA_VERSION
         self.document.converted_from_legacy = False
-        self.document.source_filename = filename
+        # Runtime-only base for relative legacy reference artwork; not serialized.
+        self.document.source_filename = self._runtime_source_path(filename)
         self._saved_content_hash = self.content_hash()
         self.draft_writer.clear()
         self._discard_current_drafts()
@@ -525,7 +563,7 @@ class LayoutEditorModel:
         data = layout_document.to_storage(self.document)
         self._write_atomic(target, json.dumps(data, ensure_ascii=False, indent=2) + '\n')
         self.filename = filename
-        self.document.source_filename = filename
+        self.document.source_filename = self._runtime_source_path(filename)
         self._saved_content_hash = self.content_hash()
         self.draft_writer.clear()
         self._discard_current_drafts()
@@ -555,7 +593,8 @@ class LayoutEditorModel:
         self._write_atomic(target, json.dumps(data, ensure_ascii=False, indent=2) + '\n')
         if switch:
             old_document_id = self.document.id
-            self.document = layout_document.load_document(data, source_filename=filename)
+            self.document = layout_document.load_document(
+                data, source_filename=self._runtime_source_path(filename))
             self.filename = filename
             self.revision += 1
             self._undo.clear()
@@ -1753,9 +1792,10 @@ class LayoutEditorModel:
         source_filename = payload.get('source_filename')
         if source_filename not in (None, self.filename):
             raise LayoutEditorError('This draft belongs to another layout file')
+        runtime_source = self._runtime_source_path(source_filename)
         try:
-            document = layout_document.load_document(payload['document'],
-                                                     source_filename=source_filename)
+            document = layout_document.load_document(
+                payload['document'], source_filename=runtime_source)
         except Exception as exc:
             raise LayoutEditorError(f'Draft could not be opened: {exc}') from exc
         errors = layout_document.validate_document(document)
@@ -1782,15 +1822,16 @@ class LayoutEditorModel:
         payload = self._draft_payload(entry)
         if payload is None:
             raise LayoutEditorError('Draft is missing or unreadable')
+        source_filename = payload.get('source_filename')
+        runtime_source = self._runtime_source_path(source_filename)
         try:
             document = layout_document.load_document(
-                payload['document'], source_filename=payload.get('source_filename'))
+                payload['document'], source_filename=runtime_source)
         except Exception as exc:
             raise LayoutEditorError(f'Draft could not be opened: {exc}') from exc
         errors = layout_document.validate_document(document)
         if errors:
             raise LayoutEditorError('Draft is invalid: ' + '; '.join(errors[:5]))
-        source_filename = payload.get('source_filename')
         filename = None
         if source_filename and (self.templates_dir / source_filename).is_file():
             try:
