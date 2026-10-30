@@ -127,3 +127,76 @@ isolated `PHOTOBOOTH_DATA_ROOT` (scheduled with Lead); packaged-app busy message
 unplug/replug during preview/capture (requires user coordination, not attempted); phone LAN
 QR scan; AVFoundation webcam/UVC + TCC permission; USB export/printer/Intel; soak/thermal.
 No product code changed during this re-verification.
+
+## Packaged app physical camera-check (2026-10-30 21:42–21:44, GO phase)
+
+App copy: `/tmp/infibooth-1.2.0/InfiBooth.app` (Lead-provided canonical test copy,
+binary SHA-256 `3aeb3afc86f7ede8d644ec01a6be9c1da65eb1b2ea2659007ff5cbb832e8b865`,
+identical to `dist/InfiBooth.app`; frozen/infrastructure `data_root` reported by the app).
+Invocation used isolated writable roots and the Lead's `--camera-check <output_dir>` mode.
+
+### Run A — Lead's prescribed invocation (bundled blank-PORT seed)
+
+`PHOTOBOOTH_DATA_ROOT=$(mktemp -d) .../InfiBooth --camera-check "$(mktemp -d)"` ->
+**exit 1**, `camera-check.json`: `ok=false`, step `camera_unavailable`,
+`backend/model/port = null`, `data_root` = the temp dir, `frozen=true`, outputs only temp.
+The app log shows the real cause:
+
+```
+camera initialization failed: Multiple cameras match MODEL='Sony ZV-E10 (Control)':
+usb:000,001, usb:001,001. Set [Camera] PORT to choose one.
+```
+
+This is the explicit-selection safety working (no webcam fallback, no arbitrary camera),
+but the packaged camera-check report's generic "not available" message hides the
+underlying init error. Environment finding: libgphoto2 autodetects the single physical
+Sony ZV-E10 twice (one IOKit USB device; both `usb:000,001` and `usb:001,001`), so the
+shipped blank-`PORT` + `MODEL` config is ambiguous on this Mac. Both ports were verified
+claimable sequentially with the same camera (`ZV-E10`, version 2.02), so this is a port
+duplication/alternate-interface issue, not a second camera.
+
+### Run B — same packaged app + temp config `[Camera] PORT=usb:001,001`
+
+Only the isolated temp data-root `config.ini` was edited (no product/bundle change):
+`PHOTOBOOTH_DATA_ROOT=<temp> <app> --camera-check <temp>` -> **exit 0**, `ok=true`,
+`released=true`:
+
+- `preview`: shape `[340, 512, 3]`, PNG 512x340 at `<temp>/camera-preview.png`
+- `capture`: shape `[2000, 3008, 3]`, 746,980-byte JPEG `3008x2000` at `<temp>/camera-still.jpg`
+  (valid `file`/`sips` output; camera-produced still)
+- `diagnostics`: `camera_ok=true`, `camera_name=Gphoto2Camera`, `backend=gphoto2`,
+  `model=Sony ZV-E10 (Control)`, `port=usb:001,001`
+- `camera_status.available=true` with backend/model/port; `frozen=true`;
+  `data_root` = the temp directory (not `~/Library/Application Support/PhotoBooth`)
+- `released=true` written in `finally`; app exited 0; no lingering InfiBooth process;
+  camera reopened successfully afterwards (no shutter) and autodetect list unchanged.
+
+### Busy-while-packaged check (one safe check, no kill)
+
+While Run B owned the camera, one short-lived second-opener probe targeted the same
+explicit port (no capture, no app interaction): `attempts=1`,
+`CameraBackendError: ... Could not claim the USB device (-53). Close other applications
+using the camera (Sony Imaging Edge, Photos, PTPCamera), check the USB cable, then retry.
+A busy or disconnected selected camera is never replaced by the built-in webcam.`
+=> `observed_busy=true`. The app kept ownership and completed Run B normally; the probe
+exited on its own.
+
+### Isolation / data safety for both runs
+
+Real `~/Library/Application Support/PhotoBooth` was never modified: file count stayed 17,
+directory mtime unchanged (17:47:42), and `find -newer` marker checks found no files
+created during either run. All preview/still/report/log outputs were under the two
+`/tmp/infibooth-*` temp roots. No unplug/replug, no process killing, no product code edit.
+Total shutter count in this whole milestone: phase 1 = 1 still, Run B = 1 still; no card
+files deleted.
+
+### Decision needed from Lead
+
+1. Packaged camera pipeline is proven (Run B), but the shipped blank-`PORT` default fails
+   safely on this Mac due to the duplicate-port autodetect. Options: (a) document
+   "if the Sony is listed twice, set `[Camera] PORT` to the working port"; (b) app-side
+   disambiguation/dedupe for identical model entries (needs Lead decision/product edit);
+   (c) surface `_camera_init_error` in the packaged camera-check report so operators see
+   the real reason instead of the generic unavailable message. No edit made pending Lead.
+2. `PORT` is not durable across reconnect (it worked before the camera re-enumerated on a
+   new port), so a dedupe/heuristic or clearer guidance is preferable to a hardcoded port.
