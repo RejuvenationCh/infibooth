@@ -128,7 +128,8 @@ def test_spec_is_a_windowed_arm64_bundle_with_new_modules():
     assert 'NSCameraUsageDescription' in text
     assert 'NSLocalNetworkUsageDescription' in text
     for module in ('libs.instance_lock', 'libs.camera_setup', 'libs.camera_setup_ui',
-                   'libs.camera_check_mode', 'libs.recovery_check_mode'):
+                   'libs.camera_check_mode', 'libs.recovery_check_mode',
+                   'libs.live_session_check'):
         assert module in text, f'spec hiddenimports missing {module}'
 
 

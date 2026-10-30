@@ -175,6 +175,10 @@ isolated `PHOTOBOOTH_DATA_ROOT` when testing existing libraries):
 - `--editor-check DIR` — drives the real layered editor and writes report/render artifacts.
 - `--desktop-check DIR` — event creation/settings/assignment, preflight and rendered-output match.
 - `--camera-check DIR` — camera diagnostics (camera-eng runs this with the physical Sony).
+- `--live-session-check DIR` — real physical-camera booth session with a generated layered layout:
+  runs 3 captures + originals (camera-produced full-frame stills), builds the layered collage
+  (600x1800), saves the session, then releases and reopens the camera. Requires the attached
+  Sony and must not run alongside other camera users.
 - `--recovery-check-write DIR` then a **fresh process** `--recovery-check-read DIR` with the same
   data root — interrupted-save/recovery check (the write step exits abruptly on purpose).
 - `PHOTOBOOTH_AUTO_QUIT_SECONDS=5` — clean quit/restart checks; `PHOTOBOOTH_NO_DIALOG=1` — headless

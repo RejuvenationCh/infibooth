@@ -57,7 +57,7 @@ hiddenimports = [
     # Single-instance/camera-setup/headless-check modules: some are lazy-imported
     # by the app entry point, so declare them explicitly for PyInstaller.
     'libs.instance_lock', 'libs.camera_setup', 'libs.camera_setup_ui',
-    'libs.camera_check_mode', 'libs.recovery_check_mode',
+    'libs.camera_check_mode', 'libs.recovery_check_mode', 'libs.live_session_check',
 ]
 
 # Optional tethered-camera binding: bundle python-gphoto2, its bundled
