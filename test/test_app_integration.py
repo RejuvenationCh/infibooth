@@ -682,12 +682,15 @@ def test_share_state_refreshes_stale_lan_address(monkeypatch):
     import libs.sharing
 
     monkeypatch.setattr(libs.sharing, 'build_lan_share_url', lambda port: 'http://10.0.0.99:5000')
-    app = make_app(_share_state={
-        'url': 'http://10.0.0.10:5000/s/token123456789ABCDEF',
-        'kind': 'local',
-        'token': 'token123456789ABCDEF',
-        'session_id': 'a' * 32,
-    })
+    app = make_app(
+        WEB_PORT=5000,
+        _share_state={
+            'url': 'http://10.0.0.10:5000/s/token123456789ABCDEF',
+            'kind': 'local',
+            'token': 'token123456789ABCDEF',
+            'session_id': 'a' * 32,
+        },
+    )
 
     state = app.get_share_state()
 
