@@ -132,6 +132,88 @@
             color: var(--text-primary);
         }
 
+        .status-labels {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-top: 14px;
+        }
+
+        .status-label {
+            display: inline-block;
+            padding: 8px 12px;
+            border-radius: 999px;
+            border: 1px solid var(--panel-border);
+            background: var(--panel-muted);
+            color: var(--text-secondary);
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .status-note {
+            margin: 8px 0 0;
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.55;
+        }
+
+        .delivery-jobs {
+            margin-top: 14px;
+            overflow-x: auto;
+        }
+
+        .delivery-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        .delivery-table th,
+        .delivery-table td {
+            padding: 10px 12px;
+            border-bottom: 1px solid #eeeeee;
+            text-align: left;
+            vertical-align: top;
+        }
+
+        .delivery-table th {
+            color: var(--text-muted);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+
+        .delivery-state {
+            font-weight: 700;
+        }
+
+        .delivery-state.failed,
+        .delivery-state.uncertain {
+            color: #b42318;
+        }
+
+        .delivery-state.queued,
+        .delivery-state.attempting {
+            color: #9a3412;
+        }
+
+        .delivery-state.delivered,
+        .delivery-state.accepted {
+            color: #166534;
+        }
+
+        .empty-note,
+        .unconfigured-note {
+            margin: 12px 0 0;
+            padding: 14px 16px;
+            border-radius: var(--radius-sm);
+            background: var(--panel-muted);
+            border: 1px dashed var(--panel-border-strong);
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
         @media (max-width: 640px) {
             .event-actions .btn {
                 flex: 1 1 100%;
@@ -156,6 +238,37 @@
 
             <div class="events-stack">
                 <div id="events-feedback" role="status" aria-live="polite"></div>
+
+                <section class="panel event-card" aria-labelledby="sharing-status-heading">
+                    <div class="event-card-head">
+                        <div>
+                            <h2 id="sharing-status-heading">Guest sharing</h2>
+                            <p class="status-note">{{ sharing_status.detail }}</p>
+                        </div>
+                        <span class="event-badge">{{ sharing_status.label }}</span>
+                    </div>
+                    <div class="status-labels">
+                        <span class="status-label">{{ sharing_status.whatsapp_label }}</span>
+                        <span class="status-label">{{ sharing_status.email_label }}</span>
+                        <span class="status-label">{{ sharing_status.gallery_label }}</span>
+                    </div>
+                </section>
+
+                <section class="panel event-card" aria-labelledby="delivery-queue-heading">
+                    <div class="event-card-head">
+                        <div>
+                            <h2 id="delivery-queue-heading">Delivery queue</h2>
+                            <p class="status-note">Queued and failed photo deliveries. Retry only failed or uncertain jobs; nothing is resent automatically.</p>
+                        </div>
+                    </div>
+                    <div id="delivery-feedback" role="status" aria-live="polite"></div>
+                    {% if not delivery_available %}
+                    <p class="unconfigured-note">Delivery outbox is not configured on this booth, so there are no delivery jobs to show.</p>
+                    {% endif %}
+                    <div class="delivery-jobs" id="delivery-jobs">
+                        <p class="empty-note">Loading delivery jobs...</p>
+                    </div>
+                </section>
 
                 {% if error_message %}
                 <div class="status error">{{ error_message }}</div>
@@ -363,6 +476,120 @@
                     }
                 });
             });
+
+            const deliveryContainer = document.getElementById('delivery-jobs');
+            const deliveryFeedback = document.getElementById('delivery-feedback');
+
+            function setDeliveryFeedback(message, kind) {
+                if (!deliveryFeedback) return;
+                deliveryFeedback.textContent = message || '';
+                deliveryFeedback.className = kind === 'error' ? 'status error' : (kind === 'success' ? 'status success' : '');
+            }
+
+            function deliveryStateClass(state) {
+                const known = ['queued', 'attempting', 'accepted', 'delivered', 'failed', 'uncertain', 'cancelled'];
+                return known.indexOf(state) === -1 ? '' : state;
+            }
+
+            async function loadDeliveryJobs() {
+                if (!deliveryContainer) return;
+                try {
+                    const response = await fetch('/api/delivery/jobs', { credentials: 'same-origin' });
+                    const data = await response.json().catch(function () { return {}; });
+                    if (!response.ok) throw new Error(data.error || 'Unable to load delivery jobs.');
+                    if (!data.available) {
+                        deliveryContainer.replaceChildren();
+                        const note = document.createElement('p');
+                        note.className = 'unconfigured-note';
+                        note.textContent = data.message || 'Delivery outbox is not configured.';
+                        deliveryContainer.appendChild(note);
+                        return;
+                    }
+                    const jobs = data.jobs || [];
+                    deliveryContainer.replaceChildren();
+                    if (!jobs.length) {
+                        const note = document.createElement('p');
+                        note.className = 'empty-note';
+                        note.textContent = 'No delivery jobs yet.';
+                        deliveryContainer.appendChild(note);
+                        return;
+                    }
+
+                    const table = document.createElement('table');
+                    table.className = 'delivery-table';
+                    const head = document.createElement('thead');
+                    const headRow = document.createElement('tr');
+                    ['Channel', 'Recipient', 'State', 'Attempts', 'Last error', 'Updated', ''].forEach(function (title) {
+                        const cell = document.createElement('th');
+                        cell.textContent = title;
+                        headRow.appendChild(cell);
+                    });
+                    head.appendChild(headRow);
+                    table.appendChild(head);
+
+                    const body = document.createElement('tbody');
+                    jobs.forEach(function (job) {
+                        const row = document.createElement('tr');
+
+                        const channel = document.createElement('td');
+                        channel.textContent = job.channel || '';
+                        row.appendChild(channel);
+
+                        const recipient = document.createElement('td');
+                        recipient.textContent = job.recipient || '(link handoff)';
+                        row.appendChild(recipient);
+
+                        const state = document.createElement('td');
+                        state.className = 'delivery-state ' + deliveryStateClass(job.state || '');
+                        state.textContent = job.state || 'unknown';
+                        row.appendChild(state);
+
+                        const attempts = document.createElement('td');
+                        attempts.textContent = String(job.attempts === null || job.attempts === undefined ? '' : job.attempts);
+                        row.appendChild(attempts);
+
+                        const error = document.createElement('td');
+                        error.textContent = job.last_error || '';
+                        row.appendChild(error);
+
+                        const updated = document.createElement('td');
+                        updated.textContent = job.updated_at || '';
+                        row.appendChild(updated);
+
+                        const action = document.createElement('td');
+                        if (job.state === 'failed' || job.state === 'uncertain') {
+                            const button = document.createElement('button');
+                            button.type = 'button';
+                            button.className = 'btn btn-ghost';
+                            button.textContent = 'Retry';
+                            button.addEventListener('click', async function () {
+                                button.disabled = true;
+                                setDeliveryFeedback('Retrying delivery job...', '');
+                                try {
+                                    await api('/api/delivery/jobs/' + encodeURIComponent(job.id) + '/retry', {
+                                        method: 'POST',
+                                        body: JSON.stringify({})
+                                    });
+                                    setDeliveryFeedback('Delivery job queued again.', 'success');
+                                    await loadDeliveryJobs();
+                                } catch (retryError) {
+                                    setDeliveryFeedback(retryError.message, 'error');
+                                    button.disabled = false;
+                                }
+                            });
+                            action.appendChild(button);
+                        }
+                        row.appendChild(action);
+                        body.appendChild(row);
+                    });
+                    table.appendChild(body);
+                    deliveryContainer.appendChild(table);
+                } catch (error) {
+                    setDeliveryFeedback(error.message, 'error');
+                }
+            }
+
+            loadDeliveryJobs();
         })();
     </script>
 </body>

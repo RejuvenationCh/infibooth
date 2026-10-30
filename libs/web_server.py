@@ -1466,6 +1466,97 @@ class WebServer:
                 return None, 'Branding logo must be a simple asset filename.'
         return branding, None
 
+    def _classify_share_base(self, base):
+        if base is None:
+            return 'unconfigured'
+        try:
+            from libs.sharing import classify_share_url
+            classification = classify_share_url(base)
+            if classification in ('local', 'public', 'unconfigured'):
+                return classification
+        except Exception:
+            pass
+        try:
+            hostname = (urlsplit(base).hostname or '').lower()
+        except Exception:
+            return 'unconfigured'
+        if not hostname:
+            return 'unconfigured'
+        if (
+            hostname == 'localhost'
+            or hostname.endswith('.local')
+            or hostname.startswith('127.')
+            or hostname.startswith('10.')
+            or hostname.startswith('192.168.')
+            or hostname.startswith('169.254.')
+            or hostname.startswith('172.')
+            or '.' not in hostname
+        ):
+            return 'local'
+        return 'public'
+
+    def _sharing_status_context(self):
+        """Honest operator-facing sharing state; never promises off-venue reachability."""
+        base = self._configured_share_base()
+        classification = self._classify_share_base(base)
+        host = ''
+        if base:
+            try:
+                host = urlsplit(base).netloc
+            except Exception:
+                host = ''
+        if classification == 'local':
+            label = 'Local network only - same Wi-Fi'
+            detail = (
+                f'Guest links point at the booth on this network ({host}). '
+                'Guests must stay on the same Wi-Fi.'
+                if host else
+                'Guest links only work for guests on the same Wi-Fi as the booth.'
+            )
+        elif classification == 'public':
+            label = 'Public link configured'
+            detail = (
+                f'Guest links use the configured public address ({host}).'
+                if host else
+                'Guest links use the configured public address.'
+            )
+        else:
+            label = 'Sharing not configured'
+            detail = 'Guest links need a resolved LAN address or a configured public base URL.'
+        return {
+            'classification': classification,
+            'label': label,
+            'detail': detail,
+            'host': host,
+            'whatsapp_label': (
+                'WhatsApp handoff available' if self._whatsapp_configured()
+                else 'WhatsApp handoff not configured'
+            ),
+            'email_label': (
+                'Email delivery configured' if self._email_configured()
+                else 'Email delivery not configured'
+            ),
+            'gallery_label': (
+                'Public gallery: enabled' if self._is_public_gallery_enabled()
+                else 'Public gallery: admin only'
+            ),
+        }
+
+    def _delivery_job_compact(self, job):
+        """Compact, path-free job view for the operator delivery queue."""
+        if not isinstance(job, dict):
+            return {}
+        return {
+            'id': job.get('id'),
+            'channel': job.get('channel'),
+            'session_id': job.get('session_id'),
+            'recipient': job.get('recipient'),
+            'state': job.get('state'),
+            'attempts': job.get('attempts'),
+            'last_error': job.get('last_error'),
+            'updated_at': job.get('updated_at'),
+        }
+
     def _require_gallery_access(self):
         """Legacy gallery routes are admin-only unless PUBLIC_GALLERY is enabled."""
         if self._is_public_gallery_enabled():
@@ -2120,6 +2211,8 @@ class WebServer:
                 events_available=events_available,
                 error_message=error_message,
                 admin_enabled=self.admin_password is not None,
+                sharing_status=self._sharing_status_context(),
+                delivery_available=self.outbox is not None,
             )
 
         @self.app.route('/api/events', methods=['GET'])
@@ -2340,6 +2433,54 @@ class WebServer:
                 Logger.error(f'WebServer: Error activating event: {exc}')
                 return self._api_error('Unable to activate event.', 'events_error', 500)
             return jsonify({'active_event_id': event_id})
+
+        @self.app.route('/api/delivery/jobs', methods=['GET'])
+        def list_delivery_jobs():
+            """Compact delivery queue for the operator; honest when unconfigured."""
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            if self.outbox is None:
+                return jsonify({
+                    'available': False,
+                    'jobs': [],
+                    'message': 'Delivery outbox is not configured.',
+                })
+            try:
+                jobs = self.outbox.jobs()
+            except Exception as exc:
+                Logger.error(f'WebServer: Error listing delivery jobs: {exc}')
+                return self._api_error('Unable to load delivery jobs.', 'delivery_error', 500)
+            compact_jobs = [self._delivery_job_compact(job) for job in jobs if isinstance(job, dict)]
+            return jsonify({'available': True, 'jobs': compact_jobs})
+
+        @self.app.route('/api/delivery/jobs/<job_id>/retry', methods=['POST'])
+        def retry_delivery_job(job_id):
+            """Deliberate operator retry for failed/uncertain jobs (never automatic)."""
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+            if self.outbox is None:
+                return self._api_error('Delivery outbox is not configured.', 'delivery_unavailable', 503)
+            if not isinstance(job_id, str) or not self.EVENT_ID_PATTERN.fullmatch(job_id):
+                return self._api_error('Delivery job not found.', 'not_found', 404)
+            try:
+                job = self.outbox.retry(job_id)
+            except KeyError:
+                return self._api_error('Delivery job not found.', 'not_found', 404)
+            except ValueError:
+                return self._api_error(
+                    'Only failed or uncertain delivery jobs can be retried.',
+                    'not_retryable',
+                    409,
+                )
+            except Exception as exc:
+                Logger.error(f'WebServer: Error retrying delivery job: {exc}')
+                return self._api_error('Unable to retry delivery job.', 'delivery_error', 500)
+            return jsonify({'job': self._delivery_job_compact(job)})
 
         # Captive portal detection URLs
         @self.app.route('/generate_204')

@@ -414,3 +414,218 @@ def test_create_and_duplicate_reject_unknown_fields(tmp_path):
     assert booth['client'].post('/api/events', json={'name': 'ok', 'surprise': 1}).status_code == 400
     assert booth['events_store'].created == []
     assert booth['client'].post(f'/api/events/{EVENT_ID}/duplicate', json={'surprise': 1}).status_code == 400
+
+
+class FakeDeliveryOutbox:
+    def __init__(self, jobs=None, retry_error=None):
+        self._jobs = [dict(job) for job in jobs or []]
+        self.retried = []
+        self.retry_error = retry_error
+
+    def jobs(self):
+        return [dict(job) for job in self._jobs]
+
+    def retry(self, job_id):
+        if self.retry_error is not None:
+            raise self.retry_error
+        for job in self._jobs:
+            if job['id'] == job_id:
+                job['state'] = 'queued'
+                self.retried.append(job_id)
+                return dict(job)
+        raise KeyError(job_id)
+
+
+def make_delivery_job(job_id='e' * 32, state='failed'):
+    return {
+        'id': job_id,
+        'channel': 'email',
+        'session_id': 'b' * 32,
+        'recipient': 'guest@example.com',
+        'state': state,
+        'attempts': 3,
+        'last_error': 'smtp timeout',
+        'updated_at': '2026-01-01T00:00:00+00:00',
+        'output_path': '/secret/path/outputs/collage.jpg',
+        'session_token': 'guest-token-aaaaaaaaaa',
+    }
+
+
+def test_delivery_jobs_requires_admin_auth(tmp_path):
+    booth = make_booth(tmp_path, outbox=FakeDeliveryOutbox([make_delivery_job()]))
+
+    response = booth['client'].get('/api/delivery/jobs')
+
+    assert response.status_code == 401
+    assert 'guest@example.com' not in response.get_data(as_text=True)
+
+
+def test_delivery_jobs_is_honest_without_outbox(tmp_path):
+    booth = make_admin_booth(tmp_path, events=[])
+
+    response = booth['client'].get('/api/delivery/jobs')
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload['available'] is False
+    assert payload['jobs'] == []
+    assert 'not configured' in payload['message'].lower()
+
+
+def test_delivery_jobs_lists_compact_safe_fields(tmp_path):
+    booth = make_booth(tmp_path, outbox=FakeDeliveryOutbox([make_delivery_job()]))
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    response = booth['client'].get('/api/delivery/jobs')
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload['available'] is True
+    job = payload['jobs'][0]
+    assert job['id'] == 'e' * 32
+    assert job['channel'] == 'email'
+    assert job['recipient'] == 'guest@example.com'
+    assert job['state'] == 'failed'
+    assert job['attempts'] == 3
+    assert job['last_error'] == 'smtp timeout'
+    assert 'updated_at' in job
+    assert 'output_path' not in job
+    assert 'session_token' not in job
+
+
+def test_delivery_retry_requires_auth_and_same_origin(tmp_path):
+    outbox = FakeDeliveryOutbox([make_delivery_job()])
+    booth = make_booth(tmp_path, outbox=outbox)
+
+    assert booth['client'].post(f'/api/delivery/jobs/{"e" * 32}/retry', json={}).status_code == 401
+
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+    cross_origin = booth['client'].post(
+        f'/api/delivery/jobs/{"e" * 32}/retry',
+        json={},
+        headers={'Origin': 'http://evil.example'},
+    )
+    assert cross_origin.status_code == 403
+    assert outbox.retried == []
+
+
+def test_delivery_retry_requeues_failed_job(tmp_path):
+    outbox = FakeDeliveryOutbox([make_delivery_job()])
+    booth = make_booth(tmp_path, outbox=outbox)
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    response = booth['client'].post(f'/api/delivery/jobs/{"e" * 32}/retry', json={})
+
+    assert response.status_code == 200
+    assert response.get_json()['job']['state'] == 'queued'
+    assert outbox.retried == ['e' * 32]
+
+
+def test_delivery_retry_unknown_job_is_404(tmp_path):
+    outbox = FakeDeliveryOutbox([], retry_error=KeyError('missing'))
+    booth = make_booth(tmp_path, outbox=outbox)
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    response = booth['client'].post(f'/api/delivery/jobs/{"e" * 32}/retry', json={})
+
+    assert response.status_code == 404
+
+
+def test_delivery_retry_not_retryable_is_409(tmp_path):
+    outbox = FakeDeliveryOutbox([], retry_error=ValueError('only failed or uncertain jobs can be retried'))
+    booth = make_booth(tmp_path, outbox=outbox)
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    response = booth['client'].post(f'/api/delivery/jobs/{"e" * 32}/retry', json={})
+
+    assert response.status_code == 409
+
+
+def test_delivery_retry_without_outbox_is_honest(tmp_path):
+    booth = make_admin_booth(tmp_path, events=[])
+
+    response = booth['client'].post(f'/api/delivery/jobs/{"e" * 32}/retry', json={})
+
+    assert response.status_code == 503
+    assert 'not configured' in response.get_json()['error'].lower()
+
+
+def test_events_page_shows_honest_sharing_labels(tmp_path):
+    sharing_config = {
+        'public_gallery': False,
+        'email_enabled': False,
+        'whatsapp_enabled': True,
+        'base_url': 'http://192.168.1.25:5000',
+    }
+    booth = make_booth(
+        tmp_path,
+        events_store=FakeEventStore(events=[make_event()]),
+        sharing_config=sharing_config,
+    )
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    html = booth['client'].get('/admin/events').get_data(as_text=True)
+
+    assert 'Local network only' in html
+    assert 'same Wi-Fi' in html
+    assert 'WhatsApp handoff available' in html
+    assert 'Email delivery not configured' in html
+    assert 'Public link configured' not in html
+
+
+def test_events_page_shows_public_link_label(tmp_path):
+    sharing_config = {
+        'public_gallery': True,
+        'email_enabled': True,
+        'whatsapp_enabled': True,
+        'base_url': 'https://booth.example.com',
+    }
+    booth = make_booth(
+        tmp_path,
+        events_store=FakeEventStore(events=[make_event()]),
+        outbox=FakeDeliveryOutbox([]),
+        sharing_config=sharing_config,
+        public_gallery=True,
+    )
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    html = booth['client'].get('/admin/events').get_data(as_text=True)
+
+    assert 'Public link configured' in html
+    assert 'booth.example.com' in html
+    assert 'Email delivery configured' in html
+    assert 'Public gallery: enabled' in html
+
+
+def test_events_page_shows_sharing_not_configured(tmp_path):
+    sharing_config = {
+        'public_gallery': False,
+        'email_enabled': False,
+        'whatsapp_enabled': True,
+        'base_url': None,
+    }
+    booth = make_booth(
+        tmp_path,
+        events_store=FakeEventStore(events=[make_event()]),
+        sharing_config=sharing_config,
+    )
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    html = booth['client'].get('/admin/events').get_data(as_text=True)
+
+    assert 'Sharing not configured' in html
+    assert 'WhatsApp handoff not configured' in html
+
+
+def test_events_page_has_delivery_queue_section(tmp_path):
+    booth = make_booth(
+        tmp_path,
+        events_store=FakeEventStore(events=[make_event()]),
+        outbox=FakeDeliveryOutbox([]),
+    )
+    booth['client'].post('/admin/login', data={'password': 'secret'})
+
+    html = booth['client'].get('/admin/events').get_data(as_text=True)
+
+    assert 'Delivery queue' in html
+    assert '/api/delivery/jobs' in html
