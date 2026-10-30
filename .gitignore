@@ -7,3 +7,6 @@ logs/
 .venv/
 .team/
 .pytest_cache/
+dist/
+packaging/build/
+

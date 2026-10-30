@@ -8,8 +8,9 @@ that were (and were not) actually executed.
 > **Honesty note:** the macOS installer and launcher are implemented and covered
 > by mocked-command tests, and the installer was also exercised as a real fresh
 > install in an isolated temporary copy of the committed tree (see
-> "Verification results" below). That run did not launch the Kivy window or open
-> a camera, phone, or printer. "Not verified" below means it still needs a real
+> "Verification results" below). A packaged local `.app` was built and launched
+> as well (see [PACKAGING.md](PACKAGING.md)). Camera, phone, and printer hardware
+> were not exercised; "Not verified" below means it still needs a real
 > GUI/hardware run.
 
 ## Verified environment
@@ -141,8 +142,36 @@ launch; if `.venv` is missing it prints how to run the installer and exits.
 Kivy opens a desktop window. The app deliberately sets Kivy's `exit_on_escape`
 to `0` and treats `Esc` as a back-to-start kiosk key, so `Esc` does **not** quit
 the app; to stop it, close the Kivy window or terminate the launching process.
-The Python/venv route is the development launch path; a signed `.app` bundle is
-a later packaging task.
+The Python/venv route is the development launch path; the packaged `.app` route
+is described next and in detail in [PACKAGING.md](PACKAGING.md).
+
+## Packaged `.app`
+
+A self-contained local app can be built and run without the checkout, the dev
+`.venv`, or a Homebrew Python (unsigned and not notarized; local use only):
+
+```bash
+.venv/bin/python -m pip install -r requirements-packaging.txt
+bash packaging/build_app.sh          # -> dist/PhotoBooth.app (arm64, ~220 MB)
+open dist/PhotoBooth.app
+```
+
+The bundle carries `assets/`, `web/`, `translations/`, the default templates and
+`config.ini`, Kivy/OpenCV/Flask and, when installed in the build venv, the
+optional gphoto2 binding with its libgphoto2/libusb dylibs and camera drivers.
+On first launch it seeds
+`~/Library/Application Support/PhotoBooth/{config.ini,templates,logs,DCIM}` and
+never overwrites later user edits; `PHOTOBOOTH_DATA_ROOT` overrides that root.
+A headless self-test verifies config/template loading plus a synthetic v2 render
+without opening a window or camera:
+
+```bash
+"dist/PhotoBooth.app/Contents/MacOS/PhotoBooth" --self-test
+```
+
+Build, launch and self-test evidence,
+the pending signing/permission checks, and troubleshooting are documented in
+[PACKAGING.md](PACKAGING.md).
 
 ## macOS permissions
 
