@@ -1,23 +1,26 @@
-"""InfiBooth in-app desktop layout editor (Kivy).
+"""InfiBooth in-app desktop layered layout editor (Kivy).
 
-Edits the existing layout-v2 document through ``libs.layout_editor_model`` and previews
-with the real ``TemplateCollage`` renderer, so the on-screen preview and the booth output
-share one rendering path. No browser/webview involved.
+Edits the layout-v3 document through ``libs.layout_editor_model`` and previews
+with the real layered renderer (``libs.layer_renderer``), so the on-screen
+preview, proof and booth output share one rendering path. No browser/webview.
+
+The screen is intentionally a thin view over the model: interaction math lives in
+``libs.editor_geometry`` (zoom transforms, rotated hit-testing, handles, resize,
+snapping, crop pan/zoom), document commands/history/recovery in the model, and
+this module owns widgets, gestures, shortcuts and the bounded preview jobs.
 """
 
 from __future__ import annotations
 
 import io
 import os
-import threading
-import time
 from pathlib import Path
 
 import cv2
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, Rectangle
+from kivy.graphics import Color, Ellipse, Line, Rectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView
@@ -31,23 +34,36 @@ from kivy.uix.textinput import TextInput
 
 import libs.screens as screens
 from libs import app_paths
-from libs.kivywidgets import ResizeLabel, RoundedButton
-from libs.layout_editor_model import LayoutEditorError, LayoutEditorModel
+from libs import editor_geometry as geo
+from libs.kivywidgets import RoundedButton
+from libs.layout_editor_model import (
+    LayoutEditorError,
+    LayoutEditorModel,
+    PreviewJobManager,
+)
 
 EDITOR_COLOR = screens.BACKGROUND_COLOR
 PANEL_COLOR = (0.10, 0.16, 0.22, 1)
 CANVAS_COLOR = (0.05, 0.08, 0.11, 1)
 TEXT_COLOR = (0.93, 0.93, 0.93, 1)
+ACCENT_COLOR = '#f0b84b'
+ERROR_COLOR = '#e98b6b'
 HANDLE_SIZE = dp(9)
 HANDLE_HIT = dp(16)
 PREVIEW_DEBOUNCE = 0.12
+SNAP_SCREEN_PX = dp(8)
+GRID_STEP = 20.0
+ROTATION_SNAP_DEGREES = 15.0
+CANVAS_MIN_SCALE = 0.02
+CANVAS_MAX_SCALE = 12.0
 
 
 def _tint(hex_color):
     return screens.hex_to_rgba(hex_color)
 
 
-def _make_button(text, on_release, color=None, width=dp(112), height=dp(38), font_size=None):
+def _make_button(text, on_release, color=None, width=dp(112), height=dp(38),
+                 font_size=None):
     button = RoundedButton(
         text=text,
         size_hint=(None, None),
@@ -82,7 +98,7 @@ def _label(text, size_hint=(1, None), height=dp(22), font_size=None, bold=False,
     return label
 
 
-def _text_input(text='', width=None, height=dp(32), multiline=False):
+def _text_input(editor, text='', width=None, height=dp(32), multiline=False):
     widget = TextInput(
         text=str(text),
         multiline=multiline,
@@ -93,11 +109,14 @@ def _text_input(text='', width=None, height=dp(32), multiline=False):
         font_size=screens.SMALL_FONT(),
         padding=(dp(6), dp(6)),
     )
+    if editor is not None:
+        widget.bind(focus=editor.on_text_input_focus)
+        editor._text_inputs.add(widget)
     return widget
 
 
 class SimpleTouch:
-    """Minimal stand-in for a Kivy MotionEvent used by the scripted GUI check."""
+    """Minimal stand-in for a Kivy MotionEvent used by scripted GUI checks."""
 
     def __init__(self, x, y, button='left'):
         self.x = x
@@ -120,36 +139,72 @@ class SimpleTouch:
         self.x, self.y = x, y
 
 
-class ArtworkPickerOverlay(FloatLayout):
-    """In-app desktop file picker for PNG/JPEG artwork."""
+class _EditorOverlay(FloatLayout):
+    """Full-window modal overlay base class (blocks shortcuts while open)."""
 
-    def __init__(self, editor, layer, start_path=None, **kwargs):
+    def __init__(self, editor, **kwargs):
         super().__init__(**kwargs)
         self.editor = editor
-        self.layer = layer
         self._closed = False
-        self._selected = None
+        self.size = (Window.width, Window.height)
+        self.pos = (0, 0)
+        self._window_size_handler = self._on_window_resize
+        Window.bind(size=self._window_size_handler)
         with self.canvas.before:
             Color(0, 0, 0, 0.72)
             self._bg = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
 
+    def _on_window_resize(self, _window, size):
+        self.size = size
+        self.pos = (0, 0)
+
+    def _update_bg(self, *args):
+        self._bg.pos = self.pos
+        self._bg.size = self.size
+
+    def close(self, *args):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            Window.unbind(size=self._window_size_handler)
+        except Exception:
+            pass
+        self.editor.dismiss_overlay(self)
+
+    def _card(self, size_hint=(0.78, 0.82)):
         card = BoxLayout(
             orientation='vertical',
-            size_hint=(0.86, 0.88),
+            size_hint=size_hint,
             pos_hint={'center_x': 0.5, 'center_y': 0.5},
             padding=dp(14),
             spacing=dp(8),
         )
         with card.canvas.before:
             Color(1, 1, 1, 1)
-            self._card_rect = Rectangle(pos=card.pos, size=card.size)
-        card.bind(pos=self._update_card, size=self._update_card)
+            card_rect = Rectangle(pos=card.pos, size=card.size)
+        card.bind(pos=lambda i, *_: setattr(card_rect, 'pos', i.pos),
+                  size=lambda i, *_: setattr(card_rect, 'size', i.size))
+        return card
 
+
+class ArtworkPickerOverlay(_EditorOverlay):
+    """In-app desktop file picker for PNG/JPEG artwork (image layers/assets)."""
+
+    def __init__(self, editor, target='image', start_path=None, replace_layer_id=None,
+                 **kwargs):
+        super().__init__(editor, **kwargs)
+        self.target = target
+        self.replace_layer_id = replace_layer_id
+        self._selected = None
+        card = self._card((0.86, 0.88))
         card.add_widget(_label(
-            f'IMPORT {layer.upper()} ARTWORK (PNG/JPEG)', height=dp(28),
-            font_size=screens.NORMAL_FONT(), bold=True, color=(0, 0, 0, 1), halign='center'))
-        chooser_path = str(start_path) if start_path and os.path.isdir(str(start_path)) else str(Path.home())
+            'IMPORT IMAGE (PNG/JPEG)', height=dp(28),
+            font_size=screens.NORMAL_FONT(), bold=True, color=(0, 0, 0, 1),
+            halign='center'))
+        chooser_path = (str(start_path) if start_path and os.path.isdir(str(start_path))
+                        else str(Path.home()))
         self.chooser = FileChooserListView(
             path=chooser_path,
             filters=['*.png', '*.jpg', '*.jpeg', '*.PNG', '*.JPG', '*.JPEG'],
@@ -158,28 +213,24 @@ class ArtworkPickerOverlay(FloatLayout):
         )
         self.chooser.bind(selection=self._on_selection)
         card.add_widget(self.chooser)
-        self.selection_label = _label('Select an image file', height=dp(22), color=(0.2, 0.2, 0.2, 1))
+        self.selection_label = _label('Select an image file', height=dp(22),
+                                      color=(0.2, 0.2, 0.2, 1))
         card.add_widget(self.selection_label)
-        actions = BoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(42), spacing=dp(10))
+        actions = BoxLayout(orientation='horizontal', size_hint=(1, None),
+                            height=dp(42), spacing=dp(10))
         actions.add_widget(_make_button('CANCEL', self.close, color=screens.CANCEL_COLOR))
-        actions.add_widget(_make_button('IMPORT', self.import_selected, color=screens.CONFIRM_COLOR))
+        actions.add_widget(_make_button('IMPORT', self.import_selected,
+                                        color=screens.CONFIRM_COLOR))
         card.add_widget(actions)
         self.add_widget(card)
 
-    def _update_bg(self, *args):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-
-    def _update_card(self, instance, *args):
-        self._card_rect.pos = instance.pos
-        self._card_rect.size = instance.size
-
     def _on_selection(self, chooser, selection):
         self._selected = selection[0] if selection else None
-        self.selection_label.text = os.path.basename(self._selected) if self._selected else 'Select an image file'
+        self.selection_label.text = (os.path.basename(self._selected)
+                                     if self._selected else 'Select an image file')
 
     def select_path(self, path):
-        """Used by the scripted GUI check after navigating the real FileChooser."""
+        """Used by scripted GUI checks after navigating the real FileChooser."""
         self.chooser.path = os.path.dirname(path)
         self.chooser.selection = [path]
         self._on_selection(self.chooser, [path])
@@ -188,38 +239,27 @@ class ArtworkPickerOverlay(FloatLayout):
     def import_selected(self, *args):
         if not self._selected:
             return False
-        self.editor.import_artwork_path(self._selected, self.layer)
-        self.close()
-        return True
+        imported = self.editor.import_artwork_path(
+            self._selected, self.target, replace_layer_id=self.replace_layer_id)
+        if imported:
+            self.close()
+        return imported
 
     def close(self, *args):
         if self._closed:
             return
-        self._closed = True
-        self.editor.dismiss_overlay(self)
+        super().close(*args)
 
 
-class LayoutListOverlay(FloatLayout):
-    """In-app list of saved layouts: open/duplicate existing ones."""
+class LayoutListOverlay(_EditorOverlay):
+    """In-app list of saved layouts: open existing ones."""
 
     def __init__(self, editor, **kwargs):
-        super().__init__(**kwargs)
-        self.editor = editor
-        self._closed = False
-        with self.canvas.before:
-            Color(0, 0, 0, 0.72)
-            self._bg = Rectangle(pos=self.pos, size=self.size)
-        self.bind(pos=self._update_bg, size=self._update_bg)
-        card = BoxLayout(
-            orientation='vertical', size_hint=(0.72, 0.8),
-            pos_hint={'center_x': 0.5, 'center_y': 0.5}, padding=dp(14), spacing=dp(8),
-        )
-        with card.canvas.before:
-            Color(1, 1, 1, 1)
-            self._card_rect = Rectangle(pos=card.pos, size=card.size)
-        card.bind(pos=self._update_card, size=self._update_card)
-        card.add_widget(_label('OPEN LAYOUT', height=dp(30), font_size=screens.NORMAL_FONT(),
-                               bold=True, color=(0, 0, 0, 1), halign='center'))
+        super().__init__(editor, **kwargs)
+        card = self._card((0.72, 0.8))
+        card.add_widget(_label('OPEN LAYOUT', height=dp(30),
+                               font_size=screens.NORMAL_FONT(), bold=True,
+                               color=(0, 0, 0, 1), halign='center'))
         scroll = ScrollView(size_hint=(1, 1))
         grid = GridLayout(cols=1, spacing=dp(6), size_hint_y=None)
         grid.bind(minimum_height=grid.setter('height'))
@@ -228,72 +268,41 @@ class LayoutListOverlay(FloatLayout):
             grid.add_widget(_label('No saved layouts yet - create one with NEW.',
                                    height=dp(30), color=(0.2, 0.2, 0.2, 1)))
         for entry in layouts:
-            label = entry['name'] or entry['filename']
+            name = entry['name'] or entry['filename']
             if entry.get('error'):
-                label = f"{entry['filename']} (unreadable)"
+                name = f"{entry['filename']} (unreadable)"
+            version = entry.get('schema_version')
+            suffix = f'  [v{version}]' if version else ''
             grid.add_widget(_make_button(
-                f"OPEN  {label}", lambda _b, f=entry['filename']: self._open(f),
-                color=screens.SHARE_COLOR, width=dp(420), height=dp(36),
+                f"OPEN  {name}{suffix}",
+                lambda _b, f=entry['filename']: self._open(f),
+                color=screens.SHARE_COLOR, width=dp(480), height=dp(36),
                 font_size=screens.TINY_FONT()))
         scroll.add_widget(grid)
         card.add_widget(scroll)
         card.add_widget(_make_button('CANCEL', self.close, color=screens.CANCEL_COLOR))
         self.add_widget(card)
 
-    def _update_bg(self, *args):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-
-    def _update_card(self, instance, *args):
-        self._card_rect.pos = instance.pos
-        self._card_rect.size = instance.size
-
     def _open(self, filename):
-        self.editor.open_layout(filename)
         self.close()
-
-    def close(self, *args):
-        if self._closed:
-            return
-        self._closed = True
-        self.editor.dismiss_overlay(self)
+        self.editor.open_layout(filename)
 
 
-class ConfirmOverlay(FloatLayout):
-    """Small unsaved-changes confirmation."""
+class ConfirmOverlay(_EditorOverlay):
+    """Small unsaved-changes / confirmation overlay."""
 
     def __init__(self, editor, message, confirm_text, on_confirm, **kwargs):
-        super().__init__(**kwargs)
-        self.editor = editor
+        super().__init__(editor, **kwargs)
         self._on_confirm = on_confirm
-        self._closed = False
-        with self.canvas.before:
-            Color(0, 0, 0, 0.72)
-            self._bg = Rectangle(pos=self.pos, size=self.size)
-        self.bind(pos=self._update_bg, size=self._update_bg)
-        card = BoxLayout(
-            orientation='vertical', size_hint=(0.62, 0.34),
-            pos_hint={'center_x': 0.5, 'center_y': 0.5}, padding=dp(16), spacing=dp(12),
-        )
-        with card.canvas.before:
-            Color(0.14, 0.2, 0.27, 1)
-            self._card_rect = Rectangle(pos=card.pos, size=card.size)
-        card.bind(pos=self._update_card, size=self._update_card)
+        card = self._card((0.62, 0.34))
         card.add_widget(_label(message, height=dp(60), font_size=screens.SMALL_FONT(),
                                bold=True, halign='center', color=TEXT_COLOR))
         actions = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(12))
         actions.add_widget(_make_button('CANCEL', self.close, color=screens.CANCEL_COLOR))
-        actions.add_widget(_make_button(confirm_text, self._confirm, color=screens.HOME_COLOR))
+        actions.add_widget(_make_button(confirm_text, self._confirm,
+                                        color=screens.HOME_COLOR))
         card.add_widget(actions)
         self.add_widget(card)
-
-    def _update_bg(self, *args):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-
-    def _update_card(self, instance, *args):
-        self._card_rect.pos = instance.pos
-        self._card_rect.size = instance.size
 
     def _confirm(self, *args):
         callback = self._on_confirm
@@ -301,15 +310,80 @@ class ConfirmOverlay(FloatLayout):
         if callback:
             callback()
 
-    def close(self, *args):
-        if self._closed:
-            return
-        self._closed = True
-        self.editor.dismiss_overlay(self)
+
+class DraftPromptOverlay(_EditorOverlay):
+    """Recover/Discard prompt for one recovery draft (never overwrites the saved layout)."""
+
+    def __init__(self, editor, draft, on_recover, on_discard, **kwargs):
+        super().__init__(editor, **kwargs)
+        self.draft = draft
+        source = draft.get('source_filename') or 'unsaved layout'
+        when = draft.get('updated_at_iso') or 'unknown time'
+        card = self._card((0.66, 0.4))
+        card.add_widget(_label('RECOVER UNSAVED CHANGES?', height=dp(30),
+                               font_size=screens.NORMAL_FONT(), bold=True,
+                               color=TEXT_COLOR, halign='center'))
+        card.add_widget(_label(
+            f'A recovery draft for {source} was found ({when}).\n'
+            'The saved layout file is untouched until you save.',
+            height=dp(70), halign='center', font_size=screens.SMALL_FONT()))
+        actions = BoxLayout(size_hint=(1, None), height=dp(42), spacing=dp(12))
+        actions.add_widget(_make_button('DISCARD', lambda *_: self._finish(on_discard),
+                                        color=screens.CANCEL_COLOR))
+        actions.add_widget(_make_button('RECOVER', lambda *_: self._finish(on_recover),
+                                        color=screens.CONFIRM_COLOR))
+        card.add_widget(actions)
+        self.add_widget(card)
+
+    def _finish(self, callback):
+        self.close()
+        if callback:
+            callback(self.draft)
+
+
+class RecoveryListOverlay(_EditorOverlay):
+    """Crash recovery: list drafts with per-draft Recover/Discard actions."""
+
+    def __init__(self, editor, entries, **kwargs):
+        super().__init__(editor, **kwargs)
+        card = self._card((0.8, 0.82))
+        card.add_widget(_label('RECOVERY DRAFTS FOUND', height=dp(30),
+                               font_size=screens.NORMAL_FONT(), bold=True,
+                               color=(0, 0, 0, 1), halign='center'))
+        scroll = ScrollView(size_hint=(1, 1))
+        grid = GridLayout(cols=1, spacing=dp(8), size_hint_y=None, padding=(0, dp(4)))
+        grid.bind(minimum_height=grid.setter('height'))
+        for entry in entries:
+            row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+            source = entry.get('source_filename') or 'unsaved layout'
+            when = entry.get('updated_at_iso') or 'unknown'
+            row.add_widget(_label(f'{source}  ({when})', size_hint=(1, 1),
+                                  color=(0.15, 0.15, 0.15, 1)))
+            row.add_widget(_make_button('RECOVER',
+                                        lambda _b, e=entry: self._recover(e),
+                                        color=screens.CONFIRM_COLOR, width=dp(92),
+                                        height=dp(34), font_size=screens.TINY_FONT()))
+            row.add_widget(_make_button('DISCARD',
+                                        lambda _b, e=entry: self._discard(e),
+                                        color=screens.CANCEL_COLOR, width=dp(92),
+                                        height=dp(34), font_size=screens.TINY_FONT()))
+            grid.add_widget(row)
+        scroll.add_widget(grid)
+        card.add_widget(scroll)
+        card.add_widget(_make_button('CLOSE', self.close, color=screens.HOME_COLOR))
+        self.add_widget(card)
+
+    def _recover(self, entry):
+        self.close()
+        self.editor.recover_crash_draft(entry)
+
+    def _discard(self, entry):
+        if self.editor.discard_crash_draft(entry):
+            self.close()
 
 
 class EditorCanvas(FloatLayout):
-    """Zoom-to-fit canvas: rendered composition underneath draggable slot overlays."""
+    """Zoomable layered canvas: rendered composition under interactive overlays."""
 
     def __init__(self, editor, **kwargs):
         super().__init__(**kwargs)
@@ -317,205 +391,620 @@ class EditorCanvas(FloatLayout):
         self.preview = Image(fit_mode='fill', allow_stretch=True)
         self.preview.size_hint = (None, None)
         self.add_widget(self.preview)
-        self._fit = None
+        self.transform = None
+        self._page_key = None
         self._handles = []
         self._drag = None
-        self._slot_labels = []
+        self._pan = None
+        self._guides = []
         self.bind(pos=self._layout_preview, size=self._layout_preview)
 
-    # -- geometry -----------------------------------------------------------
+    # -- view transform -----------------------------------------------------
+
+    @property
+    def _fit(self):
+        """Legacy-compatible fit tuple ``(x, y, w, h, scale)`` for scripted checks."""
+        if self.transform is None:
+            return None
+        view_x, view_y, view_w, view_h = self.transform.doc_rect_to_view(
+            0, 0, self.transform.doc_width, self.transform.doc_height)
+        return (view_x, view_y, view_w, view_h, self.transform.scale)
 
     def _layout_preview(self, *args):
-        page = self.editor.model.layout['page']
-        page_w = max(1, int(page['width']))
-        page_h = max(1, int(page['height']))
-        padding = dp(14)
-        width = max(dp(40), self.width - 2 * padding)
-        height = max(dp(40), self.height - 2 * padding)
-        scale = max(0.005, min(width / page_w, height / page_h))
-        image_w, image_h = page_w * scale, page_h * scale
-        x = (self.width - image_w) / 2
-        y = (self.height - image_h) / 2
-        self._fit = (x, y, image_w, image_h, scale)
-        self.preview.pos = (x, y)
-        self.preview.size = (image_w, image_h)
+        page = self.editor.model.document.page
+        page_key = (int(page.width), int(page.height), round(self.width, 2),
+                    round(self.height, 2))
+        if self.transform is None or self._page_key != page_key:
+            self.transform = geo.fit_transform(
+                page.width, page.height, max(2.0, self.width),
+                max(2.0, self.height), margin=dp(16))
+            self._page_key = page_key
+        self._sync_preview_position()
         self._redraw_overlay()
 
-    def _doc_to_widget(self, x, y, width=0, height=0):
-        if not self._fit:
-            self._layout_preview()
-        fx, fy, fw, fh, scale = self._fit
-        return (fx + x * scale,
-                fy + fh - (y + height) * scale,
-                max(1, width * scale),
-                max(1, height * scale))
-
-    def _widget_to_doc(self, px, py):
-        if not self._fit:
-            self._layout_preview()
-        fx, fy, fw, fh, scale = self._fit
-        return ((px - fx) / scale, (fy + fh - py) / scale)
+    def _sync_preview_position(self):
+        if self.transform is None:
+            return
+        page = self.editor.model.document.page
+        view_x, view_y, view_w, view_h = self.transform.doc_rect_to_view(
+            0, 0, page.width, page.height)
+        self.preview.pos = (view_x, view_y)
+        self.preview.size = (max(1, view_w), max(1, view_h))
 
     def fit(self):
+        self.transform = None
+        self._page_key = None
         self._layout_preview()
 
     def set_preview_texture(self, texture):
         self.preview.texture = texture
         self._redraw_overlay()
 
-    # -- overlay ------------------------------------------------------------
+    def zoom_by(self, factor, anchor_view=None):
+        if self.transform is None:
+            self._layout_preview()
+        if self.transform is None:
+            return
+        if anchor_view is None:
+            anchor_view = (self.width / 2.0, self.height / 2.0)
+        target_scale = self.transform.scale * float(factor)
+        if target_scale < CANVAS_MIN_SCALE or target_scale > CANVAS_MAX_SCALE:
+            return
+        self.transform = self.transform.scaled(float(factor), anchor_view=anchor_view)
+        self._sync_preview_position()
+        self._redraw_overlay()
+
+    def _doc_to_widget(self, x, y, width=0, height=0):
+        if self.transform is None:
+            self._layout_preview()
+        return self.transform.doc_rect_to_view(x, y, width, height)
+
+    def _widget_to_doc(self, px, py):
+        if self.transform is None:
+            self._layout_preview()
+        return self.transform.view_to_doc(px, py)
+
+    # -- overlay drawing ----------------------------------------------------
+
+    def _pages(self):
+        return self.editor.model.document.page
 
     def _redraw_overlay(self):
         self.canvas.after.clear()
-        if not self._fit:
+        self._handles = []
+        self._guides = []
+        if self.transform is None:
             return
-        fx, fy, fw, fh, scale = self._fit
+        page = self._pages()
+        doc_x, doc_y, doc_w, doc_h = self._doc_to_widget(0, 0, page.width, page.height)
         with self.canvas.after:
             Color(1, 1, 1, 0.9)
-            Line(rectangle=(fx, fy, fw, fh), width=1.1)
-        slots = self.editor.model.layout.get('photos') or []
-        selected = self.editor.selected_slot
-        self._handles = []
-        for label in self._slot_labels:
-            if label.parent is self:
-                self.remove_widget(label)
-        self._slot_labels = []
-        for index, slot in enumerate(slots):
-            color = screens.BORDER_COLOR if index != selected else _tint('#f0b84b')
-            slot_x, slot_y, slot_w, slot_h = self._doc_to_widget(
-                slot['x'], slot['y'], slot['width'], slot['height'])
+            Line(rectangle=(doc_x, doc_y, doc_w, doc_h), width=1.1)
+        layers = self.editor.model.layers
+        selected_ids = self.editor.model.selected_ids
+        for layer in layers:
+            is_selected = layer.id in selected_ids
+            corners = geo.rotated_corners(layer.x, layer.y, layer.width, layer.height,
+                                         layer.rotation)
+            points = []
+            for corner_x, corner_y in corners:
+                view_x, view_y = self.transform.doc_to_view(corner_x, corner_y)
+                points.extend([view_x, view_y])
             with self.canvas.after:
-                Color(*color)
-                Line(rectangle=(slot_x, slot_y, slot_w, slot_h), width=2 if index == selected else 1.2)
-                Color(0, 0, 0, 0.25)
-                Rectangle(pos=(slot_x, slot_y + slot_h - dp(18)),
-                          size=(dp(64), dp(18)))
-                Color(1, 1, 1, 1)
-            label = Label(text=f"#{index + 1} photo {slot.get('source', index) + 1}",
-                          font_size=screens.TINY_FONT(), color=(1, 1, 1, 1),
-                          pos=(slot_x + dp(3), slot_y + slot_h - dp(17)), size=(dp(120), dp(16)))
-            self.add_widget(label)
-            self._slot_labels.append(label)
-            if index == selected:
-                handle = HANDLE_SIZE
-                positions = [
-                    ('nw', slot_x, slot_y + slot_h), ('n', slot_x + slot_w / 2, slot_y + slot_h),
-                    ('ne', slot_x + slot_w, slot_y + slot_h), ('e', slot_x + slot_w, slot_y + slot_h / 2),
-                    ('se', slot_x + slot_w, slot_y), ('s', slot_x + slot_w / 2, slot_y),
-                    ('sw', slot_x, slot_y), ('w', slot_x, slot_y + slot_h / 2),
-                ]
-                with self.canvas.after:
-                    for mode, hx, hy in positions:
-                        Color(1, 1, 1, 1)
-                        Rectangle(pos=(hx - handle / 2, hy - handle / 2), size=(handle, handle))
-                        Color(0.1, 0.1, 0.1, 1)
-                        Line(rectangle=(hx - handle / 2, hy - handle / 2, handle, handle), width=1)
-                self._handles = [(mode, hx, hy) for mode, hx, hy in positions]
+                if is_selected:
+                    Color(*_tint(ACCENT_COLOR))
+                elif layer.visible:
+                    Color(*screens.BORDER_COLOR)
+                else:
+                    Color(0.55, 0.55, 0.55, 0.55)
+                Line(points=points + points[:2], width=2 if is_selected else 1.1)
+        self._draw_selection(selected_ids)
+        for guide in self._guides:
+            with self.canvas.after:
+                Color(*_tint(ACCENT_COLOR))
+                if guide.axis == 'x':
+                    view_x, _ = self.transform.doc_to_view(guide.position, 0)
+                    Line(points=[view_x, doc_y, view_x, doc_y + doc_h], width=1)
+                else:
+                    _, view_y = self.transform.doc_to_view(0, guide.position)
+                    Line(points=[doc_x, view_y, doc_x + doc_w, view_y], width=1)
+
+    def _draw_selection(self, selected_ids):
+        layers = [layer for layer in self.editor.model.layers
+                  if layer.id in selected_ids]
+        if not layers:
+            return
+        if len(layers) == 1:
+            layer = layers[0]
+            positions = geo.handle_positions(
+                layer.x, layer.y, layer.width, layer.height, layer.rotation,
+                rotation_handle_distance=dp(28) / self.transform.scale)
+            top_mid = geo.rotate_point(
+                layer.x + layer.width / 2.0, layer.y, *geo.rect_centre(
+                    layer.x, layer.y, layer.width, layer.height), layer.rotation)
+            centre = geo.rect_centre(layer.x, layer.y, layer.width, layer.height)
+            top_view = self.transform.doc_to_view(*top_mid)
+            rotate_view = self.transform.doc_to_view(*positions[geo.ROTATION_HANDLE])
+            # Keep the rotation handle reachable when the page edge is close.
+            inset = dp(8)
+            rotate_view = (
+                max(inset, min(self.width - inset, rotate_view[0])),
+                max(inset, min(self.height - inset, rotate_view[1])),
+            )
+            with self.canvas.after:
+                Color(*_tint(ACCENT_COLOR))
+                Line(points=[top_view[0], top_view[1],
+                             rotate_view[0], rotate_view[1]], width=1)
+            self._draw_handle_marker(geo.ROTATION_HANDLE, rotate_view,
+                                     round_handle=True)
+            for name in geo.HANDLE_NAMES:
+                view = self.transform.doc_to_view(*positions[name])
+                self._draw_handle_marker(name, view)
+        else:
+            bounds = geo.selection_bounds(layers)
+            if bounds is None:
+                return
+            view_x, view_y, view_w, view_h = self._doc_to_widget(*bounds)
+            with self.canvas.after:
+                Color(*_tint(ACCENT_COLOR))
+                Line(rectangle=(view_x, view_y, view_w, view_h), width=2)
+            for name, (hx, hy) in geo.handle_positions(
+                    bounds[0], bounds[1], bounds[2], bounds[3], 0.0,
+                    rotation_handle_distance=dp(28) / self.transform.scale).items():
+                if name == geo.ROTATION_HANDLE:
+                    continue
+                self._draw_handle_marker(name, self.transform.doc_to_view(hx, hy))
+
+    def _draw_handle_marker(self, name, view_pos, round_handle=False):
+        handle = HANDLE_SIZE
+        with self.canvas.after:
+            Color(1, 1, 1, 1)
+            if round_handle:
+                Ellipse(pos=(view_pos[0] - handle / 2, view_pos[1] - handle / 2),
+                        size=(handle, handle))
+            else:
+                Rectangle(pos=(view_pos[0] - handle / 2, view_pos[1] - handle / 2),
+                          size=(handle, handle))
+            Color(0.1, 0.1, 0.1, 1)
+            Line(rectangle=(view_pos[0] - handle / 2, view_pos[1] - handle / 2,
+                            handle, handle), width=1)
+        self._handles.append((name, view_pos[0], view_pos[1]))
+
+    # -- hit testing --------------------------------------------------------
+
+    def _local(self, touch):
+        return self.to_local(touch.x, touch.y)
+
+    def _handle_at_view(self, local_x, local_y):
+        """Hit-test the *drawn* handles in view space (rotation-aware, clamped)."""
+        if self.transform is None:
+            return None
+        if len(self.editor.model.selected_layers()) != 1:
+            return None
+        nearest = None
+        nearest_distance = None
+        for name, handle_x, handle_y in self._handles:
+            distance = ((float(local_x) - handle_x) ** 2
+                        + (float(local_y) - handle_y) ** 2) ** 0.5
+            if distance <= HANDLE_HIT and (nearest_distance is None
+                                           or distance < nearest_distance):
+                nearest = name
+                nearest_distance = distance
+        return nearest
+
+    def _layer_at_view(self, local_x, local_y):
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        layers = self.editor.model.layers
+        index = geo.topmost_layer_at(layers, doc_x, doc_y)
+        return layers[index] if index is not None else None
 
     # -- touch --------------------------------------------------------------
 
-    def _slot_at(self, doc_x, doc_y):
-        slots = self.editor.model.layout.get('photos') or []
-        for index in range(len(slots) - 1, -1, -1):
-            slot = slots[index]
-            if (slot['x'] <= doc_x <= slot['x'] + slot['width']
-                    and slot['y'] <= doc_y <= slot['y'] + slot['height']):
-                return index
-        return None
-
-    def _local_touch_pos(self, touch):
-        # Kivy delivers window coordinates; the canvas geometry is local.
-        return self.to_local(touch.x, touch.y)
-
     def on_touch_down(self, touch):
-        if not self._fit:
+        if self.transform is None:
             return super().on_touch_down(touch)
-        local_x, local_y = self._local_touch_pos(touch)
+        local_x, local_y = self._local(touch)
         if not (0 <= local_x <= self.width and 0 <= local_y <= self.height):
             return super().on_touch_down(touch)
-        for mode, hx, hy in self._handles:
-            if abs(local_x - hx) <= HANDLE_HIT and abs(local_y - hy) <= HANDLE_HIT:
-                self._start_drag(touch, mode)
-                return True
-        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
-        index = self._slot_at(doc_x, doc_y)
-        if index is not None:
-            self.editor.select_slot(index)
-            self._start_drag(touch, 'move')
+        if touch.button in ('scrollup', 'scrolldown'):
+            self._on_scroll(touch, local_x, local_y)
             return True
-        return False
+        if touch.button in ('middle', 'right'):
+            self._pan = {'start_view': (local_x, local_y),
+                         'start_offset': self.transform.offset}
+            touch.grab(self)
+            return True
+        if self.editor.model.selected_layers() and self.editor.crop_mode:
+            layer = self.editor.model.selected_layers()[0]
+            if (layer.type == 'photo' and self._point_in_layer(layer, local_x, local_y)):
+                self._start_crop(touch, layer.id, local_x, local_y)
+                return True
+        handle = self._handle_at_view(local_x, local_y)
+        if handle == geo.ROTATION_HANDLE:
+            layer = self.editor.model.selected_layers()[0]
+            self._start_rotate(touch, layer.id, local_x, local_y)
+            return True
+        if handle is not None and handle in geo.HANDLE_NAMES:
+            layer = self.editor.model.selected_layers()[0]
+            if not layer.locked:
+                self._start_resize(touch, layer.id, handle, local_x, local_y)
+            return True
+        layer = self._layer_at_view(local_x, local_y)
+        if layer is not None:
+            if self.editor.shift_pressed:
+                self.editor.toggle_layer_selection(layer.id, flush=False)
+            elif layer.id not in self.editor.model.selected_ids:
+                self.editor.select_layer(layer.id)
+            if not layer.locked:
+                self._start_move(touch, local_x, local_y)
+            return True
+        if not self.editor.shift_pressed:
+            self.editor.clear_layer_selection()
+        return True
 
-    def _start_drag(self, touch, mode):
-        slot = self.editor.model.layout['photos'][self.editor.selected_slot]
-        self.editor.model.begin_gesture()
-        local_x, local_y = self._local_touch_pos(touch)
+    def _on_scroll(self, touch, local_x, local_y):
+        factor = 1.12 if touch.button == 'scrollup' else 1 / 1.12
+        if self.editor.crop_mode:
+            layer = self.editor.model.selected_layers()
+            if layer and layer[0].type == 'photo':
+                self.editor.adjust_crop_zoom(factor)
+                return
+        self.zoom_by(factor, (local_x, local_y))
+
+    def _point_in_layer(self, layer, local_x, local_y):
         doc_x, doc_y = self._widget_to_doc(local_x, local_y)
-        self._drag = {
-            'mode': mode,
-            'index': self.editor.selected_slot,
-            'start_doc': (doc_x, doc_y),
-            'start_slot': {key: int(slot[key]) for key in ('x', 'y', 'width', 'height')},
-        }
+        return geo.point_in_layer(layer.x, layer.y, layer.width, layer.height,
+                                  layer.rotation, doc_x, doc_y)
+
+    # -- gestures -----------------------------------------------------------
+
+    def _grab(self, touch):
         if hasattr(touch, 'grab'):
             touch.grab(self)
 
-    def on_touch_move(self, touch):
-        if self._drag is None or getattr(touch, 'grab_current', None) is not self:
-            return super().on_touch_move(touch)
-        local_x, local_y = self._local_touch_pos(touch)
+    def _start_move(self, touch, local_x, local_y):
+        selected = self.editor.model.selected_layers()
+        if not selected:
+            return
+        self.editor.model.begin_gesture()
         doc_x, doc_y = self._widget_to_doc(local_x, local_y)
-        start_x, start_y = self._drag['start_doc']
-        dx, dy = doc_x - start_x, doc_y - start_y
-        slot = self._drag['start_slot']
-        page = self.editor.model.layout['page']
-        index = self._drag['index']
+        self._drag = {
+            'mode': 'move',
+            'start_doc': (doc_x, doc_y),
+            'boxes': {layer.id: (layer.x, layer.y, layer.width, layer.height)
+                      for layer in selected},
+            'ids': [layer.id for layer in selected],
+        }
+        self._grab(touch)
+
+    def _start_resize(self, touch, layer_id, handle, local_x, local_y):
+        layer = self.editor.model.get_layer(layer_id)
+        self.editor.model.begin_gesture()
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        self._drag = {
+            'mode': 'resize',
+            'id': layer_id,
+            'handle': handle,
+            'start_doc': (doc_x, doc_y),
+            'start_box': (layer.x, layer.y, layer.width, layer.height),
+            'rotation': layer.rotation,
+        }
+        self._grab(touch)
+
+    def _start_rotate(self, touch, layer_id, local_x, local_y):
+        layer = self.editor.model.get_layer(layer_id)
+        self.editor.model.begin_gesture()
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        centre = geo.rect_centre(layer.x, layer.y, layer.width, layer.height)
+        self._drag = {
+            'mode': 'rotate',
+            'id': layer_id,
+            'centre': centre,
+            'start_angle': geo.angle_from_centre(centre[0], centre[1], doc_x, doc_y),
+            'start_rotation': layer.rotation,
+        }
+        self._grab(touch)
+
+    def _start_crop(self, touch, layer_id, local_x, local_y):
+        layer = self.editor.model.get_layer(layer_id)
+        self.editor.model.begin_gesture()
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        self._drag = {
+            'mode': 'crop',
+            'id': layer_id,
+            'start_doc': (doc_x, doc_y),
+            'start_crop': dict(layer.crop or {'x': 0.5, 'y': 0.5, 'zoom': 1.0}),
+            'image_size': self.editor.sample_image_size(layer.source),
+            'layer_size': (layer.width, layer.height),
+        }
+        self._grab(touch)
+
+    def on_touch_move(self, touch):
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_move(touch)
+        local_x, local_y = self._local(touch)
+        if self._pan is not None:
+            offset = self._pan['start_offset']
+            start = self._pan['start_view']
+            self.transform = geo.ViewTransform(
+                self.transform.scale,
+                (offset[0] + (local_x - start[0]), offset[1] + (local_y - start[1])),
+                self.transform.document_size)
+            self._sync_preview_position()
+            self._redraw_overlay()
+            return True
+        if self._drag is None:
+            return super().on_touch_move(touch)
         mode = self._drag['mode']
-        x, y, width, height = slot['x'], slot['y'], slot['width'], slot['height']
         if mode == 'move':
-            x = int(round(max(0, min(page['width'] - width, slot['x'] + dx))))
-            y = int(round(max(0, min(page['height'] - height, slot['y'] + dy))))
+            self._move_drag(local_x, local_y)
+        elif mode == 'resize':
+            self._resize_drag(local_x, local_y)
+        elif mode == 'rotate':
+            self._rotate_drag(local_x, local_y)
+        elif mode == 'crop':
+            self._crop_drag(local_x, local_y)
+        self.editor.on_canvas_changed(numeric=False)
+        return True
+
+    def _move_drag(self, local_x, local_y):
+        start_x, start_y = self._drag['start_doc']
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        delta_x = doc_x - start_x
+        delta_y = doc_y - start_y
+        ids = self._drag['ids']
+        boxes = self._drag['boxes']
+        layers = [self.editor.model.get_layer(layer_id) for layer_id in ids]
+        layers = [layer for layer in layers if layer is not None]
+        if not layers:
+            return
+        if any(layer.locked for layer in layers):
+            return
+        # Snap the moving selection as one axis-aligned rectangle.
+        bounds = geo.selection_bounds(layers)
+        if bounds is not None and self.editor.snap_enabled:
+            candidates = geo.snapping_candidates(
+                self.editor.model.document.page.width,
+                self.editor.model.document.page.height,
+                self.editor.model.layers, exclude_ids=set(ids), grid=GRID_STEP)
+            tolerance = geo.screen_threshold_to_doc(SNAP_SCREEN_PX, self.transform.scale)
+            snapped_x, snapped_y, guides = geo.snap_rect(
+                bounds[0] + delta_x, bounds[1] + delta_y, bounds[2], bounds[3],
+                candidates, tolerance)
+            delta_x = snapped_x - bounds[0]
+            delta_y = snapped_y - bounds[1]
+            self._guides = guides
+        page = self.editor.model.document.page
+        updates = {}
+        for layer in layers:
+            x, y, width, height = boxes[layer.id]
+            new_x = max(0.0, min(page.width - width, x + delta_x))
+            new_y = max(0.0, min(page.height - height, y + delta_y))
+            updates[layer.id] = {'x': new_x, 'y': new_y}
+        self.editor.model.set_layers_geometry(updates, record=False)
+        self._redraw_overlay()
+
+    def _resize_drag(self, local_x, local_y):
+        layer = self.editor.model.get_layer(self._drag['id'])
+        if layer is None or layer.locked:
+            return
+        start_x, start_y = self._drag['start_doc']
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        delta_x, delta_y = doc_x - start_x, doc_y - start_y
+        x, y, width, height = self._drag['start_box']
+        rotation = self._drag['rotation']
+        aspect = layer.width / layer.height if self.editor.aspect_lock and layer.height else None
+        if rotation:
+            new_box = geo.resize_rotated_rect(
+                x, y, width, height, rotation, self._drag['handle'],
+                delta_x, delta_y, aspect=aspect, min_width=1, min_height=1)
         else:
-            right, bottom = slot['x'] + slot['width'], slot['y'] + slot['height']
-            if 'w' in mode:
-                x = int(round(min(right - 1, max(0, slot['x'] + dx))))
-                width = right - x
-            if 'e' in mode:
-                width = int(round(max(1, min(page['width'] - slot['x'], slot['width'] + dx))))
-            if 'n' in mode:
-                y = int(round(min(bottom - 1, max(0, slot['y'] + dy))))
-                height = bottom - y
-            if 's' in mode:
-                height = int(round(max(1, min(page['height'] - slot['y'], slot['height'] + dy))))
-        self.editor.model.set_slot_geometry(
-            index, x=x, y=y, width=width, height=height, record=False)
-        self._layout_preview()
-        self.editor.on_model_changed(preview=False, numeric=False)
+            new_box = geo.resize_rect(
+                x, y, width, height, self._drag['handle'], delta_x, delta_y,
+                aspect=aspect, min_width=1, min_height=1)
+            new_box = geo.clamp_rect_to_page(
+                *new_box, self.editor.model.document.page.width,
+                self.editor.model.document.page.height)
+            # Snapping is disabled while aspect-locked: snapping one edge would
+            # break the requested ratio.
+            if self.editor.snap_enabled and aspect is None:
+                candidates = geo.snapping_candidates(
+                    self.editor.model.document.page.width,
+                    self.editor.model.document.page.height,
+                    self.editor.model.layers,
+                    exclude_ids={layer.id}, grid=GRID_STEP)
+                tolerance = geo.screen_threshold_to_doc(
+                    SNAP_SCREEN_PX, self.transform.scale)
+                new_box = geo.snap_resize_rect(*new_box, handle=self._drag['handle'],
+                                               candidates=candidates,
+                                               tolerance=tolerance)
+                new_box = geo.clamp_rect_to_page(
+                    *new_box, self.editor.model.document.page.width,
+                    self.editor.model.document.page.height)
+        self.editor.model.set_layer_geometry(
+            layer.id, x=new_box[0], y=new_box[1], width=new_box[2],
+            height=new_box[3], record=False)
+        self._redraw_overlay()
+
+    def _rotate_drag(self, local_x, local_y):
+        layer = self.editor.model.get_layer(self._drag['id'])
+        if layer is None or layer.locked:
+            return
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        centre = self._drag['centre']
+        current = geo.angle_from_centre(centre[0], centre[1], doc_x, doc_y)
+        rotation = self._drag['start_rotation'] + (current - self._drag['start_angle'])
+        snap = ROTATION_SNAP_DEGREES if self.editor.shift_pressed else None
+        rotation = geo.normalise_angle(
+            self._drag['start_rotation'] + (current - self._drag['start_angle']))
+        if snap:
+            rotation = geo.normalise_angle(round(rotation / snap) * snap)
+        self.editor.model.set_layer_rotation(layer.id, rotation, record=False)
+        self._redraw_overlay()
+
+    def _crop_drag(self, local_x, local_y):
+        layer = self.editor.model.get_layer(self._drag['id'])
+        if layer is None or layer.locked:
+            return
+        start_x, start_y = self._drag['start_doc']
+        doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+        crop = geo.pan_crop(
+            self._drag['start_crop'], doc_x - start_x, doc_y - start_y,
+            self._drag['image_size'], self._drag['layer_size'])
+        self.editor.model.set_photo_crop(
+            layer.id, crop_x=crop['x'], crop_y=crop['y'], zoom=crop['zoom'],
+            record=False)
+        self._redraw_overlay()
+
+    def on_touch_up(self, touch):
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_up(touch)
+        if hasattr(touch, 'ungrab'):
+            touch.ungrab(self)
+        was_gesture = self._drag is not None
+        self._pan = None
+        self._drag = None
+        self._guides = []
+        if was_gesture:
+            added = self.editor.model.end_gesture()
+            self.editor.on_canvas_changed()
+            if added:
+                self.editor.set_status('Edit applied (undo available)')
+        self._redraw_overlay()
+        return True
+
+
+class _LayerDragHandle(Label):
+    """Small drag handle: drag a layer row up/down to reorder the layer stack."""
+
+    def __init__(self, editor, layer_id, **kwargs):
+        super().__init__(text='::', size_hint=(None, 1), width=dp(26),
+                         color=_tint(ACCENT_COLOR), bold=True, halign='center',
+                         valign='middle', **kwargs)
+        self.editor = editor
+        self.layer_id = layer_id
+        self._dragging = False
+        self._moved = False
+        self.bind(size=self.setter('text_size'))
+
+    def on_touch_down(self, touch):
+        if not self.collide_point(*self.to_widget(touch.x, touch.y)):
+            return super().on_touch_down(touch)
+        self._dragging = True
+        self._moved = False
+        touch.grab(self)
+        return True
+
+    def on_touch_move(self, touch):
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_move(touch)
+        self._moved = True
         return True
 
     def on_touch_up(self, touch):
-        if self._drag is not None and getattr(touch, 'grab_current', None) is self:
-            if hasattr(touch, 'ungrab'):
-                touch.ungrab(self)
-            self._drag = None
-            self.editor.on_model_changed()
-            return True
-        return super().on_touch_up(touch)
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_up(touch)
+        if hasattr(touch, 'ungrab'):
+            touch.ungrab(self)
+        if self._moved:
+            target = self.editor.layer_panel.document_index_at_window(touch.x, touch.y)
+            if target is not None:
+                self.editor.move_layer_row(self.layer_id, target)
+        self._dragging = False
+        return True
+
+
+class LayerRow(BoxLayout):
+    """One row of the layer list (selection, visibility, lock, reorder, drag)."""
+
+    def __init__(self, editor, layer, index, **kwargs):
+        super().__init__(size_hint_y=None, height=dp(34), spacing=dp(3), **kwargs)
+        self.editor = editor
+        self.layer_id = layer.id
+        selected = layer.id in editor.model.selected_ids
+        color = screens.CONFIRM_COLOR if selected else screens.SHARE_COLOR
+        label = f'{layer.type[0].upper()} {index + 1}  {layer.name}'
+        if layer.type == 'photo':
+            label += f'  (photo {int(layer.source) + 1})'
+        self.select_button = _make_button(
+            label, lambda *_: self.editor.on_layer_row_click(
+                self.layer_id, shift=self.editor.shift_pressed),
+            color=color, width=dp(210), height=dp(32), font_size=screens.TINY_FONT())
+        self.add_widget(self.select_button)
+        self.visibility_button = _make_button(
+            'SHOW' if layer.visible else 'HIDE',
+            lambda *_: self.editor.toggle_layer_visible(self.layer_id),
+            color=screens.HOME_COLOR, width=dp(60), height=dp(32),
+            font_size=screens.TINY_FONT())
+        self.add_widget(self.visibility_button)
+        self.lock_button = _make_button(
+            'EDIT' if not layer.locked else 'LOCK',
+            lambda *_: self.editor.toggle_layer_locked(self.layer_id),
+            color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
+            width=dp(60), height=dp(32), font_size=screens.TINY_FONT())
+        self.add_widget(self.lock_button)
+        self.add_widget(_make_button(
+            'UP', lambda *_: self.editor.reorder_selected_layer(self.layer_id, +1),
+            color=screens.SHARE_COLOR, width=dp(46), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        self.add_widget(_make_button(
+            'DN', lambda *_: self.editor.reorder_selected_layer(self.layer_id, -1),
+            color=screens.SHARE_COLOR, width=dp(46), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        self.add_widget(_LayerDragHandle(editor, layer.id))
+
+
+class LayerListPanel(ScrollView):
+    """Scrollable layer list, top layer first (drag/drop and per-row actions)."""
+
+    def __init__(self, editor, **kwargs):
+        kwargs.setdefault('do_scroll_x', False)
+        super().__init__(**kwargs)
+        self.editor = editor
+        self.grid = GridLayout(cols=1, spacing=dp(3), size_hint_y=None)
+        self.grid.bind(minimum_height=self.grid.setter('height'))
+        self.add_widget(self.grid)
+
+    def rebuild(self):
+        self.grid.clear_widgets()
+        layers = self.editor.model.layers
+        for index in range(len(layers) - 1, -1, -1):
+            self.grid.add_widget(LayerRow(self.editor, layers[index], index))
+
+    def document_index_at_window(self, window_x, window_y):
+        """Target document layer index for a drag/drop position (``None`` outside)."""
+        rows = [child for child in self.grid.children if isinstance(child, LayerRow)]
+        count = len(rows)
+        for row_index, row in enumerate(rows):
+            row_x, row_y = row.to_window(row.x, row.y)
+            if row_y <= window_y <= row_y + row.height:
+                return max(0, count - 1 - row_index)
+        return None
 
 
 class LayoutEditorScreen(screens.ColorScreen):
-    """Operator layout editor screen (add/delete slots, artwork, crops, save)."""
+    """Operator layered layout editor (text/image/photo layers, tools, recovery)."""
 
     def __init__(self, app, **kwargs):
         super().__init__(**kwargs)
         self.app = app
         self.model = LayoutEditorModel(templates_dir=app_paths.templates_dir())
-        self.selected_slot = -1
+        self.model.set_pending_edit_flusher(self.flush_inspector_edits)
+        self.crop_mode = False
+        self.snap_enabled = True
+        self.aspect_lock = False
+        self.shift_pressed = False
         self._overlays = []
-        self._preview_token = 0
+        self._text_inputs = set()
+        self._focused_inputs = set()
+        self._clipboard = []
         self._preview_clock = None
-        self._preview_png = None
         self._status_clock = None
+        self._preview_manager = None
+        self._preview_png = None
         self._updating = False
+        self._inspector_signature = None
+        self._inspector = {}
 
         # Explicit window-sized root: the editor must not depend on ScreenManager
         # layout timing (the kiosk screens size themselves from Window.*).
@@ -528,7 +1017,13 @@ class LayoutEditorScreen(screens.ColorScreen):
             spacing=dp(6),
         )
         self.add_widget(self.root_layout)
-        Window.bind(size=self._on_window_resize)
+        self._window_size_handler = self._on_window_resize
+        self._key_down_handler = self._on_key_down
+        self._key_up_handler = self._on_key_up
+        Window.bind(size=self._window_size_handler)
+        Window.bind(on_key_down=self._key_down_handler)
+        Window.bind(on_key_up=self._key_up_handler)
+        self._build_preview_manager()
         self._build_toolbar()
         self._build_body()
         self._refresh_all()
@@ -537,155 +1032,402 @@ class LayoutEditorScreen(screens.ColorScreen):
     # -- construction -------------------------------------------------------
 
     def _build_toolbar(self):
-        toolbar = BoxLayout(orientation='vertical', size_hint=(1, None), height=dp(92), spacing=dp(4))
-        top = BoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(42), spacing=dp(8))
-        top.add_widget(_make_button('BACK', self.on_back, color=screens.HOME_COLOR))
-        title = _label('EDIT LAYOUT', height=dp(42), font_size=screens.LARGE_FONT(),
-                       bold=True, color=_tint('#f0b84b'))
-        top.add_widget(title)
-        self.state_label = _label('', height=dp(42), font_size=screens.SMALL_FONT(),
+        toolbar = BoxLayout(orientation='vertical', size_hint=(1, None),
+                            height=dp(140), spacing=dp(4))
+        top = BoxLayout(orientation='horizontal', size_hint=(1, None),
+                        height=dp(40), spacing=dp(6))
+        top.add_widget(_make_button('BACK', self.on_back, color=screens.HOME_COLOR,
+                                    width=dp(90)))
+        top.add_widget(_label('EDIT LAYOUT', height=dp(40),
+                              font_size=screens.LARGE_FONT(), bold=True,
+                              color=_tint(ACCENT_COLOR)))
+        self.state_label = _label('', height=dp(40), font_size=screens.SMALL_FONT(),
                                   color=TEXT_COLOR, halign='right')
         top.add_widget(self.state_label)
-        top.add_widget(_make_button('UNDO', self.on_undo, color=screens.HOME_COLOR))
-        top.add_widget(_make_button('REDO', self.on_redo, color=screens.HOME_COLOR))
-        toolbar.add_widget(top)
-        actions = BoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(42), spacing=dp(8))
         for text, callback, color in (
-            ('NEW', self.on_new, screens.SHARE_COLOR),
-            ('OPEN', self.on_open_picker, screens.SHARE_COLOR),
+            ('UNDO', self.on_undo, screens.HOME_COLOR),
+            ('REDO', self.on_redo, screens.HOME_COLOR),
             ('SAVE', self.on_save, screens.CONFIRM_COLOR),
             ('SAVE AS', self.on_save_as, screens.CONFIRM_COLOR),
-            ('DUPLICATE', self.on_duplicate_layout, screens.HOME_COLOR),
             ('USE FOR EVENT', self.on_enable_for_event, _tint('#6c5b9e')),
-            ('FIT', self.on_fit, screens.HOME_COLOR),
-            ('FG ON/OFF', self.on_toggle_foreground, screens.HOME_COLOR),
         ):
-            actions.add_widget(_make_button(text, callback, color=color))
+            top.add_widget(_make_button(text, callback, color=color, width=dp(100)))
+        toolbar.add_widget(top)
+
+        actions = BoxLayout(orientation='horizontal', size_hint=(1, None),
+                            height=dp(40), spacing=dp(6))
+        for text, callback, color, width in (
+            ('NEW', self.on_new, screens.SHARE_COLOR, dp(70)),
+            ('OPEN', self.on_open_picker, screens.SHARE_COLOR, dp(70)),
+            ('DUPLICATE', self.on_duplicate_layout, screens.HOME_COLOR, dp(96)),
+            ('+ TEXT', self.on_add_text, screens.CONFIRM_COLOR, dp(84)),
+            ('+ IMAGE', self.on_add_image, screens.CONFIRM_COLOR, dp(90)),
+            ('+ PHOTO', self.on_add_photo, screens.CONFIRM_COLOR, dp(90)),
+            ('FIT', self.on_fit, screens.HOME_COLOR, dp(58)),
+            ('ZOOM -', self.on_zoom_out, screens.HOME_COLOR, dp(76)),
+            ('ZOOM +', self.on_zoom_in, screens.HOME_COLOR, dp(76)),
+        ):
+            actions.add_widget(_make_button(text, callback, color=color, width=width))
         toolbar.add_widget(actions)
+
+        tools = BoxLayout(orientation='horizontal', size_hint=(1, None),
+                          height=dp(40), spacing=dp(6))
+        self.snap_button = _make_button('SNAP ON', self.on_toggle_snap,
+                                        color=screens.CONFIRM_COLOR, width=dp(92))
+        tools.add_widget(self.snap_button)
+        self.aspect_button = _make_button('LOCK RATIO', self.on_toggle_aspect,
+                                          color=screens.HOME_COLOR, width=dp(104))
+        tools.add_widget(self.aspect_button)
+        self.crop_button = _make_button('CROP MODE', self.on_toggle_crop_mode,
+                                        color=screens.HOME_COLOR, width=dp(104))
+        tools.add_widget(self.crop_button)
+        self.peek_button = _make_button('FG PEEK', self.on_toggle_foreground,
+                                        color=screens.HOME_COLOR, width=dp(92))
+        tools.add_widget(self.peek_button)
+        tools.add_widget(_make_button('RECOVERY', self.on_recovery_picker,
+                                      color=screens.SHARE_COLOR, width=dp(104)))
+        self.detail_label = _label('', height=dp(40), font_size=screens.TINY_FONT(),
+                                   color=TEXT_COLOR)
+        tools.add_widget(self.detail_label)
+        toolbar.add_widget(tools)
         self.root_layout.add_widget(toolbar)
 
     def _build_body(self):
         body = BoxLayout(orientation='horizontal', size_hint=(1, 1), spacing=dp(10))
-        canvas_wrapper = FloatLayout(size_hint=(0.66, 1))
+        canvas_wrapper = FloatLayout(size_hint=(0.60, 1))
+        with canvas_wrapper.canvas.before:
+            Color(*CANVAS_COLOR)
+            self._canvas_bg = Rectangle(pos=canvas_wrapper.pos,
+                                        size=canvas_wrapper.size)
+        canvas_wrapper.bind(
+            pos=lambda i, *_: setattr(self._canvas_bg, 'pos', i.pos),
+            size=lambda i, *_: setattr(self._canvas_bg, 'size', i.size))
         self.canvas_widget = EditorCanvas(self, size_hint=(1, 1))
         canvas_wrapper.add_widget(self.canvas_widget)
         body.add_widget(canvas_wrapper)
 
-        panel = BoxLayout(orientation='vertical', size_hint=(0.34, 1), spacing=dp(4))
+        panel = BoxLayout(orientation='vertical', size_hint=(0.40, 1), spacing=dp(3))
+        with panel.canvas.before:
+            Color(*PANEL_COLOR)
+            self._panel_bg = Rectangle(pos=panel.pos, size=panel.size)
+        panel.bind(pos=lambda i, *_: setattr(self._panel_bg, 'pos', i.pos),
+                   size=lambda i, *_: setattr(self._panel_bg, 'size', i.size))
         scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
-        grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(5), padding=(0, dp(4)))
-        grid.bind(minimum_height=grid.setter('height'))
-        scroll.add_widget(grid)
+        self.panel_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(5),
+                                     padding=(dp(4), dp(4)))
+        self.panel_grid.bind(minimum_height=self.panel_grid.setter('height'))
+        scroll.add_widget(self.panel_grid)
         panel.add_widget(scroll)
-        self.status_label = _label('Ready', height=dp(40), font_size=screens.TINY_FONT(),
-                                   color=_tint('#f0b84b'))
+        self.status_label = _label('Ready', height=dp(40),
+                                   font_size=screens.TINY_FONT(),
+                                   color=_tint(ACCENT_COLOR))
         panel.add_widget(self.status_label)
         body.add_widget(panel)
         self.root_layout.add_widget(body)
+        self._build_panel_sections()
 
-        grid.add_widget(_label('LAYOUT', height=dp(24), bold=True, color=_tint('#f0b84b')))
-        name_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+    def _section(self, title):
+        self.panel_grid.add_widget(_label(title, height=dp(24), bold=True,
+                                          color=_tint(ACCENT_COLOR)))
+
+    def _row(self, height=dp(34)):
+        row = BoxLayout(size_hint_y=None, height=height, spacing=dp(6))
+        return row
+
+    def _build_panel_sections(self):
+        model = self.model
+        # LAYOUT
+        self._section('LAYOUT')
+        name_row = self._row()
         name_row.add_widget(_label('Name', width=dp(58), size_hint=(None, 1)))
-        self.name_input = _text_input()
+        self.name_input = _text_input(self)
         self.name_input.bind(on_text_validate=self.on_apply_name)
         name_row.add_widget(self.name_input)
-        grid.add_widget(name_row)
-        page_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+        self.panel_grid.add_widget(name_row)
+        page_row = self._row()
         page_row.add_widget(_label('Page W/H', width=dp(58), size_hint=(None, 1)))
-        self.page_width_input = _text_input(width=dp(76))
-        self.page_height_input = _text_input(width=dp(76))
+        self.page_width_input = _text_input(self, width=dp(72))
+        self.page_height_input = _text_input(self, width=dp(72))
         page_row.add_widget(self.page_width_input)
         page_row.add_widget(self.page_height_input)
-        page_row.add_widget(_make_button('APPLY', self.on_apply_page, color=screens.HOME_COLOR,
-                                         width=dp(70), height=dp(32), font_size=screens.TINY_FONT()))
-        grid.add_widget(page_row)
-        preset_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+        page_row.add_widget(_make_button('APPLY', self.on_apply_page,
+                                         color=screens.HOME_COLOR, width=dp(70),
+                                         height=dp(32),
+                                         font_size=screens.TINY_FONT()))
+        self.panel_grid.add_widget(page_row)
+        preset_row = self._row()
         preset_row.add_widget(_make_button('STRIP 2x6', lambda *_: self.on_preset('strip'),
-                                           color=screens.HOME_COLOR, width=dp(110), height=dp(32),
+                                           color=screens.HOME_COLOR, width=dp(110),
+                                           height=dp(32),
                                            font_size=screens.TINY_FONT()))
         preset_row.add_widget(_make_button('FULL PAGE', lambda *_: self.on_preset('fullpage'),
-                                           color=screens.HOME_COLOR, width=dp(110), height=dp(32),
+                                           color=screens.HOME_COLOR, width=dp(110),
+                                           height=dp(32),
                                            font_size=screens.TINY_FONT()))
-        grid.add_widget(preset_row)
+        preset_row.add_widget(_make_button('DUP H', lambda *_: self.toggle_duplicate('h'),
+                                           color=screens.SHARE_COLOR, width=dp(70),
+                                           height=dp(32),
+                                           font_size=screens.TINY_FONT()))
+        preset_row.add_widget(_make_button('DUP V', lambda *_: self.toggle_duplicate('v'),
+                                           color=screens.SHARE_COLOR, width=dp(70),
+                                           height=dp(32),
+                                           font_size=screens.TINY_FONT()))
+        self.panel_grid.add_widget(preset_row)
 
-        grid.add_widget(_label('SLOTS', height=dp(24), bold=True, color=_tint('#f0b84b')))
-        slot_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        self.slot_spinner = Spinner(
-            text='No slots', values=[], size_hint=(1, 1), font_size=screens.TINY_FONT())
-        self.slot_spinner.bind(text=self.on_slot_spinner)
-        slot_row.add_widget(self.slot_spinner)
-        grid.add_widget(slot_row)
-        slot_actions = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        for text, callback, color in (
-            ('+ SLOT', self.on_add_slot, screens.CONFIRM_COLOR),
-            ('DUPLICATE', self.on_duplicate_slot, screens.HOME_COLOR),
-            ('DELETE', self.on_delete_slot, screens.CANCEL_COLOR),
+        # LAYERS
+        self._section('LAYERS')
+        self.layer_panel = LayerListPanel(self, size_hint=(1, None), height=dp(190))
+        self.panel_grid.add_widget(self.layer_panel)
+        layer_actions = self._row()
+        for text, callback, color, width in (
+            ('RENAME', self.on_rename_layer, screens.HOME_COLOR, dp(78)),
+            ('DUPLICATE', self.on_duplicate_layer, screens.HOME_COLOR, dp(92)),
+            ('DELETE', self.on_delete_layer, screens.CANCEL_COLOR, dp(78)),
+            ('HIDE/SHOW', self.on_toggle_layer_visible, screens.HOME_COLOR, dp(96)),
+            ('LOCK', self.on_toggle_layer_locked, screens.CANCEL_COLOR, dp(64)),
         ):
-            slot_actions.add_widget(_make_button(text, callback, color=color, width=dp(96),
-                                                 height=dp(32), font_size=screens.TINY_FONT()))
-        grid.add_widget(slot_actions)
-        geometry = GridLayout(cols=2, size_hint_y=None, height=dp(104), spacing=dp(4))
-        self.geometry_inputs = {}
-        for key in ('x', 'y', 'width', 'height'):
-            geometry.add_widget(_label(key.upper(), width=dp(52), size_hint=(None, 1)))
-            field = _text_input()
-            self.geometry_inputs[key] = field
-            geometry.add_widget(field)
-        grid.add_widget(geometry)
-        grid.add_widget(_make_button('APPLY SLOT GEOMETRY', self.on_apply_geometry,
-                                     color=screens.CONFIRM_COLOR, width=dp(220), height=dp(32),
-                                     font_size=screens.TINY_FONT()))
+            layer_actions.add_widget(_make_button(
+                text, callback, color=color, width=width, height=dp(32),
+                font_size=screens.TINY_FONT()))
+        self.panel_grid.add_widget(layer_actions)
+        rename_row = self._row()
+        rename_row.add_widget(_label('Layer name', width=dp(80),
+                                     size_hint=(None, 1)))
+        self.layer_name_input = _text_input(self)
+        self.layer_name_input.bind(on_text_validate=self.on_rename_layer)
+        rename_row.add_widget(self.layer_name_input)
+        self.panel_grid.add_widget(rename_row)
 
-        source_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        source_row.add_widget(_label('Photo #', width=dp(58), size_hint=(None, 1)))
-        self.source_spinner = Spinner(text='-', values=[], size_hint=(1, 1),
-                                      font_size=screens.TINY_FONT())
-        self.source_spinner.bind(text=self.on_source_spinner)
-        source_row.add_widget(self.source_spinner)
-        source_row.add_widget(_make_button('+ CAPTURE', self.on_new_capture,
-                                           color=screens.HOME_COLOR, width=dp(96), height=dp(32),
-                                           font_size=screens.TINY_FONT()))
-        grid.add_widget(source_row)
+        # INSPECTOR (rebuilt per selection)
+        self._section('INSPECTOR')
+        self.inspector_container = GridLayout(cols=1, size_hint_y=None, spacing=dp(4))
+        self.inspector_container.bind(
+            minimum_height=self.inspector_container.setter('height'))
+        self.panel_grid.add_widget(self.inspector_container)
 
-        crop = GridLayout(cols=2, size_hint_y=None, height=dp(78), spacing=dp(4))
-        self.crop_inputs = {}
-        for key, label in (('crop_x', 'Crop X'), ('crop_y', 'Crop Y'), ('zoom', 'Zoom')):
-            crop.add_widget(_label(label, width=dp(58), size_hint=(None, 1)))
-            field = _text_input()
-            self.crop_inputs[key] = field
-            crop.add_widget(field)
-        grid.add_widget(crop)
-        crop_actions = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        crop_actions.add_widget(_make_button('APPLY CROP', self.on_apply_crop,
-                                             color=screens.CONFIRM_COLOR, width=dp(130),
-                                             height=dp(32), font_size=screens.TINY_FONT()))
-        crop_actions.add_widget(_make_button('RESET', self.on_reset_crop,
-                                             color=screens.HOME_COLOR, width=dp(80),
-                                             height=dp(32), font_size=screens.TINY_FONT()))
-        grid.add_widget(crop_actions)
+        # ARRANGE (multi-selection)
+        self._section('ARRANGE')
+        align_row = self._row()
+        for text, edge in (('L', 'left'), ('C', 'center'), ('R', 'right'),
+                           ('T', 'top'), ('M', 'middle'), ('B', 'bottom')):
+            align_row.add_widget(_make_button(
+                text, lambda _b, e=edge: self.on_align(e),
+                color=screens.SHARE_COLOR, width=dp(42), height=dp(32),
+                font_size=screens.TINY_FONT()))
+        align_row.add_widget(_make_button(
+            'DIST H', lambda *_: self.on_distribute('horizontal'),
+            color=screens.HOME_COLOR, width=dp(76), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        align_row.add_widget(_make_button(
+            'DIST V', lambda *_: self.on_distribute('vertical'),
+            color=screens.HOME_COLOR, width=dp(76), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        self.panel_grid.add_widget(align_row)
+        self.selection_label = _label('No layer selected', height=dp(24),
+                                      font_size=screens.TINY_FONT(),
+                                      color=TEXT_COLOR)
+        self.panel_grid.add_widget(self.selection_label)
 
-        grid.add_widget(_label('ARTWORK', height=dp(24), bold=True, color=_tint('#f0b84b')))
-        self.background_label = _label('Background: none', height=dp(24), font_size=screens.TINY_FONT())
-        self.foreground_label = _label('Foreground: none', height=dp(24), font_size=screens.TINY_FONT())
-        grid.add_widget(self.background_label)
-        bg_actions = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        bg_actions.add_widget(_make_button('IMPORT BG', lambda *_: self.on_import('background'),
-                                           color=screens.SHARE_COLOR, width=dp(120), height=dp(32),
-                                           font_size=screens.TINY_FONT()))
-        bg_actions.add_widget(_make_button('CLEAR BG', lambda *_: self.on_clear_artwork('background'),
-                                           color=screens.CANCEL_COLOR, width=dp(100), height=dp(32),
-                                           font_size=screens.TINY_FONT()))
-        grid.add_widget(bg_actions)
-        grid.add_widget(self.foreground_label)
-        fg_actions = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        fg_actions.add_widget(_make_button('IMPORT FG', lambda *_: self.on_import('foreground'),
-                                           color=screens.SHARE_COLOR, width=dp(120), height=dp(32),
-                                           font_size=screens.TINY_FONT()))
-        fg_actions.add_widget(_make_button('CLEAR FG', lambda *_: self.on_clear_artwork('foreground'),
-                                           color=screens.CANCEL_COLOR, width=dp(100), height=dp(32),
-                                           font_size=screens.TINY_FONT()))
-        grid.add_widget(fg_actions)
-        self.grid = grid
+    # -- preview job manager ------------------------------------------------
+
+    def _build_preview_manager(self):
+        self._preview_manager = PreviewJobManager(worker=self._preview_worker)
+        self._preview_manager.set_dispatcher(self._dispatch_preview_result)
+
+    def _preview_worker(self, snapshot, image_paths, include_foreground):
+        canvas = self.model.render_document_snapshot(
+            snapshot, image_paths, include_foreground=include_foreground,
+            preview_guard=True)
+        ok, encoded = cv2.imencode('.png', canvas)
+        if not ok:
+            raise LayoutEditorError('Could not encode the preview image')
+        return encoded.tobytes()
+
+    def _dispatch_preview_result(self, token, result):
+        Clock.schedule_once(lambda _dt: self._apply_preview(token, result), 0)
+
+    def _apply_preview(self, token, result):
+        if self._preview_manager is None or not self._preview_manager.is_current(token):
+            return  # stale result: a newer snapshot is pending
+        if isinstance(result, Exception):
+            self.canvas_widget.set_preview_texture(None)
+            self.set_status(f'Preview unavailable: {result}', error=True)
+            return
+        if not result:
+            self.canvas_widget.set_preview_texture(None)
+            self.set_status('Preview unavailable', error=True)
+            return
+        self._preview_png = result
+        try:
+            texture = CoreImage(io.BytesIO(result), ext='png').texture
+        except Exception as exc:
+            self.set_status(f'Preview texture failed: {exc}', error=True)
+            return
+        self.canvas_widget.set_preview_texture(texture)
+        self.set_status('Preview updated')
+
+    def schedule_preview(self):
+        if self._preview_clock is not None:
+            Clock.unschedule(self._preview_clock)
+        self._preview_clock = Clock.schedule_once(self._start_preview_job,
+                                                  PREVIEW_DEBOUNCE)
+
+    def _start_preview_job(self, _dt=None):
+        self._preview_clock = None
+        if self._preview_manager is None:
+            self._build_preview_manager()
+        self._preview_manager.request(
+            self.model.snapshot_document(), self.model.sample_image_paths(),
+            include_foreground=self.model.foreground_visible)
+
+    def render_preview_now(self):
+        """Synchronous render for scripted packaged-app GUI checks."""
+        canvas = self.model.render_preview(force=True)
+        ok, encoded = cv2.imencode('.png', canvas)
+        if ok:
+            self._preview_png = encoded.tobytes()
+            texture = CoreImage(io.BytesIO(self._preview_png), ext='png').texture
+            self.canvas_widget.set_preview_texture(texture)
+        return canvas
+
+    def _shutdown_preview(self):
+        if self._preview_clock is not None:
+            Clock.unschedule(self._preview_clock)
+            self._preview_clock = None
+        if self._preview_manager is not None:
+            self._preview_manager.close()
+            self._preview_manager = None
+
+    # -- keyboard shortcuts -------------------------------------------------
+
+    def on_text_input_focus(self, widget, focused):
+        if focused:
+            self._focused_inputs.add(widget)
+        else:
+            self._focused_inputs.discard(widget)
+
+    def _text_entry_active(self):
+        return bool(self._focused_inputs) or bool(self._overlays)
+
+    def _modifier_names(self, modifiers):
+        return {str(modifier).lower() for modifier in (modifiers or ())}
+
+    def _on_key_up(self, _window, keycode, *_args):
+        name = self._key_name(keycode)
+        if name in ('shift', 'lshift', 'rshift'):
+            self.shift_pressed = False
+        return False
+
+    @staticmethod
+    def _key_name(keycode):
+        from kivy.core.window import Keyboard
+        try:
+            name = Keyboard.keycode_to_string(int(keycode))
+        except Exception:
+            name = ''
+        mapping = {273: 'up', 274: 'down', 275: 'right', 276: 'left',
+                   8: 'backspace', 127: 'delete', 27: 'escape', 13: 'enter',
+                   304: 'shift', 303: 'shift'}
+        return mapping.get(int(keycode), (name or '').lower())
+
+    def _on_key_down(self, _window, keycode, scancode, codepoint, modifiers):
+        manager = getattr(self.app, 'sm', None)
+        if manager is None or getattr(manager, 'current', None) != screens.ScreenMgr.LAYOUT_EDITOR:
+            return False
+        name = self._key_name(keycode)
+        if name in ('shift', 'lshift', 'rshift'):
+            self.shift_pressed = True
+            return False
+        if codepoint and codepoint.isprintable() and len(codepoint) == 1:
+            letter = codepoint.lower()
+        else:
+            letter = name
+        mods = self._modifier_names(modifiers)
+        command = bool(mods & {'ctrl', 'meta', 'super', 'cmd'})
+        if not command and self._text_entry_active():
+            return False
+        if self._overlays:
+            if name == 'escape':
+                self._overlays[-1].close()
+                return True
+            return False
+        if self._focused_inputs:
+            return False
+        if name == 'escape':
+            if self.crop_mode:
+                self.on_toggle_crop_mode()
+                return True
+            return False
+        if command and letter == 'z':
+            if 'shift' in mods:
+                self.on_redo()
+            else:
+                self.on_undo()
+            return True
+        if command and letter == 'y':
+            self.on_redo()
+            return True
+        if command and letter == 'c':
+            self.on_copy_layers()
+            return True
+        if command and letter == 'v':
+            self.on_paste_layers()
+            return True
+        if command and letter == 'd':
+            self.on_duplicate_layer()
+            return True
+        if command and letter == 'a':
+            self.model.select_all()
+            self._refresh_all()
+            return True
+        if command and letter == 's':
+            if 'shift' in mods:
+                self.on_save_as()
+            else:
+                self.on_save()
+            return True
+        if command and letter == 'n':
+            self.on_new()
+            return True
+        if command and letter == 'o':
+            self.on_open_picker()
+            return True
+        if name in ('delete', 'backspace'):
+            self.on_delete_layer()
+            return True
+        if name in ('up', 'down', 'left', 'right'):
+            step = 10 if (self.shift_pressed or 'shift' in mods) else 1
+            delta = {'up': (0, -step), 'down': (0, step),
+                     'left': (-step, 0), 'right': (step, 0)}[name]
+            self.nudge_selected(*delta)
+            return True
+        return False
+
+    # -- lifecycle ----------------------------------------------------------
+
+    def on_entry(self, kwargs={}):
+        screens.Logger.info('LayoutEditorScreen: on_entry().')
+        if self._preview_manager is None:
+            self._build_preview_manager()
+        self._refresh_all()
+        Clock.schedule_once(self._force_layout, 0)
+        self._check_recovery_prompts()
+        self.schedule_preview()
+
+    def on_exit(self, kwargs={}):
+        screens.Logger.info('LayoutEditorScreen: on_exit().')
+        try:
+            self.flush_pending_edits()
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+        try:
+            self.model.flush_recovery()
+        except Exception:
+            pass
+        self._shutdown_preview()
+        for overlay in list(self._overlays):
+            overlay.close()
+        self.app.reload_layouts()
 
     def _on_window_resize(self, window, size):
         if getattr(self, 'root_layout', None) is not None:
@@ -693,14 +1435,13 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._force_layout()
 
     def _force_layout(self, *args):
-        """Lay out the editor explicitly (independent of ScreenManager timing)."""
         if getattr(self, 'root_layout', None) is None:
             return
         self.root_layout.size = (Window.width, Window.height)
         self.root_layout.pos = (0, 0)
 
         def layout_tree(widget):
-            if not isinstance(widget, BoxLayout) and not isinstance(widget, FloatLayout):
+            if not isinstance(widget, (BoxLayout, FloatLayout)):
                 return
             widget.do_layout()
             for child in widget.children:
@@ -710,24 +1451,6 @@ class LayoutEditorScreen(screens.ColorScreen):
         canvas = getattr(self, 'canvas_widget', None)
         if canvas is not None:
             canvas.fit()
-
-    # -- lifecycle ----------------------------------------------------------
-
-    def on_entry(self, kwargs={}):
-        screens.Logger.info('LayoutEditorScreen: on_entry().')
-        self._refresh_all()
-        Clock.schedule_once(self._force_layout, 0)
-        self.schedule_preview()
-
-    def on_exit(self, kwargs={}):
-        screens.Logger.info('LayoutEditorScreen: on_exit().')
-        self._preview_token += 1
-        if self._preview_clock:
-            Clock.unschedule(self._preview_clock)
-            self._preview_clock = None
-        for overlay in list(self._overlays):
-            self.dismiss_overlay(overlay)
-        self.app.reload_layouts()
 
     # -- overlays -----------------------------------------------------------
 
@@ -742,48 +1465,79 @@ class LayoutEditorScreen(screens.ColorScreen):
         if overlay.parent:
             self.remove_widget(overlay)
 
-    def _confirm_if_dirty(self, on_confirm, message='Discard unsaved layout changes?'):
+    def _confirm_if_dirty(self, on_confirm,
+                          message='Discard unsaved layout changes?'):
         if not self.model.dirty:
             on_confirm()
             return
         self.show_overlay(ConfirmOverlay(self, message, 'DISCARD', on_confirm))
 
-    def on_back(self, *args):
-        self._confirm_if_dirty(lambda: self.app.transition_to(screens.ScreenMgr.START))
+    def _guard_errors(self, action, *args, **kwargs):
+        try:
+            return action(*args, **kwargs)
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return None
+        except Exception as exc:  # noqa: BLE001 - visible error, editor stays usable
+            self.set_status(f'{type(exc).__name__}: {exc}', error=True)
+            return None
 
     # -- toolbar actions ----------------------------------------------------
+
+    def on_back(self, *args):
+        if self._overlays:
+            self._overlays[-1].close()
+            return
+        try:
+            self.flush_pending_edits()
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self._confirm_if_dirty(lambda: self.app.transition_to(screens.ScreenMgr.START))
 
     def on_new(self, *args):
         self._confirm_if_dirty(self._new_layout)
 
     def _new_layout(self):
-        self.model.new_layout(*self.model.layout['page'].values(), name='Untitled Layout')
-        self.selected_slot = -1
+        page = self.model.document.page
+        self.model.new_layout(page.width, page.height, name='Untitled Layout')
+        self.model.clear_selection()
+        self.crop_mode = False
         self._refresh_all()
         self.schedule_preview()
-        self.set_status('New layout created')
+        self.set_status('New layered layout created')
 
     def on_open_picker(self, *args):
-        self._confirm_if_dirty(lambda: self.show_overlay(LayoutListOverlay(self)))
+        self._confirm_if_dirty(
+            lambda: self.show_overlay(LayoutListOverlay(self)))
 
     def open_layout(self, filename):
+        try:
+            self.flush_pending_edits()
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return False
         try:
             self.model.load(filename)
         except LayoutEditorError as exc:
             self.set_status(str(exc), error=True)
-            return
-        self.selected_slot = -1
+            return False
+        self.crop_mode = False
         self._refresh_all()
         self.schedule_preview()
         self.set_status(f'Opened {filename}')
+        draft = self.model.find_recovery_draft()
+        if draft is not None:
+            self.show_overlay(DraftPromptOverlay(
+                self, draft, on_recover=self.recover_draft,
+                on_discard=self.discard_draft))
+        return True
 
     def on_duplicate_layout(self, *args):
-        try:
-            filename = self.model.duplicate_layout(switch=True)
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
+        filename = self._guard_errors(self.model.duplicate_layout, switch=True)
+        if not filename:
             return
-        self.selected_slot = -1
+        self.crop_mode = False
         self._refresh_all()
         self.schedule_preview()
         self.set_status(f'Duplicated to {filename}')
@@ -791,28 +1545,14 @@ class LayoutEditorScreen(screens.ColorScreen):
     def on_save(self, *args):
         self.save_layout()
 
-    def on_apply_name(self, *args):
-        if self._updating:
-            return
-        try:
-            self.model.set_name(self.name_input.text)
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
-            return
-        self._refresh_state()
-        self.set_status('Layout name updated')
-
     def save_layout(self, filename=None):
-        if self.name_input.text.strip():
-            try:
-                self.model.set_name(self.name_input.text.strip())
-            except LayoutEditorError as exc:
-                self.set_status(str(exc), error=True)
+        name = self.name_input.text.strip()
+        if name:
+            applied = self._guard_errors(self.model.set_name, name)
+            if applied is None and self.model.document.name != name:
                 return None
-        try:
-            filename = self.model.save(filename)
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
+        filename = self._guard_errors(self.model.save, filename)
+        if not filename:
             return None
         self.app.reload_layouts()
         self._refresh_all()
@@ -820,43 +1560,24 @@ class LayoutEditorScreen(screens.ColorScreen):
         return filename
 
     def on_save_as(self, *args):
-        try:
-            filename = self.model.save_as_copy() if hasattr(self.model, 'save_as_copy') else None
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
-            return
-        if filename is None:
-            # Fallback: explicit name input as a new unique file.
-            name = self.name_input.text.strip() or 'Layout'
-            try:
-                self.model.layout['name'] = name
-                filename = self.model.duplicate_layout(switch=True)
-            except LayoutEditorError as exc:
-                self.set_status(str(exc), error=True)
-                return
-            self.app.reload_layouts()
-            self._refresh_all()
-        self.set_status(f'Saved copy {filename or ""}')
+        filename = self._guard_errors(self.model.save_as_copy)
+        if not filename:
+            return None
+        self.app.reload_layouts()
+        self._refresh_all()
+        self.set_status(f'Saved copy {filename}')
+        return filename
 
     def on_enable_for_event(self, *args):
         store = getattr(self.app, 'event_store', None)
         if store is None:
             self.set_status('No event store available', error=True)
             return
-        # Apply any pending name edit, then persist+validate before touching the event.
-        if self.name_input.text.strip():
-            try:
-                self.model.set_name(self.name_input.text.strip())
-            except LayoutEditorError as exc:
-                self.set_status(str(exc), error=True)
-                return
-        try:
-            result = self.model.enable_for_active_event(store)
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
-            return
-        except Exception as exc:
-            self.set_status(f'Could not enable layout for event: {exc}', error=True)
+        name = self.name_input.text.strip()
+        if name:
+            self._guard_errors(self.model.set_name, name)
+        result = self._guard_errors(self.model.enable_for_active_event, store)
+        if not result:
             return
         self.app.reload_layouts()
         self._refresh_all()
@@ -865,10 +1586,11 @@ class LayoutEditorScreen(screens.ColorScreen):
     def on_fit(self, *args):
         self.canvas_widget.fit()
 
-    def on_toggle_foreground(self, *args):
-        self.model.set_foreground_visible(not self.model.foreground_visible)
-        self._refresh_artwork_labels()
-        self.schedule_preview()
+    def on_zoom_in(self, *args):
+        self.canvas_widget.zoom_by(1.25)
+
+    def on_zoom_out(self, *args):
+        self.canvas_widget.zoom_by(1 / 1.25)
 
     def on_undo(self, *args):
         if self.model.undo():
@@ -882,10 +1604,101 @@ class LayoutEditorScreen(screens.ColorScreen):
             self.schedule_preview()
             self.set_status('Redo')
 
-    # -- page/slot actions --------------------------------------------------
+    def on_toggle_foreground(self, *args):
+        self.model.set_foreground_visible(not self.model.foreground_visible)
+        self._refresh_state()
+        self.schedule_preview()
+        self.set_status(
+            'Foreground peek: preview only (saved visibility unchanged)')
+
+    def on_toggle_snap(self, *args):
+        self.snap_enabled = not self.snap_enabled
+        self.snap_button.text = 'SNAP ON' if self.snap_enabled else 'SNAP OFF'
+        self.snap_button.background_color = (
+            screens.CONFIRM_COLOR if self.snap_enabled else screens.HOME_COLOR)
+        self.set_status(f'Snapping {"enabled" if self.snap_enabled else "disabled"}')
+
+    def on_toggle_aspect(self, *args):
+        self.aspect_lock = not self.aspect_lock
+        self.aspect_button.text = 'LOCK RATIO ON' if self.aspect_lock else 'LOCK RATIO'
+        self.aspect_button.background_color = (
+            screens.CONFIRM_COLOR if self.aspect_lock else screens.HOME_COLOR)
+        self.set_status(f'Aspect-locked resize {"on" if self.aspect_lock else "off"}')
+
+    def on_toggle_crop_mode(self, *args):
+        selection = self.model.selected_layers()
+        if not self.crop_mode:
+            if len(selection) != 1 or selection[0].type != 'photo':
+                self.set_status('Select one photo layer to crop', error=True)
+                return
+            if selection[0].locked:
+                self.set_status('Unlock the layer to crop it', error=True)
+                return
+        self.crop_mode = not self.crop_mode
+        self.crop_button.text = 'CROP ON' if self.crop_mode else 'CROP MODE'
+        self.crop_button.background_color = (
+            screens.CONFIRM_COLOR if self.crop_mode else screens.HOME_COLOR)
+        self.canvas_widget._redraw_overlay()
+        self.set_status('Crop mode: drag the photo to pan, wheel/+/- to zoom'
+                        if self.crop_mode else 'Crop mode off')
+
+    def adjust_crop_zoom(self, factor):
+        selection = self.model.selected_layers()
+        if len(selection) != 1 or selection[0].type != 'photo':
+            return
+        layer = selection[0]
+        crop = dict(layer.crop or {'x': 0.5, 'y': 0.5, 'zoom': 1.0})
+        zoom = crop.get('zoom', 1.0) * float(factor)
+        changed = self._guard_errors(self.model.set_photo_crop, layer.id,
+                                     crop_x=crop['x'], crop_y=crop['y'], zoom=zoom)
+        if changed:
+            self.on_canvas_changed(numeric=True)
+
+    def on_recovery_picker(self, *args):
+        entries = self.model.list_recovery_drafts()
+        if not entries:
+            self.set_status('No recovery drafts found')
+            return
+        self.show_overlay(RecoveryListOverlay(self, entries))
+
+    # -- recovery -----------------------------------------------------------
+
+    def _check_recovery_prompts(self):
+        model = self.model
+        if model.filename is not None or model.document.layers or model.dirty:
+            return
+        entries = model.list_recovery_drafts()
+        if entries:
+            self.show_overlay(RecoveryListOverlay(self, entries))
+
+    def recover_crash_draft(self, entry):
+        recovered = self._guard_errors(self.model.load_recovery_draft, entry)
+        if not recovered:
+            return
+        self._refresh_all()
+        self.schedule_preview()
+        self.set_status('Recovered unsaved draft (save to keep it)')
+
+    def discard_crash_draft(self, entry):
+        return self._guard_errors(self.model.discard_recovery_draft, entry) is not None
+
+    def recover_draft(self, draft):
+        recovered = self._guard_errors(self.model.recover_draft, draft)
+        if not recovered:
+            return
+        self._refresh_all()
+        self.schedule_preview()
+        self.set_status('Recovered unsaved changes for this layout')
+
+    def discard_draft(self, draft):
+        self.model.discard_recovery_draft(draft)
+        self.set_status('Discarded recovery draft')
+
+    # -- page / layout actions ---------------------------------------------
 
     def on_preset(self, preset):
-        self.model.apply_page_preset(preset)
+        if self._guard_errors(self.model.apply_page_preset, preset) is None:
+            return
         self._refresh_all()
         self.schedule_preview()
         self.set_status(f'Page preset: {preset}')
@@ -894,289 +1707,836 @@ class LayoutEditorScreen(screens.ColorScreen):
         try:
             width = int(float(self.page_width_input.text))
             height = int(float(self.page_height_input.text))
-            self.model.set_page_size(width, height)
-        except (TypeError, ValueError, LayoutEditorError) as exc:
-            self.set_status(str(exc), error=True)
+        except (TypeError, ValueError):
+            self.set_status('Page width/height must be numbers', error=True)
+            return
+        if self._guard_errors(self.model.set_page_size, width, height) is None:
             return
         self._refresh_all()
         self.schedule_preview()
         self.set_status('Page size updated')
 
-    def on_add_slot(self, *args):
-        index = self.model.add_slot()
-        self.select_slot(index)
-        self.schedule_preview()
-        self.set_status(f'Added slot {index + 1}')
-
-    def on_duplicate_slot(self, *args):
-        if self.selected_slot < 0:
-            self.set_status('Select a slot first', error=True)
-            return
-        index = self.model.duplicate_slot(self.selected_slot)
-        self.select_slot(index)
-        self.schedule_preview()
-        self.set_status('Slot duplicated (same photo source)')
-
-    def on_delete_slot(self, *args):
-        if self.selected_slot < 0:
-            self.set_status('Select a slot first', error=True)
-            return
-        index = self.selected_slot
-        self.model.delete_slot(index)
-        self.selected_slot = min(index, len(self.model.layout.get('photos') or []) - 1)
-        self._refresh_all()
-        self.schedule_preview()
-        self.set_status('Slot deleted')
-
-    def select_slot(self, index):
-        slots = self.model.layout.get('photos') or []
-        if index < 0 or index >= len(slots):
-            index = -1
-        self.selected_slot = index
-        self._refresh_slot_controls()
-        self.canvas_widget._redraw_overlay()
-
-    def on_slot_spinner(self, spinner, text):
+    def on_apply_name(self, *args):
         if self._updating:
             return
-        try:
-            index = int(text.split()[1]) - 1
-        except Exception:
+        changed = self._guard_errors(self.model.set_name, self.name_input.text)
+        if changed is None:
             return
-        self.select_slot(index)
-
-    def on_apply_geometry(self, *args):
-        if self.selected_slot < 0:
-            self.set_status('Select a slot first', error=True)
-            return
-        try:
-            values = {key: int(float(field.text)) for key, field in self.geometry_inputs.items()}
-            self.model.set_slot_geometry(
-                self.selected_slot, x=values['x'], y=values['y'],
-                width=values['width'], height=values['height'])
-        except (TypeError, ValueError, KeyError, LayoutEditorError) as exc:
-            self.set_status(str(exc), error=True)
-            return
-        self._refresh_slot_controls()
-        self.canvas_widget._layout_preview()
-        self.schedule_preview()
-        self.set_status('Slot geometry updated')
-
-    def on_source_spinner(self, spinner, text):
-        if self._updating or self.selected_slot < 0:
-            return
-        try:
-            source = int(text.split()[-1]) - 1
-        except Exception:
-            return
-        self.model.set_slot_source(self.selected_slot, source)
-        self._refresh_slot_controls()
         self._refresh_state()
-        self.canvas_widget._layout_preview()
-        self.schedule_preview()
+        self.set_status('Layout name updated')
 
-    def on_new_capture(self, *args):
-        if self.selected_slot < 0:
-            self.set_status('Select a slot first', error=True)
-            return
-        try:
-            self.model.add_capture_source(self.selected_slot)
-        except LayoutEditorError as exc:
-            self.set_status(str(exc), error=True)
-            return
-        self._refresh_slot_controls()
+    def toggle_duplicate(self, flag):
+        if flag == 'h':
+            self._guard_errors(
+                self.model.set_duplicate_flags,
+                horizontal=not self.model.document.duplicate_horizontal)
+        else:
+            self._guard_errors(
+                self.model.set_duplicate_flags,
+                vertical=not self.model.document.duplicate_vertical)
         self._refresh_state()
-        self.canvas_widget._layout_preview()
-        self.schedule_preview()
 
-    def on_apply_crop(self, *args):
-        if self.selected_slot < 0:
-            self.set_status('Select a slot first', error=True)
+    # -- layer commands -----------------------------------------------------
+
+    def on_add_photo(self, *args):
+        layer_id = self._guard_errors(self.model.add_photo_layer)
+        if not layer_id:
             return
+        self.select_layer(layer_id)
+        self.schedule_preview()
+        self.set_status('Added photo layer')
+
+    def on_add_text(self, *args):
+        layer_id = self._guard_errors(self.model.add_text_layer, 'Hello')
+        if not layer_id:
+            return
+        self.select_layer(layer_id)
+        self.schedule_preview()
+        self.set_status('Added text layer')
+
+    def on_add_image(self, *args):
+        self.show_overlay(ArtworkPickerOverlay(self, 'image'))
+
+    def import_artwork_path(self, path, target='image', replace_layer_id=None):
+        if target == 'asset' and replace_layer_id:
+            layer_id = self._guard_errors(
+                self.model.import_image_asset, replace_layer_id, path)
+            if not layer_id:
+                return False
+            self.on_canvas_changed()
+            self.schedule_preview()
+            self.set_status('Replaced image asset')
+            return True
+        if target in ('foreground', 'background'):
+            page = self.model.document.page
+            layer_id = self._guard_errors(
+                self.model.import_image_layer, path, x=0, y=0,
+                width=page.width, height=page.height, fit='stretch')
+            if not layer_id:
+                return False
+            if target == 'background':
+                self._guard_errors(self.model.move_layer_to, layer_id, 0)
+            self.select_layer(layer_id)
+        else:
+            layer_id = self._guard_errors(self.model.import_image_layer, path)
+            if not layer_id:
+                return False
+            self.select_layer(layer_id)
+        self.schedule_preview()
+        self.set_status('Imported embedded image layer')
+        return True
+
+    def select_layer(self, layer_id, flush=True):
+        if flush:
+            try:
+                self.flush_pending_edits()
+            except LayoutEditorError as exc:
+                self.set_status(str(exc), error=True)
+                return False
         try:
-            self.model.set_slot_crop(
-                self.selected_slot,
-                crop_x=float(self.crop_inputs['crop_x'].text),
-                crop_y=float(self.crop_inputs['crop_y'].text),
-                zoom=float(self.crop_inputs['zoom'].text),
-            )
-        except (TypeError, ValueError, LayoutEditorError) as exc:
-            self.set_status(str(exc), error=True)
-            return
-        self._refresh_slot_controls()
-        self.schedule_preview()
-        self.set_status('Crop updated')
-
-    def on_reset_crop(self, *args):
-        if self.selected_slot < 0:
-            return
-        self.model.set_slot_crop(self.selected_slot, 0.5, 0.5, 1.0)
-        self._refresh_slot_controls()
-        self.schedule_preview()
-        self.set_status('Crop reset')
-
-    # -- artwork ------------------------------------------------------------
-
-    def on_import(self, layer):
-        self.show_overlay(ArtworkPickerOverlay(self, layer))
-
-    def import_artwork_path(self, path, layer):
-        try:
-            info = self.model.import_artwork(path, layer)
+            self.model.select_only(layer_id)
         except LayoutEditorError as exc:
             self.set_status(str(exc), error=True)
             return False
-        self._refresh_artwork_labels()
-        self.schedule_preview()
-        self.set_status(f'Imported {layer} artwork ({info["format"]}, {info["size"][0]}x{info["size"][1]})')
+        self._refresh_selection()
         return True
 
-    def on_clear_artwork(self, layer):
-        self.model.clear_artwork(layer)
-        self._refresh_artwork_labels()
+    def toggle_layer_selection(self, layer_id, flush=True):
+        if flush:
+            try:
+                self.flush_pending_edits()
+            except LayoutEditorError as exc:
+                self.set_status(str(exc), error=True)
+                return
+        self.model.toggle_selected(layer_id)
+        self._refresh_selection()
+
+    def clear_layer_selection(self):
+        self.model.clear_selection()
+        self._refresh_selection()
+
+    def on_layer_row_click(self, layer_id, shift=False):
+        if shift:
+            self.toggle_layer_selection(layer_id)
+        else:
+            self.select_layer(layer_id)
+
+    def _primary_layer(self):
+        selection = self.model.selected_layers()
+        return selection[0] if selection else None
+
+    def on_rename_layer(self, *args):
+        layer = self._primary_layer()
+        if layer is None:
+            self.set_status('Select a layer first', error=True)
+            return
+        changed = self._guard_errors(self.model.rename_layer, layer.id,
+                                     self.layer_name_input.text)
+        if changed is None:
+            return
+        self._refresh_selection()
         self.schedule_preview()
-        self.set_status(f'Cleared {layer} artwork')
+        self.set_status('Layer renamed')
 
-    # -- preview ------------------------------------------------------------
+    def on_duplicate_layer(self, *args):
+        selection = self.model.selected_layers()
+        if not selection:
+            self.set_status('Select a layer first', error=True)
+            return
+        try:
+            if len(selection) > 1:
+                new_ids = self.model.duplicate_selected()
+            else:
+                new_ids = [self.model.duplicate_layer(selection[0].id)]
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self._refresh_all()
+        if new_ids:
+            self.select_layer(new_ids[0], flush=False)
+        self.schedule_preview()
+        self.set_status('Duplicated layer(s)')
 
-    def on_model_changed(self, preview=True, numeric=True):
+    def on_delete_layer(self, *args):
+        selection = self.model.selected_layers()
+        if not selection:
+            return
+        try:
+            if len(selection) > 1:
+                self.model.delete_selected()
+            else:
+                self.model.delete_layer(selection[0].id)
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.crop_mode = False
+        self._refresh_all()
+        self.schedule_preview()
+        self.set_status('Deleted layer(s)')
+
+    def on_toggle_layer_visible(self, *args):
+        layer = self._primary_layer()
+        if layer is None:
+            return
+        changed = self._guard_errors(self.model.set_layer_visible, layer.id,
+                                     not layer.visible)
+        if changed is None:
+            return
+        self._refresh_selection()
+        self.schedule_preview()
+        self.set_status('Layer visibility toggled')
+
+    def on_toggle_layer_locked(self, *args):
+        layer = self._primary_layer()
+        if layer is None:
+            return
+        changed = self._guard_errors(self.model.set_layer_locked, layer.id,
+                                     not layer.locked)
+        if changed is None:
+            return
+        self._refresh_selection()
+
+    def toggle_layer_visible(self, layer_id):
+        layer = self.model.get_layer(layer_id)
+        if layer is None:
+            return
+        self._guard_errors(self.model.set_layer_visible, layer_id, not layer.visible)
+        self._refresh_selection()
+        self.schedule_preview()
+
+    def toggle_layer_locked(self, layer_id):
+        layer = self.model.get_layer(layer_id)
+        if layer is None:
+            return
+        self._guard_errors(self.model.set_layer_locked, layer_id, not layer.locked)
+        self._refresh_selection()
+
+    def move_layer_row(self, layer_id, target_index):
+        """Drag-list reorder: move a layer row to a document layer index."""
+        changed = self._guard_errors(self.model.move_layer_to, layer_id, target_index)
+        if changed is None:
+            return
+        self._refresh_all()
+        self.schedule_preview()
+        self.set_status('Layer reordered')
+
+    def reorder_selected_layer(self, layer_id, delta):
+        changed = self._guard_errors(self.model.reorder_layer, layer_id, delta)
+        if changed is None:
+            return
+        self._refresh_all()
+        self.schedule_preview()
+        self.set_status('Layer reordered')
+
+    def on_copy_layers(self):
+        try:
+            self._clipboard = self.model.copy_selected()
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.set_status(f'Copied {len(self._clipboard)} layer(s)')
+
+    def on_paste_layers(self):
+        if not self._clipboard:
+            self.set_status('Nothing to paste', error=True)
+            return
+        try:
+            new_ids = self.model.paste_layers(self._clipboard)
+        except LayoutEditorError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self._refresh_all()
+        if new_ids:
+            self.select_layer(new_ids[0], flush=False)
+        self.schedule_preview()
+        self.set_status(f'Pasted {len(new_ids)} layer(s)')
+
+    def nudge_selected(self, dx, dy):
+        changed = self._guard_errors(self.model.nudge_selected, dx, dy)
+        if changed is None:
+            return
+        self.on_canvas_changed(numeric=True)
+
+    # -- arrange ------------------------------------------------------------
+
+    def on_align(self, edge):
+        changed = self._guard_errors(self.model.align_selected, edge)
+        if changed is None:
+            return
+        self.on_canvas_changed(numeric=True)
+        self.set_status(f'Aligned selection ({edge})')
+
+    def on_distribute(self, axis):
+        changed = self._guard_errors(self.model.distribute_selected, axis)
+        if changed is None:
+            return
+        self.on_canvas_changed(numeric=True)
+        self.set_status(f'Distributed selection ({axis})')
+
+    # -- inspector ----------------------------------------------------------
+
+    def _inspector_field(self, label, key, value='', width=dp(72)):
+        row = self._row()
+        row.add_widget(_label(label, width=dp(58), size_hint=(None, 1)))
+        field = _text_input(self, text=value, width=width)
+        self._inspector[key] = field
+        row.add_widget(field)
+        return row
+
+    def _build_inspector(self, layer):
+        self.inspector_container.clear_widgets()
+        self._inspector = {}
+        if layer is None:
+            self.inspector_container.add_widget(
+                _label('Select a layer to edit its properties', height=dp(28),
+                       font_size=screens.TINY_FONT()))
+            self._inspector_signature = None
+            return
+        self._inspector_signature = (layer.id, layer.type)
+        type_label = _label(f'{layer.type.upper()} LAYER - {layer.name}',
+                            height=dp(24), font_size=screens.TINY_FONT(),
+                            color=_tint(ACCENT_COLOR), bold=True)
+        self.inspector_container.add_widget(type_label)
+        geometry = GridLayout(cols=2, size_hint_y=None, height=dp(72),
+                              spacing=dp(4))
+        for key, label in (('x', 'X'), ('y', 'Y'), ('width', 'W'), ('height', 'H')):
+            geometry.add_widget(_label(label, width=dp(30), size_hint=(None, 1)))
+            field = _text_input(self, text=str(int(layer[key])) if isinstance(
+                layer[key], (int, float)) else '')
+            self._inspector[key] = field
+            geometry.add_widget(field)
+        self.inspector_container.add_widget(geometry)
+        button_row = self._row()
+        button_row.add_widget(_make_button(
+            'APPLY GEOMETRY', self.on_apply_geometry, color=screens.CONFIRM_COLOR,
+            width=dp(150), height=dp(32), font_size=screens.TINY_FONT()))
+        button_row.add_widget(_make_button(
+            'RESET', self.on_reset_inspector, color=screens.HOME_COLOR,
+            width=dp(70), height=dp(32), font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(button_row)
+
+        self.inspector_container.add_widget(
+            self._inspector_field('Rotation', 'rotation', f'{float(layer.rotation):g}'))
+        rotation_row = self._row()
+        rotation_row.add_widget(_make_button(
+            'APPLY ROTATION', self.on_apply_rotation, color=screens.CONFIRM_COLOR,
+            width=dp(150), height=dp(32), font_size=screens.TINY_FONT()))
+        rotation_row.add_widget(_make_button(
+            '-90', lambda *_: self._rotate_numeric(-90), color=screens.HOME_COLOR,
+            width=dp(56), height=dp(32), font_size=screens.TINY_FONT()))
+        rotation_row.add_widget(_make_button(
+            '+90', lambda *_: self._rotate_numeric(90), color=screens.HOME_COLOR,
+            width=dp(56), height=dp(32), font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(rotation_row)
+        self.inspector_container.add_widget(
+            self._inspector_field('Opacity', 'opacity', f'{float(layer.opacity):.2f}'))
+        opacity_row = self._row()
+        opacity_row.add_widget(_make_button(
+            'APPLY OPACITY', self.on_apply_opacity, color=screens.CONFIRM_COLOR,
+            width=dp(140), height=dp(32), font_size=screens.TINY_FONT()))
+        opacity_row.add_widget(_make_button(
+            'VISIBLE' if layer.visible else 'HIDDEN', self.on_toggle_layer_visible,
+            color=screens.HOME_COLOR, width=dp(84), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        opacity_row.add_widget(_make_button(
+            'LOCKED' if layer.locked else 'UNLOCKED', self.on_toggle_layer_locked,
+            color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
+            width=dp(92), height=dp(32), font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(opacity_row)
+
+        if layer.type == 'photo':
+            self._build_photo_inspector(layer)
+        elif layer.type == 'image':
+            self._build_image_inspector(layer)
+        elif layer.type == 'text':
+            self._build_text_inspector(layer)
+
+    def _build_photo_inspector(self, layer):
+        source_row = self._row()
+        source_row.add_widget(_label('Photo #', width=dp(58), size_hint=(None, 1)))
+        capture_count = max(1, self.model.get_capture_count())
+        values = [f'Photo {number + 1}' for number in range(capture_count)]
+        self.source_spinner = Spinner(
+            text=f'Photo {max(0, min(capture_count - 1, int(layer.source))) + 1}',
+            values=values, size_hint=(1, 1), font_size=screens.TINY_FONT())
+        self.source_spinner.bind(text=self.on_source_spinner)
+        self._inspector['source_spinner'] = self.source_spinner
+        source_row.add_widget(self.source_spinner)
+        source_row.add_widget(_make_button(
+            '+ CAPTURE', self.on_new_capture, color=screens.HOME_COLOR,
+            width=dp(92), height=dp(32), font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(source_row)
+        for key, label, value in (
+            ('crop_x', 'Crop X', f"{float(layer.crop.get('x', 0.5)):.2f}"),
+            ('crop_y', 'Crop Y', f"{float(layer.crop.get('y', 0.5)):.2f}"),
+            ('zoom', 'Zoom', f"{float(layer.crop.get('zoom', 1.0)):.2f}"),
+        ):
+            self.inspector_container.add_widget(
+                self._inspector_field(label, key, value))
+        crop_row = self._row()
+        crop_row.add_widget(_make_button(
+            'APPLY CROP', self.on_apply_crop, color=screens.CONFIRM_COLOR,
+            width=dp(130), height=dp(32), font_size=screens.TINY_FONT()))
+        crop_row.add_widget(_make_button(
+            'RESET CROP', self.on_reset_crop, color=screens.HOME_COLOR,
+            width=dp(100), height=dp(32), font_size=screens.TINY_FONT()))
+        crop_row.add_widget(_make_button(
+            'ZOOM -', lambda *_: self.adjust_crop_zoom(1 / 1.15),
+            color=screens.HOME_COLOR, width=dp(70), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        crop_row.add_widget(_make_button(
+            'ZOOM +', lambda *_: self.adjust_crop_zoom(1.15),
+            color=screens.HOME_COLOR, width=dp(70), height=dp(32),
+            font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(crop_row)
+        self.inspector_container.add_widget(_make_button(
+            'CROP MODE (drag/pan/zoom)', self.on_toggle_crop_mode,
+            color=screens.SHARE_COLOR, width=dp(240), height=dp(32),
+            font_size=screens.TINY_FONT()))
+
+    def _build_image_inspector(self, layer):
+        asset = self.model.document.assets.get(layer.asset) or {}
+        self._inspector['asset_label'] = _label(
+            f"Asset: {asset.get('filename') or layer.asset}",
+            height=dp(24), font_size=screens.TINY_FONT())
+        self.inspector_container.add_widget(self._inspector['asset_label'])
+        row = self._row()
+        row.add_widget(_label('Fit', width=dp(40), size_hint=(None, 1)))
+        self.fit_spinner = Spinner(text=str(layer.fit), values=['contain', 'cover',
+                                                                'stretch'],
+                                   size_hint=(1, 1), font_size=screens.TINY_FONT())
+        self.fit_spinner.bind(text=self.on_image_fit_spinner)
+        row.add_widget(self.fit_spinner)
+        row.add_widget(_make_button(
+            'REPLACE IMAGE', lambda *_: self.on_replace_image(), color=screens.SHARE_COLOR,
+            width=dp(130), height=dp(32), font_size=screens.TINY_FONT()))
+        self.inspector_container.add_widget(row)
+
+    def _build_text_inspector(self, layer):
+        content_row = self._row(height=dp(74))
+        content_row.add_widget(_label('Text', width=dp(46), size_hint=(None, 1)))
+        self.text_content_input = _text_input(
+            self, text=layer.text or '', height=dp(68), multiline=True)
+        content_row.add_widget(self.text_content_input)
+        self.inspector_container.add_widget(content_row)
+        font_row = self._row()
+        font_row.add_widget(_label('Font', width=dp(46), size_hint=(None, 1)))
+        self.font_spinner = Spinner(text=str(layer.font), values=self._font_names(),
+                                    size_hint=(1, 1), font_size=screens.TINY_FONT())
+        font_row.add_widget(self.font_spinner)
+        self.inspector_container.add_widget(font_row)
+        size_row = self._row()
+        self._inspector['font_size'] = _text_input(
+            self, text=f'{int(layer.font_size)}', width=dp(70))
+        size_row.add_widget(_label('Size', width=dp(46), size_hint=(None, 1)))
+        size_row.add_widget(self._inspector['font_size'])
+        self._inspector['color'] = _text_input(self, text=str(layer.color),
+                                               width=dp(90))
+        size_row.add_widget(_label('Color', width=dp(46), size_hint=(None, 1)))
+        size_row.add_widget(self._inspector['color'])
+        self._inspector['line_spacing'] = _text_input(
+            self, text=f'{float(layer.line_spacing):.2f}', width=dp(64))
+        size_row.add_widget(_label('Line', width=dp(40), size_hint=(None, 1)))
+        size_row.add_widget(self._inspector['line_spacing'])
+        self.inspector_container.add_widget(size_row)
+        align_row = self._row()
+        align_row.add_widget(_label('Align', width=dp(46), size_hint=(None, 1)))
+        self.align_spinner = Spinner(text=str(layer.align),
+                                     values=['left', 'center', 'right'],
+                                     size_hint=(1, 1), font_size=screens.TINY_FONT())
+        align_row.add_widget(self.align_spinner)
+        self.bold_button = _make_button(
+            'BOLD', lambda *_: self._toggle_text_style('bold'),
+            color=screens.CONFIRM_COLOR if layer.bold else screens.HOME_COLOR,
+            width=dp(70), height=dp(32), font_size=screens.TINY_FONT())
+        align_row.add_widget(self.bold_button)
+        self.italic_button = _make_button(
+            'ITALIC', lambda *_: self._toggle_text_style('italic'),
+            color=screens.CONFIRM_COLOR if layer.italic else screens.HOME_COLOR,
+            width=dp(70), height=dp(32), font_size=screens.TINY_FONT())
+        align_row.add_widget(self.italic_button)
+        self.inspector_container.add_widget(align_row)
+        self.inspector_container.add_widget(_make_button(
+            'APPLY TEXT', self.on_apply_text, color=screens.CONFIRM_COLOR,
+            width=dp(150), height=dp(32), font_size=screens.TINY_FONT()))
+
+    @staticmethod
+    def _font_names():
+        try:
+            from libs.font_resolver import bundled_font_names
+            names = list(bundled_font_names())
+        except Exception:
+            names = ['Montserrat']
+        return names or ['Montserrat']
+
+    def _sync_inspector(self, layer):
+        if layer is None:
+            return
+        values = {
+            'x': str(int(layer.x)), 'y': str(int(layer.y)),
+            'width': str(int(layer.width)), 'height': str(int(layer.height)),
+            'rotation': f'{float(layer.rotation):g}',
+            'opacity': f'{float(layer.opacity):.2f}',
+        }
+        for key, value in values.items():
+            field = self._inspector.get(key)
+            if field is not None:
+                field.text = value
+        if layer.type == 'photo':
+            crop = layer.crop or {'x': 0.5, 'y': 0.5, 'zoom': 1.0}
+            for key, value in (('crop_x', f"{float(crop.get('x', 0.5)):.2f}"),
+                               ('crop_y', f"{float(crop.get('y', 0.5)):.2f}"),
+                               ('zoom', f"{float(crop.get('zoom', 1.0)):.2f}")):
+                field = self._inspector.get(key)
+                if field is not None:
+                    field.text = value
+        if layer.type == 'text':
+            self.text_content_input.text = layer.text or ''
+            self.font_spinner.text = str(layer.font)
+            self._inspector['font_size'].text = f'{int(layer.font_size)}'
+            self._inspector['color'].text = str(layer.color)
+            self._inspector['line_spacing'].text = f'{float(layer.line_spacing):.2f}'
+            self.align_spinner.text = str(layer.align)
+        if layer.type == 'image':
+            self.fit_spinner.text = str(layer.fit)
+
+    def _refresh_inspector(self):
+        primary = self._primary_layer()
+        signature = (primary.id, primary.type) if primary else None
+        if signature != self._inspector_signature:
+            self._build_inspector(primary)
+        self._updating = True
+        try:
+            self._sync_inspector(primary)
+        finally:
+            self._updating = False
+
+    def flush_pending_edits(self):
+        """Apply/validate pending inspector fields through the model hook."""
+        return self.model.flush_pending_edits()
+
+    def flush_inspector_edits(self):
+        """Model callback: apply/validate pending inspector fields or raise."""
+        primary = self._primary_layer()
+        if primary is None:
+            return
+        self._apply_geometry(raise_errors=True)
+        self._apply_rotation(raise_errors=True)
+        self._apply_opacity(raise_errors=True)
+        if primary.type == 'photo':
+            self._apply_crop(raise_errors=True)
+        elif primary.type == 'text':
+            self._apply_text(raise_errors=True)
+
+    def _field_value(self, key):
+        field = self._inspector.get(key)
+        return None if field is None else field.text.strip()
+
+    def _apply_geometry(self, raise_errors=False):
+        layer = self._primary_layer()
+        if layer is None:
+            return None
+        try:
+            values = {key: int(float(self._field_value(key)))
+                      for key in ('x', 'y', 'width', 'height')}
+        except (TypeError, ValueError):
+            if raise_errors:
+                raise LayoutEditorError('Layer X/Y/W/H must be numbers') from None
+            return None
+        try:
+            changed = self.model.set_layer_geometry(layer.id, **values)
+        except LayoutEditorError:
+            if raise_errors:
+                raise
+            return None
+        if changed:
+            self.on_canvas_changed(numeric=True)
+        return changed
+
+    def on_apply_geometry(self, *args):
+        if self._updating:
+            return
+        changed = self._apply_geometry()
+        self.set_status('Layer geometry updated' if changed else 'No geometry change')
+
+    def _apply_rotation(self, raise_errors=False):
+        layer = self._primary_layer()
+        if layer is None:
+            return None
+        raw = self._field_value('rotation')
+        if raw is None:
+            return None
+        try:
+            rotation = float(raw)
+        except (TypeError, ValueError):
+            if raise_errors:
+                raise LayoutEditorError('Rotation must be a number') from None
+            return None
+        try:
+            changed = self.model.set_layer_rotation(layer.id, rotation)
+        except LayoutEditorError:
+            if raise_errors:
+                raise
+            return None
+        if changed:
+            self.on_canvas_changed(numeric=False)
+        return changed
+
+    def on_apply_rotation(self, *args):
+        if self._updating:
+            return
+        changed = self._apply_rotation()
+        self.set_status('Rotation updated' if changed else 'No rotation change')
+
+    def _rotate_numeric(self, delta):
+        layer = self._primary_layer()
+        if layer is None:
+            return
+        self._guard_errors(self.model.set_layer_rotation, layer.id,
+                           float(layer.rotation) + delta)
+        self.on_canvas_changed(numeric=True)
+
+    def _apply_opacity(self, raise_errors=False):
+        layer = self._primary_layer()
+        if layer is None:
+            return None
+        raw = self._field_value('opacity')
+        if raw is None:
+            return None
+        try:
+            opacity = float(raw)
+        except (TypeError, ValueError):
+            if raise_errors:
+                raise LayoutEditorError('Opacity must be a number') from None
+            return None
+        try:
+            changed = self.model.set_layer_opacity(layer.id, opacity)
+        except LayoutEditorError:
+            if raise_errors:
+                raise
+            return None
+        if changed:
+            self.on_canvas_changed(numeric=True)
+        return changed
+
+    def on_apply_opacity(self, *args):
+        if self._updating:
+            return
+        changed = self._apply_opacity()
+        self.set_status('Opacity updated' if changed else 'No opacity change')
+
+    def _apply_crop(self, raise_errors=False):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'photo':
+            return None
+        try:
+            crop_x = float(self._field_value('crop_x'))
+            crop_y = float(self._field_value('crop_y'))
+            zoom = float(self._field_value('zoom'))
+        except (TypeError, ValueError):
+            if raise_errors:
+                raise LayoutEditorError('Crop X/Y/Zoom must be numbers') from None
+            return None
+        try:
+            changed = self.model.set_photo_crop(layer.id, crop_x=crop_x,
+                                                crop_y=crop_y, zoom=zoom)
+        except LayoutEditorError:
+            if raise_errors:
+                raise
+            return None
+        if changed:
+            self.on_canvas_changed(numeric=True)
+        return changed
+
+    def on_apply_crop(self, *args):
+        if self._updating:
+            return
+        changed = self._apply_crop()
+        self.set_status('Crop updated' if changed else 'No crop change')
+
+    def on_reset_crop(self, *args):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'photo':
+            return
+        self._guard_errors(self.model.reset_photo_crop, layer.id)
+        self.on_canvas_changed(numeric=True)
+        self.set_status('Crop reset')
+
+    def on_source_spinner(self, spinner, text):
+        if self._updating:
+            return
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'photo':
+            return
+        try:
+            source = int(text.split()[-1]) - 1
+        except (TypeError, ValueError, IndexError):
+            return
+        if self._guard_errors(self.model.set_photo_source, layer.id, source) is None:
+            return
+        self._refresh_selection()
+        self.schedule_preview()
+
+    def on_new_capture(self, *args):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'photo':
+            return
+        if self._guard_errors(self.model.add_capture_source, layer.id) is None:
+            return
+        self._refresh_selection()
+        self.schedule_preview()
+        self.set_status('Added capture source')
+
+    def on_image_fit_spinner(self, spinner, text):
+        if self._updating:
+            return
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'image':
+            return
+        if self._guard_errors(self.model.set_image_fit, layer.id, text) is None:
+            return
+        self.schedule_preview()
+
+    def on_replace_image(self):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'image':
+            return
+        self.show_overlay(ArtworkPickerOverlay(
+            self, 'asset', replace_layer_id=layer.id))
+
+    def _apply_text(self, raise_errors=False):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'text':
+            return None
+        fields = {'text': self.text_content_input.text}
+        raw_size = self._field_value('font_size')
+        raw_color = self._field_value('color')
+        raw_spacing = self._field_value('line_spacing')
+        try:
+            if raw_size is not None:
+                fields['font_size'] = int(float(raw_size))
+            if raw_color is not None:
+                fields['color'] = raw_color
+            if raw_spacing is not None:
+                fields['line_spacing'] = float(raw_spacing)
+        except (TypeError, ValueError):
+            if raise_errors:
+                raise LayoutEditorError('Text size/line spacing must be numbers') from None
+            return None
+        fields['font'] = self.font_spinner.text
+        fields['align'] = self.align_spinner.text
+        try:
+            changed = self.model.update_layer(layer.id, **fields)
+        except LayoutEditorError:
+            if raise_errors:
+                raise
+            return None
+        if changed:
+            self.on_canvas_changed(numeric=True)
+        return changed
+
+    def on_apply_text(self, *args):
+        if self._updating:
+            return
+        changed = self._apply_text()
+        self.set_status('Text layer updated' if changed else 'No text change')
+
+    def _toggle_text_style(self, attribute):
+        layer = self._primary_layer()
+        if layer is None or layer.type != 'text':
+            return
+        self._guard_errors(self.model.update_layer, layer.id,
+                           **{attribute: not getattr(layer, attribute)})
+        self.on_canvas_changed(numeric=True)
+
+    def on_reset_inspector(self, *args):
+        self._refresh_inspector()
+
+    # -- model/canvas refresh ----------------------------------------------
+
+    def on_canvas_changed(self, preview=True, numeric=True):
         self._refresh_state()
         if numeric:
-            self._refresh_slot_controls()
+            self._refresh_inspector()
         self.canvas_widget._redraw_overlay()
         if preview:
             self.schedule_preview()
 
-    def schedule_preview(self):
-        self._preview_token += 1
-        if self._preview_clock is not None:
-            Clock.unschedule(self._preview_clock)
-        self._preview_clock = Clock.schedule_once(self._render_preview_async, PREVIEW_DEBOUNCE)
-
-    def _render_preview_async(self, _dt):
-        self._preview_clock = None
-        token = self._preview_token
-        model = self.model
-        snapshot = model.snapshot_layout()
-        samples = model.sample_image_paths()
-        foreground = model.foreground_visible
-
-        def work():
-            try:
-                canvas = model.render_layout_snapshot(
-                    snapshot, samples, include_foreground=foreground, preview_guard=True)
-                ok, encoded = cv2.imencode('.png', canvas)
-                result = encoded.tobytes() if ok else None
-            except Exception as exc:  # report visibly, never crash the editor
-                result = exc
-            Clock.schedule_once(lambda dt: self._apply_preview(token, result), 0)
-
-        threading.Thread(target=work, name='layout-editor-preview', daemon=True).start()
-
-    def _apply_preview(self, token, result):
-        if token != self._preview_token:
-            return
-        if isinstance(result, Exception):
-            self.canvas_widget.set_preview_texture(None)
-            self.set_status(f'Preview unavailable: {result}', error=True)
-            return
-        if not result:
-            self.canvas_widget.set_preview_texture(None)
-            self.set_status('Preview unavailable', error=True)
-            return
-        self._preview_png = result
-        texture = CoreImage(io.BytesIO(result), ext='png').texture
-        self.canvas_widget.set_preview_texture(texture)
-        self.set_status('Preview updated')
-
-    def render_preview_now(self):
-        """Synchronous render for the scripted packaged-app GUI check."""
-        canvas = self.model.render_preview(force=True)
-        ok, encoded = cv2.imencode('.png', canvas)
-        if ok:
-            self._preview_png = encoded.tobytes()
-            texture = CoreImage(io.BytesIO(self._preview_png), ext='png').texture
-            self.canvas_widget.set_preview_texture(texture)
-        return canvas
-
-    # -- refresh ------------------------------------------------------------
+    # -- recovery/rendering status -----------------------------------------
 
     def _refresh_all(self):
         self._updating = True
         try:
-            layout = self.model.layout
-            self.name_input.text = str(layout.get('name') or '')
-            self.page_width_input.text = str(layout['page']['width'])
-            self.page_height_input.text = str(layout['page']['height'])
-            slots = layout.get('photos') or []
-            self.slot_spinner.values = [f'Slot {index + 1}' for index in range(len(slots))]
-            if slots:
-                if self.selected_slot < 0 or self.selected_slot >= len(slots):
-                    self.selected_slot = 0
-                self.slot_spinner.text = f'Slot {self.selected_slot + 1}'
-            else:
-                self.selected_slot = -1
-                self.slot_spinner.text = 'No slots'
+            self.name_input.text = str(self.model.document.name)
+            self.page_width_input.text = str(int(self.model.document.page.width))
+            self.page_height_input.text = str(int(self.model.document.page.height))
+            duplicates = self._duplicate_label()
+            self.detail_label.text = duplicates
         finally:
             self._updating = False
-        self._refresh_slot_controls()
-        self._refresh_artwork_labels()
+        self._refresh_selection()
         self._refresh_state()
         self.canvas_widget._layout_preview()
 
+    def _duplicate_label(self):
+        options = self.model.document.print_options
+        flags = []
+        if options.get('duplicate_horizontal'):
+            flags.append('DUP H')
+        if options.get('duplicate_vertical'):
+            flags.append('DUP V')
+        return '  '.join(flags)
+
+    def _refresh_selection(self):
+        self.layer_panel.rebuild()
+        primary = self._primary_layer()
+        selected = self.model.selected_layers()
+        if primary is None:
+            self.selection_label.text = 'No layer selected'
+            self.layer_name_input.text = ''
+        elif len(selected) > 1:
+            self.selection_label.text = f'{len(selected)} layers selected (arrange/align)'
+            self.layer_name_input.text = primary.name
+        else:
+            self.selection_label.text = (
+                f'Selected {primary.type} layer - '
+                f'{int(primary.width)}x{int(primary.height)} @ '
+                f'({int(primary.x)},{int(primary.y)})')
+            self.layer_name_input.text = primary.name
+        self._refresh_inspector()
+        self._refresh_state()
+        self.canvas_widget._redraw_overlay()
+
     def _refresh_state(self):
         summary = self.model.status_summary()
-        state = (f"{summary['filename'] or 'unsaved'}"
-                 f"{' *' if summary['dirty'] else ''}  |  "
-                 f"{summary['slots']} slots / {summary['captures']} captures")
-        self.state_label.text = state
+        self.state_label.text = (
+            f"{summary['filename'] or 'unsaved'}"
+            f"{' *' if summary['dirty'] else ''}  |  "
+            f"{summary['layers']} layers / {summary['photos']} photos / "
+            f"{summary['captures']} captures"
+            f"  |  selected {len(summary['selection'])}")
+        self.peek_button.text = (
+            'FG PEEK ON' if not summary['foreground_visible'] else 'FG PEEK')
+        self.peek_button.background_color = (
+            screens.CONFIRM_COLOR if not summary['foreground_visible']
+            else screens.HOME_COLOR)
 
-    def _refresh_slot_controls(self):
-        slots = self.model.layout.get('photos') or []
-        selected = self.selected_slot
-        self._updating = True
+    # -- misc helpers used by the canvas -----------------------------------
+
+    def sample_image_size(self, source):
+        paths = self.model.sample_image_paths()
+        if not paths:
+            return (1, 1)
         try:
-            if selected < 0 or selected >= len(slots):
-                for field in self.geometry_inputs.values():
-                    field.text = ''
-                for field in self.crop_inputs.values():
-                    field.text = ''
-                self.source_spinner.values = []
-                self.source_spinner.text = '-'
-                return
-            slot = slots[selected]
-            for key, field in self.geometry_inputs.items():
-                field.text = str(slot[key])
-            crop = slot.get('crop') or {'x': 0.5, 'y': 0.5, 'zoom': 1.0}
-            self.crop_inputs['crop_x'].text = f"{float(crop.get('x', 0.5)):.2f}"
-            self.crop_inputs['crop_y'].text = f"{float(crop.get('y', 0.5)):.2f}"
-            self.crop_inputs['zoom'].text = f"{float(crop.get('zoom', 1.0)):.2f}"
-            capture_count = max(1, self.model.get_capture_count())
-            self.source_spinner.values = [f'Photo {number + 1}' for number in range(capture_count)]
-            source = int(slot.get('source', selected))
-            source = max(0, min(capture_count - 1, source))
-            self.source_spinner.text = f'Photo {source + 1}'
-        finally:
-            self._updating = False
-
-    def _refresh_artwork_labels(self):
-        def describe(layer):
-            info = self.model.artwork_info(layer)
-            if not info:
-                return f'{layer.title()}: none'
-            if info.get('embedded'):
-                return f"{layer.title()}: embedded ({info['length'] // 1024} KB)"
-            return f"{layer.title()}: {info.get('reference')}"
-
-        self.background_label.text = describe('background')
-        self.foreground_label.text = describe('foreground')
-        if self.model.foreground_visible:
-            self.foreground_label.text += '  [visible]'
-        else:
-            self.foreground_label.text += '  [hidden]'
+            path = paths[int(source) % len(paths)]
+            from PIL import Image as PILImage
+            with PILImage.open(path) as image:
+                return image.size
+        except Exception:
+            return (1, 1)
 
     def set_status(self, message, error=False):
-        color = _tint('#e98b6b') if error else _tint('#f0b84b')
+        color = _tint(ERROR_COLOR) if error else _tint(ACCENT_COLOR)
         self.status_label.color = color
         self.status_label.text = str(message)
         screens.Logger.info('LayoutEditorScreen: %s', message)

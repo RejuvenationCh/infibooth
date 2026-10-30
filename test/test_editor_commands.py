@@ -16,7 +16,8 @@ from PIL import Image
 
 from libs import layout_document
 from libs.editor_recovery import EditorRecovery
-from libs.layout_editor_model import LayoutEditorError, LayoutEditorModel, PAGE_PRESETS
+from libs.layout_editor_model import (LayoutEditorError, LayoutEditorModel,
+                                      PAGE_PRESETS, PreviewJobManager)
 
 
 # ---------------------------------------------------------------------------
@@ -1116,3 +1117,92 @@ def test_layout_property_is_a_snapshot_not_live_state(tmp_path):
     snapshot['layers'][0]['x'] = 999
     assert _layer(model, layer_id).x != 999
     assert model.document is not None
+
+
+# ---------------------------------------------------------------------------
+# Bounded preview job manager
+# ---------------------------------------------------------------------------
+
+def _manager(records, tasks):
+    manager = PreviewJobManager(worker=lambda snapshot, paths, foreground:
+                                records.append((snapshot, paths, foreground))
+                                or f'rendered:{snapshot}',
+                                spawn=tasks.append)
+    dispatched = []
+    manager.set_dispatcher(lambda token, result: dispatched.append((token, result)))
+    return manager, dispatched
+
+
+def test_preview_job_manager_one_active_and_latest_pending():
+    records = []
+    tasks = []
+    manager, dispatched = _manager(records, tasks)
+    token_a = manager.request('a', [])
+    assert manager.active and len(tasks) == 1
+    token_b = manager.request('b', [])
+    token_c = manager.request('c', [])
+    # Only the latest pending snapshot is retained; no extra workers spawn.
+    assert manager.pending is True and len(tasks) == 1
+    tasks.pop(0)()  # finish A
+    assert dispatched[-1] == (token_a, 'rendered:a')
+    assert manager.pending is False and len(tasks) == 1  # C starts immediately
+    tasks.pop(0)()  # finish C
+    assert dispatched[-1] == (token_c, 'rendered:c')
+    assert len(tasks) == 0 and not manager.active
+    assert manager.is_current(token_c) is True
+    assert manager.is_current(token_b) is False
+    assert manager.is_current(token_a) is False
+
+
+def test_preview_job_manager_delivers_errors_without_blocking():
+    records = []
+    tasks = []
+
+    def failing_worker(snapshot, paths, foreground):
+        raise LayoutEditorError('render exploded')
+
+    manager = PreviewJobManager(worker=failing_worker, spawn=tasks.append)
+    dispatched = []
+    manager.set_dispatcher(lambda token, result: dispatched.append((token, result)))
+    token = manager.request('x', [])
+    tasks.pop(0)()
+    assert isinstance(dispatched[0][1], LayoutEditorError)
+    assert manager.active is False
+    # The manager still accepts new work after a failed render.
+    token2 = manager.request('y', [])
+    assert len(tasks) == 1
+    assert token2 > token
+
+
+def test_preview_job_manager_close_stops_new_work():
+    tasks = []
+    manager, _dispatched = _manager([], tasks)
+    manager.request('a', [])
+    manager.close()
+    assert manager.request('b', []) is None
+    assert manager.pending is False
+    # A worker finishing after close does not dispatch or spawn more work.
+    tasks.pop(0)()
+    assert len(tasks) == 0
+
+
+def test_copy_paste_layers_gets_fresh_ids_and_one_history_entry(tmp_path):
+    model = _model(tmp_path)
+    layer_id = _photo_layer(model, x=30, y=40, width=200, height=300)
+    text_id = model.add_text_layer('Copy me', x=10, y=10, width=100, height=50)
+    model.set_selection([layer_id, text_id])
+    undo_depth = len(model._undo)
+    clipboard = model.copy_selected()
+    assert [layer.id for layer in clipboard] == [layer_id, text_id]
+    pasted = model.paste_layers(clipboard)
+    assert len(pasted) == 2
+    assert len(model._undo) == undo_depth + 1
+    assert all(new_id not in (layer_id, text_id) for new_id in pasted)
+    assert model.selected_ids == pasted
+    assert len(model.layers) == 4
+    # Pasted copies keep type fields but are offset and independent.
+    pasted_photo = model.get_layer(pasted[0])
+    assert pasted_photo.type == 'photo'
+    assert pasted_photo.x == 40
+    model.set_layer_geometry(pasted[0], x=200)
+    assert _layer(model, layer_id).x == 30

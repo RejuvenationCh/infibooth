@@ -25,6 +25,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -155,6 +156,96 @@ def _content_signature(document):
         'assets': assets,
         'layers': [layer.to_dict() for layer in document.layers],
     }, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+
+
+class PreviewJobManager:
+    """Bounded preview render jobs: one active worker + one latest pending snapshot.
+
+    The UI calls :meth:`request` on every change; rapid edits coalesce into a
+    single pending snapshot, and at most one render worker is ever alive. Worker
+    results are dispatched back on the UI thread (Kivy ``Clock`` in the screen)
+    and stale tokens are rejected by :meth:`is_current`. A failing render is
+    delivered as the exception object so the screen can show it visibly without
+    blocking further editing.
+    """
+
+    def __init__(self, worker, spawn=None):
+        self.worker = worker
+        # ``spawn`` runs a zero-argument callable; the screen passes a daemon-thread
+        # starter. Tests inject a deterministic scheduler.
+        self._spawn = spawn or self._spawn_thread
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._active = False
+        self._pending = None
+        self._closed = False
+        self._dispatcher = None
+
+    @staticmethod
+    def _spawn_thread(run):
+        thread = threading.Thread(target=run, name='layout-editor-preview', daemon=True)
+        thread.start()
+
+    def set_dispatcher(self, dispatcher):
+        """Dispatcher receives ``(token, result)`` on the UI thread."""
+        self._dispatcher = dispatcher
+
+    @property
+    def generation(self):
+        return self._generation
+
+    @property
+    def active(self):
+        with self._lock:
+            return self._active
+
+    @property
+    def pending(self):
+        with self._lock:
+            return self._pending is not None
+
+    def request(self, snapshot, image_paths, include_foreground=True):
+        """Queue a snapshot; returns its generation token."""
+        with self._lock:
+            if self._closed:
+                return None
+            self._generation += 1
+            token = self._generation
+            self._pending = (token, snapshot, list(image_paths), bool(include_foreground))
+        self._maybe_start()
+        return token
+
+    def is_current(self, token):
+        return token is not None and token == self._generation
+
+    def _maybe_start(self):
+        with self._lock:
+            if self._closed or self._active or self._pending is None:
+                return
+            job = self._pending
+            self._pending = None
+            self._active = True
+        self._spawn(lambda: self._run(job))
+
+    def _run(self, job):
+        token, snapshot, image_paths, include_foreground = job
+        try:
+            result = self.worker(snapshot, image_paths, include_foreground)
+        except Exception as exc:  # deliver visibly, never kill the editor
+            result = exc
+        with self._lock:
+            self._active = False
+            closed = self._closed
+        dispatcher = self._dispatcher
+        if not closed and dispatcher is not None:
+            dispatcher(token, result)
+        self._maybe_start()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._pending = None
+            self._generation += 1
 
 
 class LayoutEditorModel:
@@ -1295,6 +1386,44 @@ class LayoutEditorModel:
         self._clamp_layer(duplicate)
         return duplicate
 
+    def copy_selected(self):
+        """Deep copies of the selected layers for the editor clipboard (Cmd+C)."""
+        layers = self._require_selection(1)
+        return [copy.deepcopy(layer) for layer in layers]
+
+    def paste_layers(self, layers):
+        """Insert copied layers above the current top layer with fresh ids (Cmd+V)."""
+        if not layers:
+            return []
+        self._check_layer_capacity()
+        if len(self.document.layers) + len(layers) > layout_document.MAX_LAYERS:
+            raise LayoutEditorError(
+                f'A layout can contain at most {layout_document.MAX_LAYERS} layers')
+        created = []
+        for layer in layers:
+            if isinstance(layer, layout_document.Layer):
+                duplicate = copy.deepcopy(layer)
+            elif isinstance(layer, dict):
+                try:
+                    duplicate = layout_document.Layer(**layer)
+                except TypeError as exc:
+                    raise LayoutEditorError(f'Cannot paste layer: {exc}') from exc
+            else:
+                raise LayoutEditorError('Cannot paste this clipboard content')
+            duplicate.id = uuid.uuid4().hex
+            duplicate.x = float(duplicate.x) + 10.0
+            duplicate.y = float(duplicate.y) + 10.0
+            self._clamp_layer(duplicate)
+            created.append(duplicate)
+
+        def mutate(document):
+            document.layers.extend(created)
+            self._compact_sources(document)
+
+        self._commit_document(mutate)
+        self._selected_ids = [layer.id for layer in created]
+        return list(self._selected_ids)
+
     def reorder_layer(self, layer_id, delta):
         self._require_layer(layer_id)
         index = self.layer_index(layer_id)
@@ -1304,6 +1433,39 @@ class LayoutEditorModel:
         if target == index:
             return False
         return self.move_layer_to(layer_id, target)
+
+    def set_layers_geometry(self, updates, record=True):
+        """Batch geometry update ``{layer_id: {x/y/width/height fields}}``.
+
+        Used by canvas drags so one gesture step is a single revision/apply (and
+        one undo entry overall via ``begin_gesture``/``end_gesture``).
+        """
+        if not updates:
+            return False
+        validated = {}
+        for layer_id, fields in updates.items():
+            layer = self._require_layer(layer_id)
+            self._ensure_editable(layer)
+            item = {}
+            for key in ('x', 'y', 'width', 'height'):
+                if key in fields and fields[key] is not None:
+                    number = _as_number(fields[key], key.upper())
+                    if key in ('width', 'height') and number <= 0:
+                        raise LayoutEditorError(f'{key.title()} must be greater than 0')
+                    item[key] = number
+            if item:
+                validated[layer_id] = item
+        if not validated:
+            return False
+
+        def mutate(document):
+            for layer_id, fields in validated.items():
+                target = document.layer_by_id(layer_id)
+                for key, value in fields.items():
+                    setattr(target, key, value)
+                self._normalise_layer_box(document, target)
+
+        return self._apply(mutate, record=record)
 
     def move_layer_to(self, layer_id, index):
         self._require_layer(layer_id)
