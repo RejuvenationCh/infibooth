@@ -549,7 +549,7 @@ class PhotoboothApp(App):
                     'print_enabled': bool(getattr(self, 'PRINTER', None)),
                     'public_gallery': bool(getattr(self, 'PUBLIC_GALLERY', False)),
                 }
-                event = store.create_event('Photo Booth', settings=settings)
+                event = store.create_event('InfiBooth', settings=settings)
                 store.set_active_event_id(event['id'])
                 events = [event]
                 Logger.info('PhotoboothApp: created default event id=%s', event['id'])

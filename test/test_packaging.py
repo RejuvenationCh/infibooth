@@ -110,6 +110,10 @@ def test_built_app_is_an_arm64_macos_bundle():
     info = plistlib.loads(plist.read_bytes())
     assert info['CFBundleIdentifier'] == 'local.photobooth.app'
     assert info['CFBundleExecutable'] == 'InfiBooth'
+    assert info.get('CFBundleName') == 'InfiBooth'
+    assert info.get('CFBundleDisplayName') == 'InfiBooth'
+    # Stable app identity must be preserved across the display-name rename.
+    assert info.get('CFBundleIdentifier') == 'local.photobooth.app'
     assert info.get('NSCameraUsageDescription')
 
 

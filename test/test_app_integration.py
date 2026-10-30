@@ -439,6 +439,7 @@ def test_event_store_wiring_creates_one_default_event(tmp_path):
     assert isinstance(app.event_store, EventStore)
     events = app.event_store.list_events()
     assert len(events) == 1
+    assert events[0]['name'] == 'InfiBooth'
     assert app.active_event['id'] == events[0]['id']
     assert events[0]['settings']['templates'] == ['strip.json', 'fullpage.json']
     assert events[0]['settings']['countdown'] == 7
@@ -947,3 +948,11 @@ def test_self_test_discovers_existing_data_root(tmp_path):
     assert set(data['templates']) >= {'fullpage.json', 'strip.json'}
     # Read-only scan: the existing session manifest must be untouched.
     assert hashlib.sha256(session_manifest.read_bytes()).hexdigest() == before
+
+
+def test_product_name_is_infibooth_in_visible_ui_strings():
+    from libs.i18n import I18n
+
+    assert PhotoboothApp.title == 'InfiBooth'
+    assert I18n('en').t('start.title') == 'InfiBooth'
+    assert I18n('fr').t('start.title') == 'InfiBooth'

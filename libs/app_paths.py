@@ -97,7 +97,7 @@ def _ensure_writable(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     if not os.access(directory, os.W_OK):
         raise PermissionError(
-            f'PhotoBooth data directory is not writable: {directory}'
+            f'InfiBooth data directory is not writable: {directory}'
         )
 
 
