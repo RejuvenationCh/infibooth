@@ -400,7 +400,7 @@ from libs.events import EventStore
 
 
 def _event_app(tmp_path, **attrs):
-    app = make_app(
+    defaults = dict(
         print_formats=[FakeFormat('strip.json', photos=4), FakeFormat('fullpage.json', photos=1)],
         EVENTS_DIRECTORY=os.path.join(str(tmp_path), 'events'),
         COUNTDOWN=7,
@@ -422,9 +422,9 @@ def _event_app(tmp_path, **attrs):
         EMAIL_ENABLED=False,
         EMAIL_SETTINGS={},
         PUBLIC_UPLOAD_SETTINGS={},
-        **attrs,
     )
-    return app
+    defaults.update(attrs)
+    return make_app(**defaults)
 
 
 def test_event_store_wiring_creates_one_default_event(tmp_path):
@@ -476,3 +476,58 @@ def test_invalid_active_event_override_is_ignored(tmp_path):
 
     assert refreshed is not None
     assert refreshed['id'] != 'f' * 32
+
+
+# --- Web server injection -----------------------------------------------------
+
+class FakeConfig:
+    def get_admin_password(self):
+        return 'admin'
+
+
+def test_web_server_receives_stores_and_sharing_config(tmp_path, monkeypatch):
+    captured = {}
+
+    class FakeWebServer:
+        def __init__(self, save_directory, **kwargs):
+            captured['save_directory'] = save_directory
+            captured.update(kwargs)
+
+        def start(self):
+            return True
+
+    monkeypatch.setattr(photoboothapp, 'WebServer', FakeWebServer)
+    events_store = object()
+    sessions_store = object()
+    guest_access = object()
+    outbox = object()
+    worker = object()
+    app = _event_app(
+        tmp_path,
+        save_directory=os.path.join(str(tmp_path), 'save'),
+        stats_store=FakeStats(),
+        event_store=events_store,
+        session_store=sessions_store,
+        guest_access=guest_access,
+        delivery_outbox=outbox,
+        delivery_worker=worker,
+        SHARE_BASE_URL='https://booth.example.com',
+        TOKEN_TTL_HOURS=6,
+        _resolved_share_base=lambda: 'https://booth.example.com',
+    )
+
+    app._init_web_server(FakeConfig())
+
+    assert captured['port'] == 5000
+    assert captured['events_store'] is events_store
+    assert captured['sessions_store'] is sessions_store
+    assert captured['guest_access'] is guest_access
+    assert captured['outbox'] is outbox
+    assert captured['delivery_worker'] is worker
+    assert captured['public_gallery'] is False
+    sharing = captured['sharing_config']
+    assert sharing['base_url'] == 'https://booth.example.com'
+    assert sharing['public_base_url'] == 'https://booth.example.com'
+    assert sharing['token_ttl_seconds'] == 6 * 3600
+    assert sharing['whatsapp_enabled'] is True
+    assert sharing['email_enabled'] is False

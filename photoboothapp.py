@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 LOG_DIRECTORY = PROJECT_ROOT / 'logs'
@@ -206,30 +206,7 @@ class PhotoboothApp(App):
             Logger.info('PhotoboothApp: USB export disabled')
         
         # The web server always runs for gallery/admin access; SHARE only controls UI buttons.
-        abs_save_directory = os.path.abspath(self.save_directory)
-        self.web_server = WebServer(
-            abs_save_directory,
-            host='0.0.0.0',
-            port=self.WEB_PORT,
-            admin_password=config.get_admin_password(),
-            stats_store=self.stats_store,
-            restart_callback=self.request_restart,
-        )
-        if self.web_server.start():
-            Logger.info(
-                'PhotoboothApp: Web server started at %s:%s (share_ui=%s)',
-                abs_save_directory,
-                self.WEB_PORT,
-                self.SHARE,
-            )
-        else:
-            Logger.error('PhotoboothApp: Web server failed to start; gallery and admin are unavailable')
-            self._requested_screen = ScreenMgr.ERROR
-            self._requested_kwargs = {
-                'message': self.t('web.port_error', port=self.WEB_PORT),
-                'show_continue': True,
-                'show_restart': True,
-            }
+        self._init_web_server(config)
 
         self._log_disk_space('startup')
         if self.is_disk_space_critical():
@@ -458,6 +435,52 @@ class PhotoboothApp(App):
             Logger.debug('PhotoboothApp: share base resolution unavailable: %s', exc)
             return getattr(self, 'SHARE_BASE_URL', None)
 
+    def _web_sharing_config(self):
+        base = self._resolved_share_base()
+        return {
+            'mode': getattr(self, 'SHARING_MODE', 'auto'),
+            'base_url': base,
+            'public_base_url': base,
+            'whatsapp_enabled': bool(getattr(self, 'WHATSAPP_ENABLED', True)),
+            'email_enabled': bool(getattr(self, 'EMAIL_ENABLED', False)),
+            'public_gallery': bool(getattr(self, 'PUBLIC_GALLERY', False)),
+            'token_ttl_seconds': max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))) * 3600,
+            'token_ttl_hours': max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))),
+        }
+
+    def _init_web_server(self, config):
+        abs_save_directory = os.path.abspath(self.save_directory)
+        self.web_server = WebServer(
+            abs_save_directory,
+            host='0.0.0.0',
+            port=self.WEB_PORT,
+            admin_password=config.get_admin_password(),
+            stats_store=self.stats_store,
+            restart_callback=self.request_restart,
+            events_store=getattr(self, 'event_store', None),
+            sessions_store=getattr(self, 'session_store', None),
+            guest_access=getattr(self, 'guest_access', None),
+            outbox=getattr(self, 'delivery_outbox', None),
+            delivery_worker=getattr(self, 'delivery_worker', None),
+            sharing_config=self._web_sharing_config(),
+            public_gallery=getattr(self, 'PUBLIC_GALLERY', False),
+        )
+        if self.web_server.start():
+            Logger.info(
+                'PhotoboothApp: Web server started at %s:%s (share_ui=%s)',
+                abs_save_directory,
+                self.WEB_PORT,
+                self.SHARE,
+            )
+        else:
+            Logger.error('PhotoboothApp: Web server failed to start; gallery and admin are unavailable')
+            self._requested_screen = ScreenMgr.ERROR
+            self._requested_kwargs = {
+                'message': self.t('web.port_error', port=self.WEB_PORT),
+                'show_continue': True,
+                'show_restart': True,
+            }
+
     def _ensure_active_event(self):
         """Create a first event from current settings; select the operator's event."""
         store = getattr(self, 'event_store', None)
@@ -680,6 +703,18 @@ class PhotoboothApp(App):
             )
             state['token'] = token
             state['url'] = session_share_url(base, token)
+            # Best-effort manifest copy for operator/session inspection; the token store
+            # above remains the source of truth for guest resolution.
+            try:
+                share = session.data.setdefault('share', {})
+                share.update({
+                    'token': token,
+                    'created_at': datetime.now(timezone.utc).isoformat(timespec='microseconds'),
+                    'revoked': False,
+                })
+                session.save()
+            except Exception as exc:
+                Logger.warning('PhotoboothApp: could not persist session share info: %s', exc)
             Logger.info('PhotoboothApp: share link ready kind=%s session=%s', state['kind'], session.id)
         except Exception as exc:
             Logger.error('PhotoboothApp: could not build share link: %s', exc)
