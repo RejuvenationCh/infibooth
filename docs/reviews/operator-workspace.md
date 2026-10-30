@@ -73,6 +73,41 @@ production controls, no framework rewrite.
   reports no camera detected at implementation time. Earlier physical evidence belongs
   to previous builds and does not verify this new orchestration/UX.
 
+## Final packaged artifact (InfiBooth 1.3.0, build `45cc40b`)
+
+- App: `dist/InfiBooth.app` (220 MB, arm64, version 1.3.0, build `45cc40b`,
+  commit `45cc40b02e3713ac645096095fcb3015f628539e`, dirty=false).
+- DMG: `dist/InfiBooth-1.3.0-arm64.dmg` — 107,436,752 bytes, SHA-256
+  `ac88990490a624df8c92e844703c3df5fac7015f448bd13af6f112bc7186db1e`.
+- ZIP: `dist/InfiBooth-1.3.0-arm64.zip` — 97,729,967 bytes, SHA-256
+  `dd36f0ffa9c15fcfc47e99d92fff11f7c77a0b776572fbbaf04623f9d8ac3f1e`.
+- Checksums independently verified with `shasum -a 256 -c`; plist InfiBooth/1.3.0/
+  `InfiBoothBuildID=45cc40b`; icon present; bundle id and data root unchanged.
+- Signing: ad-hoc local only (only `MacToys Self Signed` exists). `codesign --verify
+  --deep --strict` PASS, `Signature=adhoc`, TeamIdentifier unset; actual `spctl --assess
+  --type execute` exit 3 "rejected" (recorded, not bypassed). Developer ID/notarization
+  remain external pending.
+- DMG mounted `-nobrowse -readonly` independently: app + `Applications → /Applications`
+  + Read Me, write rejected, mounted `--self-test` exit 0 (`frozen:true`, `ok:true`).
+- Packaged acceptance from a copy outside the checkout with isolated temp data:
+  - `--operator-check`: exit 0, all 7 steps (auto 3-capture session, retake preserving
+    originals/selection [0,3,2], injected save failure + offline Retry save to completed
+    600×1800 output, manual 3-capture session, fresh session cancel to idle).
+  - `--operator-screenshot`: exit 0, native `operator-capture-1280x800.png` and
+    `operator-capture-1024x700.png` (synthetic fake camera, explicitly labelled) copied to
+    `docs/screenshots/`.
+  - `--editor-check`: exit 0, 22/22; `--desktop-check`: exit 0, 14/14; `--self-test`: exit 0.
+  - Read-only bundle (`chmod -R a-w`): `--operator-check` exit 0.
+  - Single instance: second launch exit 2 with "already running" while first alive; first
+    exit 0; third relaunch exit 0; persistent `.infibooth.lock` remains; SIGKILL relaunch 0.
+  - Existing-data copy: upgrade launch exit 0 with zero pre-existing files changed;
+    originals/config/templates preserved; `--operator-check` on a fresh existing-data copy
+    exit 0 with originals/templates still preserved.
+  - Full source suite: **1207 passed, 30 skipped**.
+- Physical Sony: **not rerun on this artifact** — `tools/camera_check.py` reports
+  `camera: none detected` at acceptance time. Earlier physical evidence belongs to prior
+  builds and does not verify this operator UX. No Finder/TCC, unplug/replug, sleep/wake,
+  thermal, second-Mac or Intel checks are claimed.
 ## Remaining limits / not claimed
 
 - No physical Sony operator session, unplug/replug, TCC/Finder permission, sleep/wake,
