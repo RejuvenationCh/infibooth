@@ -873,3 +873,24 @@ def test_capture_aspect_is_none_for_v2_and_legacy_float_otherwise():
     )
     assert app.get_format_aspect_ratio(0) is None
     assert app.get_format_aspect_ratio(1) == 1.0
+
+
+def test_headless_self_test_passes_in_development(tmp_path):
+    """`photoboothapp.py --self-test` is the packaged-app verification entry point."""
+    import os
+    import subprocess
+    import sys
+
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PHOTOBOOTH_DATA_ROOT=str(tmp_path), KIVY_NO_ARGS='1')
+    result = subprocess.run(
+        [sys.executable, os.path.join(project_root, 'photoboothapp.py'), '--self-test'],
+        cwd=project_root, env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, (result.stdout[-2000:], result.stderr[-2000:])
+    payload = [line for line in result.stdout.splitlines() if line.startswith('SELFTEST_JSON ')][-1]
+    data = __import__('json').loads(payload[len('SELFTEST_JSON '):])
+    assert data['ok'] is True, data
+    assert data['capture_count'] == 2
+    assert data['render_shape'] == [900, 300, 3]
+    assert data['data_root'] == str(tmp_path)

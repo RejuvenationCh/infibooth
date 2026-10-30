@@ -1293,5 +1293,78 @@ class PhotoboothApp(App):
                 Logger.warning('PhotoboothApp: failed to purge session temp dir %s: %s', src_path, exc)
         Logger.info('PhotoboothApp: purged tmp directory removed_files=%s', removed_files)
 
+def _run_self_test():
+    """Headless verification used by the packaged .app (no window, no camera)."""
+    import json
+    import tempfile
+
+    import cv2
+    import numpy as np
+
+    from libs import app_paths
+    from libs.layout_schema import get_capture_count, validate_layout
+    from libs.template_collage import TemplateCollage, load_templates
+
+    results = {'frozen': app_paths.is_frozen()}
+    try:
+        app_paths.seed_user_data()
+        results['data_root'] = str(app_paths.data_root())
+        results['resource_root'] = str(app_paths.resource_root())
+        config = Config()
+        results['config_path'] = str(app_paths.config_path())
+        results['dcim'] = config.get_dcim_directory()
+        templates = load_templates()
+        results['templates'] = [template.get_filename() for template in templates]
+
+        workspace = tempfile.mkdtemp(prefix='photobooth-selftest-')
+        sources = []
+        for index, colour in enumerate(((40, 90, 160), (160, 90, 40))):
+            image = np.full((400, 600, 3), colour, dtype=np.uint8)
+            cv2.putText(image, f'SOURCE {index}', (40, 220), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.2, (255, 255, 255), 3)
+            path = os.path.join(workspace, f'source{index}.jpg')
+            cv2.imwrite(path, image)
+            sources.append(path)
+
+        layout = {
+            'schema_version': 2,
+            'name': 'Self Test',
+            'page': {'width': 300, 'height': 900},
+            'photos': [
+                {'x': 15, 'y': 15, 'width': 270, 'height': 270, 'source': 0,
+                 'crop': {'x': 0.5, 'y': 0.5, 'zoom': 1.0}},
+                {'x': 15, 'y': 315, 'width': 270, 'height': 270, 'source': 1,
+                 'crop': {'x': 0.4, 'y': 0.6, 'zoom': 1.2}},
+                {'x': 15, 'y': 615, 'width': 270, 'height': 270, 'source': 0,
+                 'crop': {'x': 0.2, 'y': 0.2, 'zoom': 1.5}},
+            ],
+        }
+        results['layout_errors'] = validate_layout(layout)
+        results['capture_count'] = get_capture_count(layout)
+        layout_path = os.path.join(workspace, 'layout.json')
+        with open(layout_path, 'w', encoding='utf-8') as handle:
+            json.dump(layout, handle)
+        output_path = os.path.join(workspace, 'render.jpg')
+        template = TemplateCollage(layout_path)
+        rendered = template.assemble(sources[:results['capture_count']], output_path=output_path)
+        results['render_shape'] = list(rendered.shape)
+        results['render_file_bytes'] = os.path.getsize(output_path)
+        results['preview_shape'] = list(cv2.imread(template.get_preview()).shape)
+        results['ok'] = (
+            not results['layout_errors']
+            and results['capture_count'] == 2
+            and results['render_shape'] == [900, 300, 3]
+            and results['render_file_bytes'] > 1000
+        )
+    except Exception as exc:
+        results['ok'] = False
+        results['error'] = f'{type(exc).__name__}: {exc}'
+        results['traceback'] = traceback.format_exc()
+    print('SELFTEST_JSON ' + json.dumps(results), flush=True)
+    return 0 if results.get('ok') else 1
+
+
 if __name__ == '__main__':
+    if '--self-test' in sys.argv:
+        sys.exit(_run_self_test())
     PhotoboothApp().run()
