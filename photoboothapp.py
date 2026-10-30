@@ -108,6 +108,13 @@ class PhotoboothApp(App):
         self.PUBLIC_UPLOAD_SETTINGS = config.get_public_upload_settings()
         self.EVENTS_DIRECTORY = config.get_events_directory()
         self.ACTIVE_EVENT_OVERRIDE = config.get_active_event_override()
+        try:
+            self._camera_settings = config.get_camera_settings()
+            self._camera_settings_error = None
+        except Exception as exc:
+            self._camera_settings = None
+            self._camera_settings_error = str(exc) or exc.__class__.__name__
+            Logger.error('PhotoboothApp: invalid camera configuration: %s', self._camera_settings_error)
         self.i18n = I18n(self.LANGUAGE)
         self.APP_VERSION = APP_VERSION
 
@@ -146,12 +153,14 @@ class PhotoboothApp(App):
         self._print_state_uncertain = False
         self.usb_transfer = None
         self.ringled = RINGLED
-        self.devices = DeviceUtils(
-            printer_name=self.PRINTER,
-            zoom=self.CALIBRATION,
-            dslr_liveview_params=self._dslr_liveview_params,
-            dslr_capture_params=self._dslr_capture_params,
-        )
+        self._camera_init_error = None
+        try:
+            self.devices = self._build_devices()
+        except Exception as exc:
+            Logger.error('PhotoboothApp: camera initialization failed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self._camera_init_error = str(exc) or exc.__class__.__name__
+            self.devices = None
         
         # Load templates from JSON files
         self.print_formats = load_templates('templates')
@@ -169,7 +178,6 @@ class PhotoboothApp(App):
         self.guest_access = None
         self.delivery_outbox = None
         self.delivery_worker = None
-        self._camera_settings = None
         self._active_session = None
         self._session_tmp_directory = None
         self._capture_serial = 0
@@ -227,6 +235,13 @@ class PhotoboothApp(App):
         if self.is_disk_space_critical():
             self._requested_screen = ScreenMgr.ERROR
             self._requested_kwargs = self._disk_maintenance_kwargs()
+        if self._camera_init_error:
+            self._requested_screen = ScreenMgr.ERROR
+            self._requested_kwargs = {
+                'message': self._camera_init_error,
+                'show_continue': False,
+                'show_restart': True,
+            }
         self._log_runtime_snapshot('startup')
 
     def build(self):
@@ -943,12 +958,7 @@ class PhotoboothApp(App):
             try:
                 # A disconnected gPhoto/Picamera handle must be released before rediscovery.
                 old_devices.close()
-                replacement = DeviceUtils(
-                    printer_name=self.PRINTER,
-                    zoom=self.CALIBRATION,
-                    dslr_liveview_params=self._dslr_liveview_params,
-                    dslr_capture_params=self._dslr_capture_params,
-                )
+                replacement = self._build_devices()
                 self.devices = replacement
                 Logger.info('PhotoboothApp: camera reconnected')
             except Exception as exc:
@@ -1047,12 +1057,7 @@ class PhotoboothApp(App):
         except Exception as exc:
             Logger.warning('PhotoboothApp: device close during reset failed: %s', exc)
 
-        self.devices = DeviceUtils(
-            printer_name=self.PRINTER,
-            zoom=self.CALIBRATION,
-            dslr_liveview_params=self._dslr_liveview_params,
-            dslr_capture_params=self._dslr_capture_params,
-        )
+        self.devices = self._build_devices()
         self._log_runtime_snapshot('devices_reset')
 
     def recover_devices_and_return_home(self, reason='unknown'):
