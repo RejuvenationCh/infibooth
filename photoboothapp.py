@@ -748,20 +748,71 @@ class PhotoboothApp(App):
             return False
         return count > 0
 
+    def preflight_capture(self, format_idx=None):
+        """Issues that block launching a guest capture session (authoring unaffected).
+
+        Returns a list of {'code','message'} entries; an empty list means ready.
+        """
+        issues = []
+        if format_idx is not None:
+            if not self.layout_capture_ready(format_idx):
+                issues.append({
+                    'code': 'layout_empty',
+                    'message': self.t(
+                        'session.empty_layout',
+                        default='Add at least one photo slot to this layout before starting a session.'),
+                })
+            else:
+                # v3 documents additionally require at least one *visible* photo layer.
+                try:
+                    template = self.print_formats[format_idx]
+                    visible = getattr(template, 'has_visible_photo_layers', None)
+                    if callable(visible) and not visible():
+                        issues.append({
+                            'code': 'layout_no_visible_photos',
+                            'message': 'The layout has no visible photo layers; show at least one before capture.',
+                        })
+                except Exception:
+                    pass
+        devices = getattr(self, 'devices', None)
+        if devices is None:
+            issues.append({
+                'code': 'camera_unavailable',
+                'message': 'The selected camera is not available. Connect and configure the Sony ZV-E10 (the built-in camera is never substituted).',
+            })
+        else:
+            try:
+                status = devices.get_diagnostic_status()
+            except Exception as exc:
+                status = {'camera_ok': False, 'camera_error': str(exc)}
+            if status.get('camera_ok') is False:
+                issues.append({
+                    'code': 'camera_unavailable',
+                    'message': status.get('camera_error') or (
+                        'The selected camera is not ready. Check the USB connection and camera mode.'),
+                })
+        try:
+            if self.is_disk_space_critical():
+                issues.append({
+                    'code': 'storage_low',
+                    'message': 'Photo storage is almost full. Free space before starting capture.',
+                })
+        except Exception:
+            issues.append({'code': 'storage_unknown', 'message': 'Photo storage could not be checked.'})
+        return issues
+
     def start_session(self, format_idx):
         """Start an isolated guest session; returns None when event storage is not wired."""
         self.refresh_active_event()
-        if not self.layout_capture_ready(format_idx):
-            # Empty drafts may be saved/authored but must never enter capture.
-            raise RuntimeError(self.t(
-                'session.empty_layout',
-                default='Add at least one photo slot to this layout before starting a session.'))
         store = getattr(self, 'session_store', None)
         event = getattr(self, 'active_event', None)
         if store is None or not event:
             self._active_session = None
             self._session_tmp_directory = None
             return None
+        issues = self.preflight_capture(format_idx)
+        if issues:
+            raise RuntimeError(' '.join(issue['message'] for issue in issues))
         existing = getattr(self, '_active_session', None)
         if existing is not None and getattr(existing, 'status', None) == 'active':
             Logger.warning('PhotoboothApp: abandoning a still-active session before starting a new one')

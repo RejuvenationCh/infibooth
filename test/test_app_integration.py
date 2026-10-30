@@ -1055,3 +1055,42 @@ def test_layout_reload_is_deferred_until_session_ends(tmp_path, monkeypatch):
     app._apply_pending_layout_reload()
     assert loaded == [1]
     assert app._pending_layout_reload is False
+
+
+# --- Capture preflight (event launch / camera / storage) ---------------------
+
+def test_preflight_reports_camera_and_storage_issues(tmp_path):
+    app = _session_app(
+        tmp_path, FakeSessionStore(),
+        active_event={'id': 'e' * 32, 'settings': {}},
+        print_formats=[FakeFormat('strip.json', photos=0)],
+        devices=None,
+        is_disk_space_critical=lambda: True,
+    )
+    issues = {issue['code']: issue['message'] for issue in app.preflight_capture(0)}
+    assert 'layout_empty' in issues
+    assert 'camera_unavailable' in issues
+    assert 'storage_low' in issues
+
+
+def test_preflight_ready_layout_with_camera_has_no_issues(tmp_path):
+    app = _session_app(
+        tmp_path, FakeSessionStore(),
+        active_event={'id': 'e' * 32, 'settings': {}},
+        is_disk_space_critical=lambda: False,
+    )
+    assert app.preflight_capture(0) == []
+
+
+def test_start_session_raises_preflight_messages_without_camera(tmp_path):
+    store = FakeSessionStore()
+    app = _session_app(
+        tmp_path, store,
+        active_event={'id': 'e' * 32, 'settings': {}},
+        devices=None,
+        is_disk_space_critical=lambda: False,
+    )
+    with pytest.raises(RuntimeError) as error:
+        app.start_session(0)
+    assert 'camera' in str(error.value).lower()
+    assert store.starts == []
