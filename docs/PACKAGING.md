@@ -212,10 +212,41 @@ InfiBooth rename; unsigned local arm64 build.
   duplicate-of-current-document, preview relative-artwork resolution with visible 400 errors, and a
   real-Chrome editor check (6/6). Evidence: `docs/reviews/audit-fixes-a54d907.md`.
 
+### Distribution build (InfiBooth 1.2.0, final HEAD `293704c`)
+
+- `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app` 220 MB, executable
+  `Mach-O 64-bit executable arm64`, `CFBundleShortVersionString`/`CFBundleVersion`
+  = 1.2.0, `InfiBoothBuildID` = 293704c, `CFBundleIconFile` = `InfiBooth.icns`
+  (1024 px original artwork) present in `Contents/Resources/`; version and icon are
+  post-build verified by the script and by `test/test_packaging.py`.
+- `bash packaging/sign_app.sh` → exit 0. Only a local self-signed identity exists,
+  so the app was re-signed **ad-hoc for local integrity only**;
+  `codesign --verify --deep --strict` = pass, `codesign -dv` shows
+  `Signature=adhoc`, `spctl --assess` = rejected (expected, recorded honestly),
+  notarization = pending. Status: `dist/InfiBooth-1.2.0-arm64-signing.txt`.
+- `bash packaging/build_dmg.sh` → exit 0:
+  `dist/InfiBooth-1.2.0-arm64.dmg` = 107,362,546 bytes,
+  `dist/InfiBooth-1.2.0-arm64.zip` = 97,608,960 bytes,
+  `dist/InfiBooth-1.2.0-arm64-SHA256SUMS.txt` (+ `dist/SHA256SUMS`) written and
+  `shasum -a 256 -c` passes. DMG mounted `-nobrowse -readonly` with
+  `InfiBooth.app`, `Applications -> /Applications` and `Read Me.txt`; mounting is
+  genuinely read-only (`touch` rejected with "Read-only file system").
+- Mounted-DMG self-test with a fresh `PHOTOBOOTH_DATA_ROOT` → exit 0:
+  `frozen: true`, `resource_root` inside the mounted
+  `InfiBooth.app/Contents/Frameworks`, templates loaded, `render_shape [900, 300, 3]`,
+  `ok: true` — the bundle runs from a read-only image with no checkout/venv.
+- Tests at this HEAD: full safe suite **1129 passed, 11 skipped**; packaging tests
+  **23 passed** (release-artifact checks active). SHA-256 values are also in
+  [RELEASE_NOTES.md](RELEASE_NOTES.md).
+- Post-build acceptance (single-instance, read-only app-bundle, editor/desktop/
+  recovery checks, physical camera path) is run by the Lead/camera workstream, not
+  claimed here.
+
 ## Not verified / pending
 
-- Code signing/notarization/distribution (no Developer ID used); Gatekeeper
-  behavior for a downloaded copy is untested.
+- Developer ID signing, notarization and distribution to other Macs: this build is
+  ad-hoc signed locally; Gatekeeper assessment is expected to reject it and was not
+  bypassed. External developer credentials are required.
 - Finder double-click interaction and macOS Camera/Local Network permission
   prompts (the TCC prompts were not exercised; the test camera was not attached).
 - Camera-attached launch and clean-quit camera release (no Sony/webcam attached).
