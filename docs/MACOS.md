@@ -6,9 +6,11 @@ only covers the Mac-specific installer, launcher, permissions, and the checks
 that were (and were not) actually executed.
 
 > **Honesty note:** the macOS installer and launcher are implemented and covered
-> by mocked-command tests. No physical camera, phone, or printer verification was
-> performed. "Automated" below means executed on this Mac with fake command
-> shims; "Not verified" means it still needs a real install/hardware run.
+> by mocked-command tests, and the installer was also exercised as a real fresh
+> install in an isolated temporary copy of the committed tree (see
+> "Verification results" below). That run did not launch the Kivy window or open
+> a camera, phone, or printer. "Not verified" below means it still needs a real
+> GUI/hardware run.
 
 ## Verified environment
 
@@ -27,7 +29,7 @@ Recorded from this checkout on 2026-10-30:
 
 ## What was actually executed
 
-These commands were run in `/Users/rejuvenation/py-photobooth-simple-macos`:
+These commands were run in this checkout on the verified Mac:
 
 ```bash
 bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command
@@ -49,11 +51,11 @@ bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command
 - The pre-existing `.venv` was checked: `import gphoto2`, `import cv2`,
   `import kivy`, `import flask`, `import numpy` all succeed.
 
-## What is not verified (needs a real run)
+## What is not verified (needs a real GUI/hardware run)
 
-- A real fresh install by `install-macos.sh` on a clean checkout (tests use fake
-  `PATH` shims; the existing `.venv` was created before this task and was not
-  reinstalled).
+- A real fresh command-line install is now **verified** (isolated copy of the
+  committed tree, 2026-10-30; see "Verification results" below). The items below
+  were not part of that run.
 - Launching the Kivy window (Terminal or Finder double-click), fullscreen
   behavior, and clean exit.
 - Camera permission prompts and video capture (no camera was opened).
@@ -136,9 +138,11 @@ The launcher changes into its own repository directory (so `config.ini`,
 `exec`s `.venv/bin/python photoboothapp.py`. It never installs packages on
 launch; if `.venv` is missing it prints how to run the installer and exits.
 
-Kivy opens a desktop window; press `Esc` or use the app's Home/quit controls to
-exit. The Python/venv route is the development launch path; a signed `.app`
-bundle is a later packaging task.
+Kivy opens a desktop window. The app deliberately sets Kivy's `exit_on_escape`
+to `0` and treats `Esc` as a back-to-start kiosk key, so `Esc` does **not** quit
+the app; to stop it, close the Kivy window or terminate the launching process.
+The Python/venv route is the development launch path; a signed `.app` bundle is
+a later packaging task.
 
 ## macOS permissions
 
@@ -213,10 +217,11 @@ ACTIVE_EVENT =
 ```
 
 If a phone cannot open the shown URL, check that the phone is on the same Wi-Fi,
-that `[Sharing] PORT` is not occupied (change it in both places), and that the
-Local Network permission is granted. If no usable LAN route exists the app should
-report sharing as unavailable rather than showing a misleading Pi hotspot QR.
-`MODE = hotspot` is the legacy Raspberry Pi behaviour and is not for macOS.
+that `[Sharing] PORT` is not occupied (change it in `config.ini` and restart),
+and that the Local Network permission is granted. If no usable LAN route exists
+the app should report sharing as unavailable rather than showing a misleading Pi
+hotspot QR. `MODE = hotspot` is the legacy Raspberry Pi behaviour and is not for
+macOS.
 
 ## Printing (optional, disabled by default)
 
@@ -239,17 +244,32 @@ leaves the booth usable with printing disabled.
 | Phone cannot download | Same Wi-Fi, correct `[Sharing] PORT`, Local Network permission, firewall prompt |
 | App window but no sharing QR | No usable LAN route; set `[Sharing] BASE_URL` or `MODE = lan` after fixing the network |
 | Printing does nothing | It is disabled by default; install `--with-print` and configure `[Print] PRINTER` |
+| `objc[...]: Class ... is implemented in both ... Kivy ... cv2` lines on startup | Observed non-fatal warning: OpenCV and Kivy bundle separate SDL2 copies, so the duplicate Cocoa/SDL class names are reported; imports finish and exit 0. The Kivy window launch itself is still unverified. |
 
 ## Verification results recorded for this port
 
-Results captured while the installer work was finished (2026-10-30, this checkout):
+Results captured on 2026-10-30 on the verified Mac (macOS 27.0.1, arm64,
+Python 3.12.14):
 
 - `bash -n install.sh bootstrap.sh install-macos.sh run-photobooth.command` → OK.
-- `.venv/bin/python -m pytest test/test_macos_install.py` → **29 passed**
-  (mocked-command dispatch/installer/launcher/bootstrap tests).
-- `.venv/bin/python -m pytest` → **524 passed** (20 test files at that moment;
-  concurrent feature work is still adding tests). No hardware script is
-  collected; `--collect-only` shows only safe modules.
-- `.venv/bin/python -m pip download --no-deps --only-binary=:all: gphoto2==2.6.4`
-  → resolved the arm64 macOS wheel listed above.
-- Not run: real installer execution, app launch, camera/phone/printer checks.
+- Mocked-command installer/launcher/bootstrap tests → **29 passed**.
+- Safe pytest suite → green; no hardware script is collected
+  (`--collect-only` shows only safe modules).
+- `pip download --only-binary=:all: gphoto2==2.6.4` → resolved the arm64 macOS
+  wheel listed above.
+- **Real fresh install**, from the committed tree exported to an isolated
+  temporary directory (nothing was written to this checkout):
+  - first `bash install.sh` → exit 0 (about 16 s): dispatched to the macOS
+    installer, created `.venv` with Python 3.12.14, pip-installed the base webcam
+    requirements from PyPI, and `pip check` reported no broken requirements;
+  - imports succeeded without launching the window or opening a camera:
+    `photoboothapp`, `libs.device_utils`, Kivy, OpenCV, Flask and numpy; the
+    optional `libs.gphoto2` imported gracefully with the binding absent;
+  - second `bash install.sh` → exit 0 (about 1 s): reused the existing `.venv`,
+    and `config.ini` plus an existing photo were byte-identical afterwards;
+  - `run-photobooth.command` was exercised as an import only (no Kivy window
+    launched).
+- Full commands, exit codes and evidence:
+  [reviews/install-acceptance.md](reviews/install-acceptance.md).
+- Still not run: Kivy window launch, permission prompts, camera/tethering,
+  phone sharing, printing, and packaging.

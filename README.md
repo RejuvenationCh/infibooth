@@ -113,7 +113,10 @@ The application automatically selects the best available camera configuration:
 ## Compatibility
 
 Tested on:
-- macOS Sonoma/Sequoia
+- macOS Sonoma/Sequoia (upstream baseline only — this macOS 27 port was verified
+  with mocked tests and a real isolated fresh-copy install; real window launch
+  and camera/phone/printer hardware are still pending. See
+  [docs/MACOS.md](docs/MACOS.md))
 - Raspberry Pi 5 (8GB) with Raspberry Pi Camera Module 3
 - Raspberry Pi OS (Debian-based)
 
