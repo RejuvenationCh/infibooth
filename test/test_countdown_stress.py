@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
+"""Legacy manual countdown/capture screen-flow stress harness.
+
+This is a deliberate screen-flow check, not an automated pytest module (it is
+excluded from collection by test/conftest.py). It drives the real
+CountdownScreen/ConfirmCaptureScreen with fake devices under Kivy's mock GL and
+asserts that each fake-device scenario produces the expected screen transition
+or restart/recovery outcome.
+
+Run:
+    .venv/bin/python test/test_countdown_stress.py --iterations 50
+"""
 import argparse
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -43,15 +55,25 @@ class DummyFormat:
     def get_photos_required(self):
         return 1
 
+    def get_filename(self):
+        return 'dummy.json'
+
 
 class FakeDevices:
+    """Fake capture device with the legacy scenario matrix (no real hardware)."""
+
     def __init__(self, hang_time=2.0):
         self.hang_time = hang_time
         self.current_scenario = 'ok_fast'
         self.preview = np.zeros((720, 720, 3), dtype=np.uint8)
+        self._preview_frame_id = 0
 
     def get_preview_fps(self):
         return 30
+
+    def get_preview_frame_id(self):
+        self._preview_frame_id += 1
+        return self._preview_frame_id
 
     def get_preview(self, aspect_ratio=None):
         return self.preview.copy()
@@ -87,27 +109,90 @@ class FakeDevices:
 
 
 class FakeApp:
+    """Minimal fake of the current PhotoboothApp surface used by these screens."""
+
     FULLSCREEN = False
     SHARE = False
     FILTERS = False
     COUNTDOWN = 1
     CAPTURE_TIMEOUT = 0.5
+    PROCESSING_TIMEOUT = 1.0
+    SAVE_TIMEOUT = 1.0
+    BLUR_CAMERA = False
+    BLUR_IMAGES = False
+    BLUR_COLLAGE = False
+    PREVIEW_BLUR_REFRESH_FRAMES = 1
     ringled = None
 
     def __init__(self, tmp_dir, devices):
         self.tmp_directory = tmp_dir
+        self.save_directory = os.path.join(tmp_dir, 'save')
         self.devices = devices
         self.print_formats = [DummyFormat(), DummyFormat()]
         self.processes = []
-        self._process_state = {'kind': None, 'error': None, 'traceback': None, 'started_at': None, 'finished_at': None}
+        self._process_lock = threading.Lock()
+        self._process_state = {
+            'kind': None,
+            'token': None,
+            'error': None,
+            'traceback': None,
+            'started_at': None,
+            'finished_at': None,
+        }
         self._process_token = 0
+        self._pending_photo_lock = threading.Lock()
+        self.pending_photo_tasks = []
+        self._pending_photo_started_at = None
+        self._pending_photo_error = None
         self.transitions = []
-        self.thread_errors = []
+        self.transition_kwargs = {}
+        self.current_screen_name = ScreenMgr.COUNTDOWN
         self.last_transition = None
+        self.thread_errors = []
         self.confirm_screen = None
+        self.restart_requested = False
+        self.recovery_reasons = []
+        self.session_starts = 0
+        self.session_abandons = 0
+        self.retakes = 0
+        self.saved_session_directory = None
+        self.saved_files = []
+
+    # -- i18n / screen-facing helpers ---------------------------------
+
+    def t(self, key, default=None, **kwargs):
+        return default if default is not None else key
+
+    def get_current_screen_name(self):
+        return self.current_screen_name
+
+    def get_event_branding(self):
+        return {'title': None, 'subtitle': None, 'accent_color': None}
+
+    def get_available_format_indices(self):
+        return list(range(len(self.print_formats)))
+
+    def get_share_state(self):
+        return {'url': None, 'kind': 'unconfigured', 'session_id': None, 'reason': 'unavailable'}
+
+    def start_session(self, format_idx):
+        self.session_starts += 1
+        return None
+
+    def retake_session(self, format_idx):
+        self.retakes += 1
+        return self.start_session(format_idx)
+
+    def abandon_active_session(self):
+        self.session_abandons += 1
+
+    # -- shots / formats ----------------------------------------------
 
     def get_shot(self, shot_idx):
         return os.path.join(self.tmp_directory, f'capture-{shot_idx}.jpg')
+
+    def get_collage(self):
+        return os.path.join(self.tmp_directory, 'collage.jpg')
 
     def get_shots_to_take(self, format=0):
         return self.print_formats[format].get_photos_required()
@@ -115,62 +200,208 @@ class FakeApp:
     def get_format_aspect_ratio(self, format_idx):
         return self.print_formats[format_idx].get_aspect_ratio()
 
-    def trigger_shot(self, shot_idx, format_idx):
-        aspect_ratio = self.get_format_aspect_ratio(format_idx)
-        self._process_token += 1
-        process_token = self._process_token
-        self._process_state = {
-            'kind': 'shot',
-            'error': None,
-            'traceback': None,
-            'started_at': time.monotonic(),
-            'finished_at': None,
-            'token': process_token,
-        }
+    # -- background process state machine (mirrors PhotoboothApp) ------
 
-        def run_capture():
+    def _start_background_process(self, kind, target, *args, **kwargs):
+        with self._process_lock:
+            self._process_token += 1
+            process_token = self._process_token
+            self._process_state = {
+                'kind': kind,
+                'token': process_token,
+                'error': None,
+                'traceback': None,
+                'started_at': time.monotonic(),
+                'finished_at': None,
+            }
+
+        def run_target():
+            error = None
+            error_traceback = None
             try:
-                self.devices.capture(self.get_shot(shot_idx), aspect_ratio, None)
+                target(*args, **kwargs)
             except Exception as exc:
-                tb = traceback.format_exc()
-                self.thread_errors.append(tb)
-                if self._process_state.get('token') == process_token:
-                    self._process_state['error'] = str(exc) or exc.__class__.__name__
-                    self._process_state['traceback'] = tb
+                error = str(exc) or exc.__class__.__name__
+                error_traceback = traceback.format_exc()
             finally:
-                if self._process_state.get('token') == process_token:
-                    self._process_state['finished_at'] = time.monotonic()
+                with self._process_lock:
+                    if self._process_state.get('token') == process_token:
+                        self._process_state['error'] = error
+                        self._process_state['traceback'] = error_traceback
+                        self._process_state['finished_at'] = time.monotonic()
 
-        capture_thread = threading.Thread(target=run_capture, daemon=True)
-        capture_thread.start()
-        self.processes = [capture_thread]
+        process = threading.Thread(target=run_target, name=f'fake-{kind}', daemon=True)
+        process.start()
+        self.processes = [process]
 
-    def is_shot_completed(self, shot_idx):
-        return not any(process.is_alive() for process in self.processes)
+    def _get_process_state(self):
+        with self._process_lock:
+            return dict(self._process_state)
 
     def has_process_failed(self, kind=None):
-        return self._process_state.get('error') is not None and (kind is None or self._process_state.get('kind') == kind)
+        state = self._get_process_state()
+        if kind is not None and state.get('kind') != kind:
+            return False
+        return state.get('error') is not None
 
     def get_process_error(self, kind=None):
-        if kind is not None and self._process_state.get('kind') != kind:
+        state = self._get_process_state()
+        if kind is not None and state.get('kind') != kind:
             return None
-        return self._process_state.get('traceback') or self._process_state.get('error')
+        return state.get('traceback') or state.get('error')
 
     def has_process_timed_out(self, kind, timeout_seconds):
-        if self._process_state.get('kind') != kind:
+        state = self._get_process_state()
+        if state.get('kind') != kind:
             return False
-        if self._process_state.get('finished_at') is not None:
+        if state.get('finished_at') is not None:
             return False
-        started_at = self._process_state.get('started_at')
+        started_at = state.get('started_at')
         if started_at is None:
             return False
         return (time.monotonic() - started_at) >= timeout_seconds
 
+    def abandon_background_processes(self, kind=None, reason='unknown'):
+        with self._process_lock:
+            if kind is not None and self._process_state.get('kind') != kind:
+                return
+            self._process_token += 1
+            self._process_state['error'] = reason
+            self._process_state['finished_at'] = time.monotonic()
+        self.processes = []
+
+    # -- capture / collage --------------------------------------------
+
+    def _capture_with_stress_reporting(self, output_name, aspect_ratio):
+        try:
+            self.devices.capture(output_name, aspect_ratio, None)
+        except Exception:
+            self.thread_errors.append(traceback.format_exc())
+            raise
+
+    def trigger_shot(self, shot_idx, format_idx):
+        aspect_ratio = self.get_format_aspect_ratio(format_idx)
+        self._start_background_process(
+            'shot', self._capture_with_stress_reporting, self.get_shot(shot_idx), aspect_ratio,
+        )
+
+    def is_shot_completed(self, shot_idx):
+        return not any(process.is_alive() for process in self.processes)
+
+    def _assemble_collage(self, output_path, image_paths):
+        loaded = []
+        for image_path in image_paths:
+            image = cv2.imread(image_path)
+            if image is None:
+                raise RuntimeError(
+                    f'Synthetic collage failure: missing capture {os.path.basename(image_path)}'
+                )
+            loaded.append(image)
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        shutil.copyfile(image_paths[0], output_path)
+
+    def trigger_collage(self, format=0):
+        photos = [self.get_shot(index) for index in range(self.get_shots_to_take(format))]
+        self._start_background_process('collage', self._assemble_collage, self.get_collage(), photos)
+
+    def is_collage_completed(self):
+        return not any(process.is_alive() for process in self.processes)
+
+    # -- pending photo tasks (save) -----------------------------------
+
+    def start_photo_task(self, target, *args):
+        def run_target():
+            try:
+                target(*args)
+            except Exception:
+                with self._pending_photo_lock:
+                    self._pending_photo_error = traceback.format_exc()
+
+        task = threading.Thread(target=run_target, name='fake-photo-task', daemon=True)
+        with self._pending_photo_lock:
+            self._pending_photo_error = None
+            self._pending_photo_started_at = time.monotonic()
+            self.pending_photo_tasks = [item for item in self.pending_photo_tasks if item.is_alive()]
+            self.pending_photo_tasks.append(task)
+        task.start()
+
+    def has_pending_photo_tasks(self):
+        with self._pending_photo_lock:
+            self.pending_photo_tasks = [item for item in self.pending_photo_tasks if item.is_alive()]
+            if not self.pending_photo_tasks:
+                self._pending_photo_started_at = None
+            return bool(self.pending_photo_tasks)
+
+    def has_pending_photo_tasks_timed_out(self, timeout_seconds=None):
+        timeout = timeout_seconds or self.SAVE_TIMEOUT
+        with self._pending_photo_lock:
+            return bool(
+                self._pending_photo_started_at is not None
+                and any(item.is_alive() for item in self.pending_photo_tasks)
+                and time.monotonic() - self._pending_photo_started_at >= timeout
+            )
+
+    def get_pending_photo_error(self):
+        with self._pending_photo_lock:
+            return self._pending_photo_error
+
+    def clear_pending_photo_error(self):
+        with self._pending_photo_lock:
+            self._pending_photo_error = None
+
+    def save_collage(self):
+        if not os.path.isdir(self.tmp_directory):
+            return
+        all_files = sorted(os.listdir(self.tmp_directory))
+        if not all_files:
+            return
+        destination = os.path.join(self.save_directory, 'saved-session')
+        os.makedirs(destination, exist_ok=True)
+        moved_files = []
+        for filename in all_files:
+            if '_small' in filename or '_print' in filename:
+                continue
+            source = os.path.join(self.tmp_directory, filename)
+            if not os.path.isfile(source):
+                continue
+            FileUtils.move_file(source, os.path.join(destination, filename))
+            moved_files.append(filename)
+        if moved_files:
+            self.saved_session_directory = destination
+            self.saved_files = moved_files
+
+    # -- lifecycle / transition ---------------------------------------
+
+    def request_restart(self):
+        self.restart_requested = True
+
+    def recover_devices_and_return_home(self, reason='unknown'):
+        self.recovery_reasons.append(reason)
+        self.abandon_background_processes(kind='shot', reason=reason)
+        self.transition_to(ScreenMgr.START)
+
     def transition_to(self, new_state, **kwargs):
         self.last_transition = new_state
+        self.current_screen_name = new_state
+        self.transition_kwargs = dict(kwargs)
         self.transitions.append((new_state, kwargs))
         if new_state == ScreenMgr.CONFIRM_CAPTURE and self.confirm_screen is not None:
             self.confirm_screen.on_entry(kwargs)
+
+
+# Expected terminal outcome for each fake-device scenario. A success capture must
+# reach the review screen with the collage saved; a broken capture must reach the
+# error screen, recovery, or a restart request instead of looping or saving.
+SCENARIO_EXPECTATIONS = {
+    'ok_fast': {'transition': ScreenMgr.REVIEW},
+    'slow_full': {'transition': ScreenMgr.REVIEW},
+    'delayed_small': {'transition': ScreenMgr.REVIEW},
+    'missing_small': {'transition': ScreenMgr.REVIEW},
+    'corrupt_small': {'transition': ScreenMgr.REVIEW},
+    'missing_full': {'transition': ScreenMgr.ERROR},
+    'exception': {'transition': ScreenMgr.START, 'capture_exception': True},
+    'hang': {'restart_requested': True},
+}
 
 
 def pump_clock(duration, step=0.01):
@@ -181,9 +412,15 @@ def pump_clock(duration, step=0.01):
 
 
 def cleanup_iteration(countdown_screen, confirm_screen, tmp_dir):
-    Clock.unschedule(countdown_screen.timer_trigger)
-    Clock.unschedule(countdown_screen.timer_event)
-    Clock.unschedule(confirm_screen.timer_event)
+    for callback in (
+        countdown_screen.timer_trigger,
+        countdown_screen.timer_event,
+        confirm_screen.timer_event,
+    ):
+        try:
+            Clock.unschedule(callback)
+        except Exception:
+            pass
 
     try:
         countdown_screen.on_exit()
@@ -205,11 +442,61 @@ def cleanup_iteration(countdown_screen, confirm_screen, tmp_dir):
     pump_clock(0.02)
 
 
+def evaluate_iteration(app, scenario):
+    """Compare the observed terminal behavior with the scenario's expectation."""
+    expected = SCENARIO_EXPECTATIONS[scenario]
+    problems = []
+
+    expected_transition = expected.get('transition')
+    if expected_transition is not None and app.last_transition != expected_transition:
+        problems.append(
+            f'expected transition {expected_transition!r}, got {app.last_transition!r}'
+        )
+
+    expects_capture_exception = expected.get('capture_exception', False)
+    if expects_capture_exception and not app.thread_errors:
+        problems.append('expected the synthetic capture exception to be recorded')
+    if not expects_capture_exception and app.thread_errors:
+        last_line = app.thread_errors[0].strip().splitlines()[-1]
+        problems.append(f'unexpected capture thread exception: {last_line}')
+
+    expects_restart = expected.get('restart_requested', False)
+    if app.restart_requested is not expects_restart:
+        problems.append(
+            f'restart_requested={app.restart_requested!r}, expected {expects_restart!r}'
+        )
+
+    if expected_transition == ScreenMgr.REVIEW:
+        if not app.saved_session_directory:
+            problems.append('reached review without saving a session')
+        else:
+            collage_path = os.path.join(app.saved_session_directory, 'collage.jpg')
+            if not os.path.isfile(collage_path):
+                problems.append('reached review without a saved collage.jpg')
+    elif app.saved_session_directory:
+        problems.append('fault scenario saved a session although capture was broken')
+
+    status = 'ok' if not problems else 'mismatch'
+    return {
+        'scenario': scenario,
+        'transition': app.last_transition,
+        'restart_requested': app.restart_requested,
+        'thread_errors': list(app.thread_errors),
+        'problems': problems,
+        'status': status,
+    }
+
+
 def run_iteration(app, countdown_screen, scenario, deadline):
     app.devices.current_scenario = scenario
     app.last_transition = None
+    app.current_screen_name = ScreenMgr.COUNTDOWN
     app.transitions.clear()
+    app.transition_kwargs.clear()
     app.thread_errors.clear()
+    app.restart_requested = False
+    app.saved_session_directory = None
+    app.saved_files = []
 
     countdown_screen.on_entry({'shot': 0, 'format': 0})
     countdown_screen._timer_active = True
@@ -227,25 +514,10 @@ def run_iteration(app, countdown_screen, scenario, deadline):
     while time.perf_counter() - started_at < deadline:
         countdown_screen.timer_trigger(None)
         pump_clock(0.02)
-        if app.last_transition in {ScreenMgr.CONFIRM_CAPTURE, ScreenMgr.ERROR}:
+        if app.restart_requested or app.last_transition is not None:
             break
 
-    result = {
-        'scenario': scenario,
-        'transition': app.last_transition,
-        'thread_errors': list(app.thread_errors),
-    }
-
-    if app.last_transition is None:
-        result['status'] = 'hang'
-    elif app.last_transition == ScreenMgr.ERROR:
-        result['status'] = 'error_screen'
-    elif app.thread_errors:
-        result['status'] = 'thread_exception'
-    else:
-        result['status'] = 'ok'
-
-    return result
+    return evaluate_iteration(app, scenario)
 
 
 def main():
@@ -257,17 +529,7 @@ def main():
 
     EventLoop.ensure_window()
 
-    scenarios = [
-        'ok_fast',
-        'slow_full',
-        'delayed_small',
-        'missing_small',
-        'corrupt_small',
-        'missing_full',
-        'exception',
-        'hang',
-    ]
-
+    scenarios = list(SCENARIO_EXPECTATIONS)
     counts = Counter()
     failures = []
 
@@ -294,16 +556,30 @@ def main():
     print(f'Deadline:   {args.deadline:.2f}s')
     print(f'Hang time:  {args.hang_time:.2f}s')
     print()
+    print('Scenarios and expected terminal outcome:')
+    for scenario, expectation in SCENARIO_EXPECTATIONS.items():
+        if 'transition' in expectation:
+            outcome = f"transition -> {expectation['transition']}"
+        else:
+            outcome = 'restart requested for a hung capture'
+        suffix = ' (+ synthetic capture exception)' if expectation.get('capture_exception') else ''
+        print(f'  {scenario:14} {outcome}{suffix}')
+    print()
 
     for status in sorted(counts):
         print(f'{status:16} {counts[status]}')
 
     if failures:
         print()
-        print('Sample failures')
-        print('---------------')
+        print('Sample mismatches')
+        print('-----------------')
         for failure in failures[:10]:
-            print(f"scenario={failure['scenario']} status={failure['status']} transition={failure['transition']}")
+            print(
+                f"scenario={failure['scenario']} transition={failure['transition']} "
+                f"restart_requested={failure['restart_requested']}"
+            )
+            for problem in failure['problems']:
+                print(f'  - {problem}')
             for thread_error in failure['thread_errors']:
                 print(thread_error.rstrip())
                 print('---')
