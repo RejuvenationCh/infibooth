@@ -42,6 +42,14 @@ Public API (safe to import from web/Flask code):
   or raises ``LayoutValidationError`` (a ``ValueError`` with ``.errors``).
 - ``get_capture_count(data) -> int``, ``get_slot_count(data) -> int``,
   ``get_slot_sources(data) -> list[int]``.
+
+Resource bounds (validation is bounded and O(number of slots), never
+O(max source)): ``MAX_SLOTS = 64`` slots, ``MAX_CAPTURES = 64`` captures
+(sources ``0..MAX_CAPTURES-1``), page dimension ``100..MAX_PAGE_DIMENSION``,
+``MAX_ARTWORK_LENGTH`` for embedded background/foreground data URIs and
+``MAX_ARTWORK_REFERENCE_LENGTH`` for relative file references. Web code can use
+``slot_limit()``, ``capture_limit()``, ``artwork_limit()``, ``max_layout_bytes()``
+or the ``limits()`` summary dict to bound requests/render work.
 """
 
 from __future__ import annotations
@@ -54,10 +62,54 @@ LEGACY_SCHEMA_VERSION = 1
 MIN_PAGE_DIMENSION = 100
 MAX_PAGE_DIMENSION = 10000
 
+# Bounded resource limits for validation. A layout is a small document: these
+# caps reject hostile/absurd documents immediately instead of letting validation
+# (or a later render/preview loop) allocate per-slot or per-capture work.
+# Six-slot/three-source layouts and a realistic 50-slot strip stay well inside
+# them, and the shipped strip/fullpage artwork (< 4.1 MB) is far below the
+# artwork limit.
+MAX_SLOTS = 64
+MAX_CAPTURES = 64
+MAX_ARTWORK_LENGTH = 16 * 1024 * 1024
+MAX_ARTWORK_REFERENCE_LENGTH = 4096
+MAX_LAYOUT_BYTES = (2 * MAX_ARTWORK_LENGTH) + (1024 * 1024)
+
 DEFAULT_CROP = {'x': 0.5, 'y': 0.5, 'zoom': 1.0}
 MIN_CROP_ZOOM = 1.0
 
 _CREDIT_SLOT_KEYS = ('x', 'y', 'width', 'height')
+
+
+def slot_limit():
+    """Maximum number of photo slots accepted in a layout."""
+    return MAX_SLOTS
+
+
+def capture_limit():
+    """Maximum number of unique captures accepted (sources are ``0..limit-1``)."""
+    return MAX_CAPTURES
+
+
+def artwork_limit():
+    """Maximum length of an embedded background/foreground data URI string."""
+    return MAX_ARTWORK_LENGTH
+
+
+def max_layout_bytes():
+    """Upper bound for a serialized layout request (two max artworks + overhead)."""
+    return MAX_LAYOUT_BYTES
+
+
+def limits():
+    """Summary of the bounded layout limits, for web request/render guards."""
+    return {
+        'max_slots': MAX_SLOTS,
+        'max_captures': MAX_CAPTURES,
+        'max_page_dimension': MAX_PAGE_DIMENSION,
+        'max_artwork_length': MAX_ARTWORK_LENGTH,
+        'max_artwork_reference_length': MAX_ARTWORK_REFERENCE_LENGTH,
+        'max_layout_bytes': MAX_LAYOUT_BYTES,
+    }
 
 
 class LayoutValidationError(ValueError):
@@ -227,9 +279,18 @@ def get_slot_count(data):
 
 
 def get_capture_count(data):
-    """Unique camera captures needed: ``max(source) + 1`` over the slots."""
+    """Unique camera captures needed: ``max(source) + 1`` over the slots.
+
+    The result is clamped to :data:`MAX_CAPTURES` so a hostile/oversized source
+    index can never be handed to a caller that creates one image/dummy per
+    capture (preview, format cards, capture flow). Callers that need strictness
+    should run :func:`validate_layout` first; this helper never iterates toward
+    ``max(source)`` and never raises for a hostile document.
+    """
     sources = get_slot_sources(data)
-    return max(sources) + 1 if sources else 0
+    if not sources:
+        return 0
+    return min(max(sources) + 1, MAX_CAPTURES)
 
 
 # ---------------------------------------------------------------------------
@@ -292,14 +353,39 @@ def _validate_slot_geometry(errors, index, slot, page_width, page_height):
             )
 
 
+def _capture_source(raw):
+    """Return the declared capture index as an int, or None when it is not one."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            return None
+        return int(raw)
+    return None
+
+
 def _validate_slot_source(errors, index, slot):
+    """Validate one slot's ``source``; bounded before any dense-index work.
+
+    The index is rejected immediately when it is not an int or exceeds
+    ``MAX_CAPTURES - 1``, so validation never iterates toward a hostile value.
+    """
     raw = slot.get('source')
     if raw is None:
         return index
-    if isinstance(raw, bool) or _integer(raw) is None or _integer(raw) < 0:
+    source = _capture_source(raw)
+    if source is None or source < 0:
         errors.append(f'photo slot {index}: source must be a non-negative integer')
         return None
-    return _integer(raw)
+    if source > MAX_CAPTURES - 1:
+        errors.append(
+            f'photo slot {index}: source must be between 0 and {MAX_CAPTURES - 1} '
+            f'(got {raw!r}; layouts support at most {MAX_CAPTURES} captures)'
+        )
+        return None
+    return source
 
 
 def _validate_slot_crop(errors, index, slot):
@@ -331,8 +417,21 @@ def _validate_optional_fields(errors, data):
             continue
         if not isinstance(value, str):
             errors.append(f'{layer} must be a data URI or file path string')
-        elif not value.strip():
+            continue
+        if not value.strip():
             errors.append(f'{layer} must not be empty when present')
+            continue
+        if value.startswith('data:'):
+            if len(value) > MAX_ARTWORK_LENGTH:
+                errors.append(
+                    f'{layer} embedded artwork is too large ({len(value)} characters; '
+                    f'limit {MAX_ARTWORK_LENGTH})'
+                )
+        elif len(value) > MAX_ARTWORK_REFERENCE_LENGTH:
+            errors.append(
+                f'{layer} reference is too long ({len(value)} characters; '
+                f'limit {MAX_ARTWORK_REFERENCE_LENGTH})'
+            )
 
     for flag in ('duplicate_horizontal', 'duplicate_vertical'):
         value = data.get(flag)
@@ -354,6 +453,12 @@ def validate_layout(data):
     An empty list means the layout is valid. Legacy v1 documents (no
     ``schema_version``) are accepted unchanged; a ``name`` is only required for
     v2 documents so existing template files keep validating.
+
+    Validation work is bounded and proportional to the actual slot count: source
+    indices are range-checked before any dense-index comparison (a hostile
+    ``source: 10**12`` is rejected instead of iterated toward), at most
+    ``MAX_SLOTS`` slots are inspected, and embedded artwork/reference strings are
+    length-limited.
     """
     if not isinstance(data, dict):
         return ['layout must be a JSON object']
@@ -386,6 +491,11 @@ def validate_layout(data):
     if not isinstance(raw_photos, list):
         errors.append('photos must be a list')
         raw_photos = []
+    elif len(raw_photos) > MAX_SLOTS:
+        errors.append(f'photos must contain at most {MAX_SLOTS} slots '
+                      f'(got {len(raw_photos)})')
+        # Inspect at most MAX_SLOTS slots so validation work stays bounded.
+        raw_photos = raw_photos[:MAX_SLOTS]
 
     effective_sources = []
     for index, slot in enumerate(raw_photos):
@@ -398,10 +508,14 @@ def validate_layout(data):
         _validate_slot_crop(errors, index, slot)
 
     if effective_sources:
+        # O(slot count) dense check: sources are already bounded to
+        # 0..MAX_CAPTURES-1 by _validate_slot_source, and the expected dense
+        # sequence has at most len(unique_sources) entries.
         unique_sources = sorted(set(effective_sources))
-        missing = [index for index in range(unique_sources[-1] + 1)
-                   if index not in set(unique_sources)]
-        if missing:
+        expected_sources = list(range(len(unique_sources)))
+        if unique_sources != expected_sources:
+            known_sources = set(unique_sources)
+            missing = [index for index in expected_sources if index not in known_sources]
             errors.append('capture sources must be dense starting at 0; '
                           f'missing capture indices: {missing}')
 
