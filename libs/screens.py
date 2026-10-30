@@ -996,6 +996,12 @@ class SelectFormatScreen(ColorScreen):
         format_idx = obj.format_idx
         Logger.info(f'SelectFormatScreen: on_format_selected({format_idx}).')
         self._stop_home_timeout()
+        try:
+            self.app.start_session(format_idx)
+        except Exception as exc:
+            Logger.error('SelectFormatScreen: could not start session: %s', exc)
+            self.app.transition_to(ScreenMgr.ERROR, message=self.app.t('session.error_start'))
+            return
         self.app.transition_to(ScreenMgr.COUNTDOWN, shot=0, format=format_idx)
 
 class ErrorScreen(ColorScreen):
@@ -2594,6 +2600,12 @@ class ReviewScreen(ColorScreen):
         self._stop_home_timeout()
         self.app.delete_last_saved_session()
         self.app.purge_tmp()
+        try:
+            self.app.retake_session(self._current_format)
+        except Exception as exc:
+            Logger.error('ReviewScreen: could not restart session: %s', exc)
+            self.app.transition_to(ScreenMgr.ERROR, message=self.app.t('session.error_start'))
+            return
         self.app.transition_to(ScreenMgr.COUNTDOWN, shot=0, format=self._current_format)
 
     def print_event(self, obj):

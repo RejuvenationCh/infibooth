@@ -29,6 +29,10 @@ class FakeI18n:
 def make_app(**attrs):
     app = PhotoboothApp.__new__(PhotoboothApp)
     app.i18n = FakeI18n()
+    app._capture_serial = 0
+    app._active_session = None
+    app._session_tmp_directory = None
+    app._share_state = None
     for key, value in attrs.items():
         setattr(app, key, value)
     return app
@@ -106,3 +110,285 @@ def test_build_devices_forwards_camera_settings(monkeypatch):
     assert captured['printer_name'] is None
     assert captured['dslr_liveview_params'] == {'ISO': '100'}
     assert captured['dslr_capture_params'] == {'ISO': '200'}
+
+
+# --- Guest session lifecycle -------------------------------------------------
+
+import sys
+import types
+
+
+class FakeDevices:
+    def __init__(self):
+        self.captured = {}
+
+    def get_diagnostic_status(self):
+        return {'backend': 'gphoto2', 'model': 'Sony ZV-E10 (Control)', 'port': ''}
+
+    def capture(self, output_name, aspect_ratio=None, flash_fn=None, preserve_original_path=None):
+        self.captured = {
+            'output_name': output_name,
+            'aspect_ratio': aspect_ratio,
+            'flash_fn': flash_fn,
+            'preserve_original_path': preserve_original_path,
+        }
+
+
+class FakeSession:
+    def __init__(self, session_id='a' * 32, event_id='b' * 32):
+        self.id = session_id
+        self.event_id = event_id
+        self.generation = 0
+        self.status = 'active'
+        self.calls = []
+        self.outputs = []
+        self.output_dir = None
+
+    def next_original_path(self, index, ext='jpg'):
+        self.calls.append(('original', index))
+        return os.path.join('/originals', f'{index:02d}.{ext}')
+
+    def output_path(self, name):
+        return os.path.join(self.output_dir, name)
+
+    def add_output(self, kind, path):
+        self.outputs.append((kind, os.fspath(path)))
+
+    def complete(self):
+        self.status = 'completed'
+        self.calls.append(('complete',))
+
+    def abandon(self):
+        self.status = 'abandoned'
+        self.calls.append(('abandon',))
+
+    def guard(self, generation):
+        if generation != self.generation or self.status != 'active':
+            raise RuntimeError('stale session generation')
+
+
+class FakeSessionStore:
+    def __init__(self, session=None):
+        self.session = session or FakeSession()
+        self.starts = []
+
+    def start(self, event, format_name, device):
+        self.starts.append({'event': event, 'format': format_name, 'device': device})
+        return self.session
+
+
+class FakeGuestAccess:
+    def __init__(self, token='guest-token-123456'):
+        self.token = token
+        self.created = []
+        self.revoked = []
+
+    def create(self, session_id, event_id, ttl_seconds=86400):
+        self.created.append((session_id, event_id, ttl_seconds))
+        return self.token
+
+    def revoke(self, token):
+        self.revoked.append(token)
+
+
+class FakeStats:
+    def __init__(self):
+        self.tracked = []
+
+    def track_photo_taken(self, session_id=None):
+        self.tracked.append(session_id)
+
+
+def fake_sharing_module(monkeypatch, base, kind):
+    module = types.ModuleType('libs.sharing')
+    module.resolve_share_base = lambda port, mode, configured: base
+    module.classify_share_url = lambda url: kind
+    module.session_share_url = lambda base_url, token: f'{base_url}/s/{token}'
+    monkeypatch.setitem(sys.modules, 'libs.sharing', module)
+    return module
+
+
+def _session_app(tmp_path, store, **attrs):
+    app = make_app(
+        print_formats=[FakeFormat('strip.json', photos=1)],
+        session_store=store,
+        tmp_directory=os.path.join(str(tmp_path), 'tmp'),
+        devices=FakeDevices(),
+        **attrs,
+    )
+    os.makedirs(app.tmp_directory)
+    app.ensure_disk_space_or_maintenance = lambda: True
+    app._log_disk_space = lambda context: None
+    return app
+
+
+def test_start_session_snapshots_event_and_isolates_tmp(tmp_path):
+    event = {
+        'id': 'e' * 32,
+        'settings': {'templates': ['strip.json'], 'countdown': 3, 'filters': True, 'share_enabled': False},
+    }
+    store = FakeSessionStore()
+    app = _session_app(
+        tmp_path, store,
+        active_event=event, COUNTDOWN=5, FILTERS=False, SHARE=True, _camera_settings=None,
+    )
+
+    session = app.start_session(0)
+
+    assert session is store.session
+    assert store.starts[0]['event'] is event
+    assert store.starts[0]['format'] == 'strip.json'
+    assert store.starts[0]['device']['backend'] == 'gphoto2'
+    assert app.COUNTDOWN == 3
+    assert app.FILTERS is True
+    assert app.SHARE is False
+    assert app._capture_serial == 0
+    assert app._session_tmp_directory == os.path.join(app.tmp_directory, 'session_' + 'a' * 8)
+    assert os.path.isdir(app._session_tmp_directory)
+
+
+def test_start_session_without_store_is_legacy_noop(tmp_path):
+    app = _session_app(tmp_path, store=None, active_event={'id': 'e' * 32})
+    assert app.start_session(0) is None
+    assert app._active_session is None
+
+
+def test_trigger_shot_preserves_original_and_increments_serial(tmp_path):
+    session = FakeSession()
+    app = _session_app(tmp_path, FakeSessionStore(), _active_session=session, ringled=None)
+    app._session_tmp_directory = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
+    os.makedirs(app._session_tmp_directory)
+    captured_targets = []
+
+    def run_now(kind, target, *args, **kwargs):
+        captured_targets.append((kind, target, args, kwargs))
+        target(*args, **kwargs)
+
+    app._start_background_process = run_now
+
+    app.trigger_shot(0, 0)
+
+    assert session.calls[0] == ('original', 0)
+    assert app.devices.captured['preserve_original_path'] == os.path.join('/originals', '00.jpg')
+    assert app.devices.captured['output_name'].endswith('capture-0.jpg')
+    assert app._capture_serial == 1
+
+
+def test_stale_capture_generation_never_reaches_camera(tmp_path):
+    session = FakeSession()
+    session.generation = 4
+    app = _session_app(tmp_path, FakeSessionStore(), _active_session=session)
+
+    with pytest.raises(RuntimeError):
+        app._capture_shot(session, 3, '/tmp/out.jpg', 1.0, None, '/tmp/orig.jpg')
+
+    assert app.devices.captured == {}
+
+
+def test_save_collage_completes_session_and_builds_local_share(tmp_path, monkeypatch):
+    fake_sharing_module(monkeypatch, 'http://192.168.1.25:5050', 'local')
+    guest_access = FakeGuestAccess()
+    session = FakeSession()
+    session.output_dir = os.path.join(str(tmp_path), 'session-out')
+    os.makedirs(session.output_dir)
+    app = _session_app(
+        tmp_path, FakeSessionStore(session),
+        save_directory=os.path.join(str(tmp_path), 'save'),
+        stats_store=FakeStats(),
+        _active_session=session,
+        guest_access=guest_access,
+        SHARE=True,
+        WEB_PORT=5050,
+        SHARING_MODE='auto',
+        SHARE_BASE_URL=None,
+        TOKEN_TTL_HOURS=12,
+        last_saved_session_directory=None,
+    )
+    os.makedirs(app.save_directory)
+    tmp_session = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
+    os.makedirs(tmp_session)
+    with open(os.path.join(tmp_session, 'collage.jpg'), 'wb') as handle:
+        handle.write(b'collage-bytes')
+    with open(os.path.join(tmp_session, 'capture-0.jpg'), 'wb') as handle:
+        handle.write(b'capture-bytes')
+    app._session_tmp_directory = tmp_session
+
+    app.save_collage()
+
+    assert session.status == 'completed'
+    assert session.outputs[0][0] == 'collage'
+    assert session.outputs[0][1].endswith('collage.jpg')
+    assert guest_access.created[0][0] == session.id
+    assert guest_access.created[0][2] == 12 * 3600
+    state = app.get_share_state()
+    assert state['kind'] == 'local'
+    assert state['url'] == 'http://192.168.1.25:5050/s/guest-token-123456'
+    assert os.path.isfile(os.path.join(app.last_saved_session_directory, 'collage.jpg'))
+    assert app.stats_store.tracked
+    assert app._active_session is None
+    assert not os.path.exists(tmp_session)
+
+
+def test_save_collage_without_usable_lan_reports_unconfigured(tmp_path, monkeypatch):
+    fake_sharing_module(monkeypatch, None, 'unconfigured')
+    session = FakeSession()
+    session.output_dir = os.path.join(str(tmp_path), 'session-out')
+    os.makedirs(session.output_dir)
+    app = _session_app(
+        tmp_path, FakeSessionStore(session),
+        save_directory=os.path.join(str(tmp_path), 'save'),
+        stats_store=FakeStats(),
+        _active_session=session,
+        guest_access=FakeGuestAccess(),
+        SHARE=True,
+        WEB_PORT=5000,
+        SHARING_MODE='lan',
+        SHARE_BASE_URL=None,
+    )
+    os.makedirs(app.save_directory)
+    tmp_session = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
+    os.makedirs(tmp_session)
+    with open(os.path.join(tmp_session, 'collage.jpg'), 'wb') as handle:
+        handle.write(b'collage-bytes')
+    app._session_tmp_directory = tmp_session
+
+    app.save_collage()
+
+    state = app.get_share_state()
+    assert state['url'] is None
+    assert state['kind'] == 'unconfigured'
+    assert state['reason']
+
+
+def test_retake_revokes_old_token_and_starts_fresh_session(tmp_path, monkeypatch):
+    fake_sharing_module(monkeypatch, 'http://10.0.0.5:5000', 'local')
+    old_session = FakeSession()
+    old_session.status = 'completed'
+    store = FakeSessionStore(old_session)
+    old_session.output_dir = os.path.join(str(tmp_path), 'old-out')
+    guest_access = FakeGuestAccess()
+    app = _session_app(
+        tmp_path, store,
+        active_event={'id': 'e' * 32, 'settings': {'templates': ['strip.json']}},
+        _active_session=old_session,
+        _share_state={'url': 'http://10.0.0.5:5000/s/old', 'kind': 'local', 'token': 'old-token'},
+        guest_access=guest_access,
+    )
+
+    new_session = app.retake_session(0)
+
+    assert guest_access.revoked == ['old-token']
+    assert new_session is old_session  # the fake store returns its single session
+    assert len(store.starts) == 1
+    assert app._share_state is None
+
+
+def test_abandon_active_session_keeps_original_files(tmp_path):
+    session = FakeSession()
+    app = _session_app(tmp_path, FakeSessionStore(session), _active_session=session)
+    app._session_tmp_directory = None
+
+    app.abandon_active_session()
+
+    assert session.status == 'abandoned'
+    assert app._active_session is None

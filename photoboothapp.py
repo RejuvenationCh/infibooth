@@ -97,6 +97,17 @@ class PhotoboothApp(App):
         self._dslr_capture_params = config.get_dslr_capture_params()
         self._log_retention_days = config.get_log_retention_days()
         self._log_max_files = config.get_log_max_files()
+        self.WEB_PORT = config.get_web_port()
+        self.SHARING_MODE = config.get_sharing_mode()
+        self.SHARE_BASE_URL = config.get_share_base_url()
+        self.PUBLIC_GALLERY = config.get_public_gallery()
+        self.TOKEN_TTL_HOURS = config.get_share_token_ttl_hours()
+        self.WHATSAPP_ENABLED = config.get_whatsapp_enabled()
+        self.EMAIL_ENABLED = config.get_email_enabled()
+        self.EMAIL_SETTINGS = config.get_email_settings()
+        self.PUBLIC_UPLOAD_SETTINGS = config.get_public_upload_settings()
+        self.EVENTS_DIRECTORY = config.get_events_directory()
+        self.ACTIVE_EVENT_OVERRIDE = config.get_active_event_override()
         self.i18n = I18n(self.LANGUAGE)
         self.APP_VERSION = APP_VERSION
 
@@ -160,6 +171,7 @@ class PhotoboothApp(App):
         self.delivery_worker = None
         self._camera_settings = None
         self._active_session = None
+        self._session_tmp_directory = None
         self._capture_serial = 0
         self._share_state = None
 
@@ -253,6 +265,9 @@ class PhotoboothApp(App):
         Clock.schedule_once(lambda dt: self.transition_to(new_state, **kwargs), 0)
 
     def transition_to(self, new_state, **kwargs):
+        if new_state == ScreenMgr.START:
+            # Returning home means this guest session is over; keep its originals.
+            self.abandon_active_session()
         self.sm.current_screen.on_exit()
         self.sm.current = new_state
         self.sm.current_screen.on_entry(kwargs)
@@ -276,10 +291,10 @@ class PhotoboothApp(App):
         return current_screen == ScreenMgr.START
 
     def get_shot(self, shot_idx):
-        return os.path.join(self.tmp_directory, "capture-{}.jpg".format(shot_idx))
+        return os.path.join(self._current_tmp_directory(), "capture-{}.jpg".format(shot_idx))
 
     def get_collage(self):
-        return os.path.join(self.tmp_directory, 'collage.jpg')
+        return os.path.join(self._current_tmp_directory(), 'collage.jpg')
 
     def get_saved_collage(self):
         if not self.last_saved_session_directory:
@@ -355,6 +370,163 @@ class PhotoboothApp(App):
             dslr_capture_params=self._dslr_capture_params,
             camera_settings=getattr(self, '_camera_settings', None),
         )
+
+    # --- Guest session lifecycle -------------------------------------------------
+
+    def _session_device_info(self):
+        info = {'backend': None, 'model': None, 'port': None}
+        settings = getattr(self, '_camera_settings', None)
+        if settings is not None:
+            info['backend'] = getattr(settings, 'backend', None)
+            info['model'] = getattr(settings, 'model', None)
+            info['port'] = getattr(settings, 'port', None)
+        try:
+            status = self.devices.get_diagnostic_status()
+            info['backend'] = status.get('backend') or info['backend']
+            info['model'] = status.get('model') or info['model']
+        except Exception as exc:
+            Logger.debug('PhotoboothApp: camera info unavailable: %s', exc)
+        return info
+
+    def _apply_event_runtime_settings(self, event):
+        """The session snapshot controls countdown/filters/sharing for this guest only."""
+        settings = (event or {}).get('settings') or {}
+        if 'countdown' in settings:
+            try:
+                self.COUNTDOWN = max(0, int(settings['countdown']))
+            except (TypeError, ValueError):
+                Logger.warning('PhotoboothApp: ignoring invalid event countdown: %r', settings.get('countdown'))
+        if 'filters' in settings:
+            self.FILTERS = bool(settings['filters'])
+        if 'share_enabled' in settings:
+            self.SHARE = bool(settings['share_enabled'])
+
+    def start_session(self, format_idx):
+        """Start an isolated guest session; returns None when event storage is not wired."""
+        store = getattr(self, 'session_store', None)
+        event = getattr(self, 'active_event', None)
+        if store is None or not event:
+            self._active_session = None
+            self._session_tmp_directory = None
+            return None
+        template = self.print_formats[format_idx]
+        session = store.start(event, template.get_filename(), self._session_device_info())
+        self._active_session = session
+        self._capture_serial = 0
+        self._share_state = None
+        self._session_tmp_directory = os.path.join(self.tmp_directory, 'session_' + session.id[:8])
+        os.makedirs(self._session_tmp_directory, exist_ok=True)
+        self._apply_event_runtime_settings(event)
+        Logger.info(
+            'PhotoboothApp: session started id=%s event=%s format=%s',
+            session.id, event.get('id'), template.get_filename(),
+        )
+        return session
+
+    def abandon_active_session(self):
+        session = getattr(self, '_active_session', None)
+        if session is None:
+            return
+        try:
+            if getattr(session, 'status', None) == 'active':
+                session.abandon()
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: could not abandon session %s: %s', getattr(session, 'id', None), exc)
+        finally:
+            self._active_session = None
+            self._session_tmp_directory = None
+
+    def retake_session(self, format_idx):
+        """A review-screen retake starts a fresh session; prior originals stay on disk."""
+        state = getattr(self, '_share_state', None) or {}
+        guest_access = getattr(self, 'guest_access', None)
+        if guest_access is not None and state.get('token'):
+            try:
+                guest_access.revoke(state['token'])
+            except Exception as exc:
+                Logger.warning('PhotoboothApp: could not revoke old share token: %s', exc)
+        self.abandon_active_session()
+        self._share_state = None
+        return self.start_session(format_idx)
+
+    def _capture_shot(self, session, generation, output_name, aspect_ratio, flash_fn, preserve_original_path):
+        # A stale capture must not reach the camera or promote its frame anywhere.
+        session.guard(generation)
+        self.devices.capture(
+            output_name, aspect_ratio, flash_fn,
+            preserve_original_path=preserve_original_path,
+        )
+        session.guard(generation)
+
+    def _current_tmp_directory(self):
+        return getattr(self, '_session_tmp_directory', None) or self.tmp_directory
+
+    def _complete_active_session(self):
+        """Attach rendered outputs, complete the session and build its guest link."""
+        session = getattr(self, '_active_session', None)
+        if session is None:
+            return None
+        try:
+            if self.last_saved_session_directory:
+                for name, kind in (('collage.jpg', 'collage'), ('collage_print.jpg', 'print')):
+                    source = os.path.join(self.last_saved_session_directory, name)
+                    if not os.path.exists(source):
+                        continue
+                    target = session.output_path(name)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    shutil.copy2(source, target)
+                    session.add_output(kind, target)
+            session.complete()
+            self._share_state = self._build_share_state(session)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: session finalize failed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self._share_state = {
+                'url': None, 'kind': 'unconfigured', 'token': None,
+                'session_id': getattr(session, 'id', None),
+                'reason': self.t('share.error'),
+            }
+        finally:
+            self._active_session = None
+            self._session_tmp_directory = None
+        return self._share_state
+
+    def _build_share_state(self, session):
+        state = {
+            'url': None, 'kind': 'unconfigured', 'token': None,
+            'session_id': getattr(session, 'id', None), 'reason': None,
+        }
+        if not getattr(self, 'SHARE', True):
+            state['reason'] = self.t('qr.not_configured')
+            return state
+        try:
+            from libs.sharing import classify_share_url, resolve_share_base, session_share_url
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: sharing module unavailable: %s', exc)
+            state['reason'] = self.t('qr.unavailable')
+            return state
+        try:
+            base = resolve_share_base(
+                self.WEB_PORT,
+                getattr(self, 'SHARING_MODE', 'auto'),
+                getattr(self, 'SHARE_BASE_URL', None),
+            )
+            state['kind'] = classify_share_url(base)
+            guest_access = getattr(self, 'guest_access', None)
+            if not base or guest_access is None:
+                state['reason'] = self.t('qr.unavailable')
+                return state
+            token = guest_access.create(
+                session.id, session.event_id,
+                ttl_seconds=max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))) * 3600,
+            )
+            state['token'] = token
+            state['url'] = session_share_url(base, token)
+            Logger.info('PhotoboothApp: share link ready kind=%s session=%s', state['kind'], session.id)
+        except Exception as exc:
+            Logger.error('PhotoboothApp: could not build share link: %s', exc)
+            state['reason'] = self.t('qr.unavailable')
+        return state
 
     def _log_disk_space(self, context):
         try:
@@ -531,7 +703,17 @@ class PhotoboothApp(App):
         Logger.info('PhotoboothApp: shot request idx=%s format=%s aspect_ratio=%.4f', shot_idx, format_idx, aspect_ratio)
         self._log_disk_space('before_shot')
         flash_callback = self.ringled.flash if self.ringled else None
-        self._start_background_process('shot', self.devices.capture, self.get_shot(shot_idx), aspect_ratio, flash_callback)
+        session = getattr(self, '_active_session', None)
+        if session is not None:
+            preserve_original_path = session.next_original_path(self._capture_serial)
+            generation = session.generation
+            self._capture_serial += 1
+            self._start_background_process(
+                'shot', self._capture_shot, session, generation,
+                self.get_shot(shot_idx), aspect_ratio, flash_callback, preserve_original_path,
+            )
+        else:
+            self._start_background_process('shot', self.devices.capture, self.get_shot(shot_idx), aspect_ratio, flash_callback)
 
     def is_shot_completed(self, shot_idx):
         if any(process.is_alive() for process in self.processes): return False
@@ -749,8 +931,12 @@ class PhotoboothApp(App):
         Logger.info('PhotoboothApp: save_collage().')
         if not self.ensure_disk_space_or_maintenance():
             raise RuntimeError('Photo storage is almost full')
-        # List existing files
-        all_files = os.listdir(self.tmp_directory)
+        # Each guest session captures into its own tmp directory so a late frame can
+        # never be picked up by the next guest's collage.
+        source_directory = self._current_tmp_directory()
+        if not os.path.isdir(source_directory):
+            return
+        all_files = os.listdir(source_directory)
         if len(all_files) == 0: return
 
         # Create new directory
@@ -762,7 +948,7 @@ class PhotoboothApp(App):
         moved_files = 0
         for f in all_files:
             if '_small' in f or '_print' in f: continue
-            src_path = os.path.join(self.tmp_directory, f)
+            src_path = os.path.join(source_directory, f)
             dst_path = os.path.join(destination, f)
             try:
                 FileUtils.move_file(src_path, dst_path)
@@ -779,6 +965,18 @@ class PhotoboothApp(App):
         session_id = os.path.basename(destination)
         for _ in range(moved_files):
             self.stats_store.track_photo_taken(session_id=session_id)
+        self._cleanup_session_tmp_directory()
+        self._complete_active_session()
+
+    def _cleanup_session_tmp_directory(self):
+        directory = getattr(self, '_session_tmp_directory', None)
+        if not directory:
+            return
+        try:
+            if os.path.isdir(directory) and not os.listdir(directory):
+                os.rmdir(directory)
+        except OSError as exc:
+            Logger.debug('PhotoboothApp: could not remove session tmp dir %s: %s', directory, exc)
 
     def delete_last_saved_session(self):
         destination = self.last_saved_session_directory
@@ -795,18 +993,30 @@ class PhotoboothApp(App):
         return True
 
     def purge_tmp(self):
-        # List existing files and delete (including _print versions)
-        all_files = os.listdir(self.tmp_directory)
-        if len(all_files) == 0: return
+        # Delete leftover files and stale per-session tmp dirs. The active session's
+        # directory is preserved; the session itself is abandoned before leaving the booth.
+        active_directory = getattr(self, '_session_tmp_directory', None)
+        if not os.path.isdir(self.tmp_directory):
+            return
         removed_files = 0
-        for f in all_files:
-            src_path = os.path.join(self.tmp_directory, f)
+        for entry in os.listdir(self.tmp_directory):
+            src_path = os.path.join(self.tmp_directory, entry)
             if os.path.isfile(src_path):
                 try:
                     if FileUtils.remove_file(src_path):
                         removed_files += 1
                 except Exception as exc:
                     Logger.warning('PhotoboothApp: failed to purge temp file %s: %s', src_path, exc)
+                continue
+            if not os.path.isdir(src_path):
+                continue
+            if active_directory and os.path.abspath(src_path) == os.path.abspath(active_directory):
+                continue
+            try:
+                shutil.rmtree(src_path)
+                removed_files += 1
+            except Exception as exc:
+                Logger.warning('PhotoboothApp: failed to purge session temp dir %s: %s', src_path, exc)
         Logger.info('PhotoboothApp: purged tmp directory removed_files=%s', removed_files)
 
 if __name__ == '__main__':

@@ -140,5 +140,6 @@
   "qr.not_configured": "SHARING NOT CONFIGURED",
   "qr.no_link": "No link to copy",
   "share.error": "Unable to prepare the guest link.",
-  "share.waiting_save": "Saving the photo before sharing..."
+  "share.waiting_save": "Saving the photo before sharing...",
+  "session.error_start": "Unable to start the photo session."
 }
