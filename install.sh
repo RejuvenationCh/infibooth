@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Simple PhotoBooth - Automated Installation Script
+# InfiBooth - Automated Installation Script
 # This script will guide you through the installation process
 
 set -euo pipefail
@@ -219,7 +219,7 @@ cd "$SCRIPT_DIR"
 echo ""
 echo "╔═══════════════════════════════════════════════════════╗"
 echo "║                                                       ║"
-echo "║         Simple PhotoBooth Installation Script        ║"
+echo "║         InfiBooth Installation Script        ║"
 echo "║                                                       ║"
 echo "╚═══════════════════════════════════════════════════════╝"
 echo ""
@@ -232,7 +232,7 @@ if [ "$EUID" -eq 0 ]; then
 fi
 
 # Welcome message
-print_info "This script will help you install and configure the Simple PhotoBooth application"
+print_info "This script will help you install and configure the InfiBooth application"
 print_info "You will be asked which components you want to install"
 echo ""
 
@@ -709,7 +709,7 @@ if is_raspberry_pi; then
 
         write_root_file_if_changed "/etc/systemd/system/photobooth.service" "$(cat <<EOF
 [Unit]
-Description=Simple PhotoBooth application
+Description=InfiBooth application
 After=display-manager.service
 # The UI may exit repeatedly while the graphical session is coming up.  Do not
 # permanently stop recovery after the systemd start-rate limit is reached.
@@ -762,7 +762,7 @@ echo "║                                                       ║"
 echo "╚═══════════════════════════════════════════════════════╝"
 echo ""
 
-print_success "Simple PhotoBooth has been installed successfully!"
+print_success "InfiBooth has been installed successfully!"
 echo ""
 
 # Summary

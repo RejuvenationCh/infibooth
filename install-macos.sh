@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Simple PhotoBooth - macOS installer.
+# InfiBooth - macOS installer.
 #
 # Creates or updates the project-local .venv with the verified Homebrew
 # Python 3.12, installs the base (webcam-compatible) Python dependencies and,
@@ -50,7 +50,7 @@ command_exists() {
 
 usage() {
     cat <<'EOF'
-Simple PhotoBooth - macOS installer
+InfiBooth - macOS installer
 
 Usage: bash install-macos.sh [options]
 
@@ -152,7 +152,7 @@ check_python() {
 
     version="$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
     if [ "$version" != "$REQUIRED_PYTHON" ]; then
-        print_error "Found Python ${version:-unknown} at $python, but Simple PhotoBooth requires Python $REQUIRED_PYTHON."
+        print_error "Found Python ${version:-unknown} at $python, but InfiBooth requires Python $REQUIRED_PYTHON."
         print_info "Install it with: brew install python@3.12"
         print_info "Or point PHOTOBOOTH_PYTHON at a Python $REQUIRED_PYTHON interpreter."
         return 1
@@ -251,7 +251,7 @@ main() {
 
     echo ''
     echo '========================================================='
-    echo '        Simple PhotoBooth - macOS installer'
+    echo '        InfiBooth - macOS installer'
     echo '========================================================='
     echo ''
     print_info "Project directory: $SCRIPT_DIR"
@@ -322,7 +322,7 @@ main() {
     chmod +x "$SCRIPT_DIR/run-photobooth.command" 2>/dev/null || true
 
     echo ''
-    print_success "Simple PhotoBooth is installed for macOS."
+    print_success "InfiBooth is installed for macOS."
     echo ''
     print_info "Launch: double-click run-photobooth.command in Finder, or run: bash run-photobooth.command"
     print_info "Webcam/OpenCV capture works now; tether a camera only if you selected it in config.ini [Camera]."

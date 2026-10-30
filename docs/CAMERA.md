@@ -1,4 +1,4 @@
-# Camera support (macOS PhotoBooth, branch `macos-photobooth`)
+# Camera support (macOS InfiBooth, branch `macos-photobooth`)
 
 Implementation status for the camera foundation described in
 `docs/contracts/IMPLEMENTATION.md` and the camera-foundation plan. Read the

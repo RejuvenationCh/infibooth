@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PhotoBooth - Admin</title>
+    <title>InfiBooth - Admin</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
     <style>
         .admin-stack {
@@ -596,7 +596,7 @@
             <section class="page-hero">
                 <div>
                     <span class="eyebrow">Administration</span>
-                    <h1>PhotoBooth control panel</h1>
+                    <h1>InfiBooth control panel</h1>
                     <p>Everything needed to manage templates, application settings and maintenance is grouped into clear work areas so common actions stay easy to find.</p>
                 </div>
                 <div class="actions">
@@ -704,7 +704,7 @@
 
                     <form id="config-form" method="post" action="/admin/config" enctype="multipart/form-data">
                         <div class="config-toolbar">
-                            <p>Apply your changes here, then restart PhotoBooth so the new configuration is loaded.</p>
+                            <p>Apply your changes here, then restart InfiBooth so the new configuration is loaded.</p>
                             <div class="config-toolbar-actions">
                                 <button id="config-save-button" type="submit" class="btn btn-success config-save-button {% if not admin_enabled %}disabled{% endif %}" {% if not admin_enabled %}disabled{% endif %}>Save config.ini</button>
                             </div>

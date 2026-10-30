@@ -302,7 +302,7 @@ def test_install_sh_keeps_linux_install_path(tmp_path):
 
     assert result.returncode == 0, combined(result)
     output = combined(result)
-    assert 'Simple PhotoBooth Installation Script' in output
+    assert 'InfiBooth Installation Script' in output
     assert 'Installation cancelled' in output
     assert 'macOS' not in output
     assert not any(line.startswith('pip-install') for line in host.calls())

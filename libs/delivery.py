@@ -46,9 +46,9 @@ DEFAULT_BASE_DELAY = 5.0
 DEFAULT_MAX_DELAY = 300.0
 DEFAULT_WORKER_INTERVAL = 5.0
 
-DEFAULT_EMAIL_SUBJECT = 'Your PhotoBooth photo'
-DEFAULT_EMAIL_BODY = 'Thank you for visiting the PhotoBooth!\n\nYour photo is attached.'
-DEFAULT_WHATSAPP_MESSAGE = 'Here is your PhotoBooth photo:'
+DEFAULT_EMAIL_SUBJECT = 'Your InfiBooth photo'
+DEFAULT_EMAIL_BODY = 'Thank you for visiting InfiBooth!\n\nYour photo is attached.'
+DEFAULT_WHATSAPP_MESSAGE = 'Here is your InfiBooth photo:'
 
 
 # ---------------------------------------------------------------------------

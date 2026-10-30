@@ -736,7 +736,7 @@ def email_settings(**overrides):
         'password_env': 'BOOTH_SMTP_PASSWORD',
         'from_address': 'booth@example.com',
         'use_tls': True,
-        'subject': 'Your PhotoBooth photo',
+        'subject': 'Your InfiBooth photo',
         'timeout': 5.0,
     }
     settings.update(overrides)
@@ -802,7 +802,7 @@ def test_email_adapter_sends_rendered_output_as_attachment(tmp_path, monkeypatch
     message = smtp.messages[0]
     assert message['To'] == RECIPIENT
     assert message['From'] == 'booth@example.com'
-    assert message['Subject'] == 'Your PhotoBooth photo'
+    assert message['Subject'] == 'Your InfiBooth photo'
     attachments = [part for part in message.walk() if part.get_filename()]
     assert len(attachments) == 1
     assert attachments[0].get_filename() == 'collage.jpg'

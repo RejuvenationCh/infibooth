@@ -892,6 +892,58 @@ def test_headless_self_test_passes_in_development(tmp_path):
     payload = [line for line in result.stdout.splitlines() if line.startswith('SELFTEST_JSON ')][-1]
     data = __import__('json').loads(payload[len('SELFTEST_JSON '):])
     assert data['ok'] is True, data
+    assert data['product_name'] == 'InfiBooth'
     assert data['capture_count'] == 2
     assert data['render_shape'] == [900, 300, 3]
     assert data['data_root'] == str(tmp_path)
+    assert data['events'] == 0
+    assert data['sessions'] == 0
+
+
+def test_self_test_discovers_existing_data_root(tmp_path):
+    """InfiBooth must still find photos/events/templates from a pre-existing data root."""
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import json
+
+    from libs.events import EventStore
+    from libs.sessions import SessionStore
+
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    data_root = tmp_path / 'existing-data'
+    (data_root / 'DCIM').mkdir(parents=True)
+    shutil.copy(os.path.join(project_root, 'config.ini'), data_root / 'config.ini')
+    shutil.copytree(os.path.join(project_root, 'templates'), data_root / 'templates')
+
+    event_store = EventStore(data_root / 'DCIM' / 'events')
+    event = event_store.create_event('Existing Event')
+    event_store.set_active_event_id(event['id'])
+    sessions = SessionStore(data_root / 'DCIM' / 'events')
+    session = sessions.start(event, 'strip.json', {'backend': 'gphoto2'})
+    original = session.next_original_path(0)
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_bytes(b'existing-original-bytes')
+    session.complete()
+    session_manifest = session.directory / 'session.json'
+    before = hashlib.sha256(session_manifest.read_bytes()).hexdigest()
+
+    env = dict(os.environ, PHOTOBOOTH_DATA_ROOT=str(data_root))
+    env.pop('KIVY_NO_ARGS', None)
+    result = subprocess.run(
+        [sys.executable, os.path.join(project_root, 'photoboothapp.py'), '--self-test'],
+        cwd=project_root, env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, (result.stdout[-2000:], result.stderr[-2000:])
+    payload = [line for line in result.stdout.splitlines() if line.startswith('SELFTEST_JSON ')][-1]
+    data = json.loads(payload[len('SELFTEST_JSON '):])
+    assert data['ok'] is True, data
+    assert data['product_name'] == 'InfiBooth'
+    assert data['data_root'] == str(data_root)
+    assert data['events'] == 1
+    assert data['sessions'] == 1
+    assert set(data['templates']) >= {'fullpage.json', 'strip.json'}
+    # Read-only scan: the existing session manifest must be untouched.
+    assert hashlib.sha256(session_manifest.read_bytes()).hexdigest() == before

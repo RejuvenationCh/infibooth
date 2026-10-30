@@ -8,7 +8,7 @@ distribution (see the pending checks below).
 
 ## What is bundled vs. what is writable
 
-Bundled read-only resources (inside `PhotoBooth.app/Contents/Frameworks`, which is
+Bundled read-only resources (inside `InfiBooth.app/Contents/Frameworks`, which is
 `sys._MEIPASS` at runtime):
 
 - `assets/`, `web/`, `translations/`, default `templates/*.json`, default `config.ini`
@@ -47,9 +47,9 @@ cd /path/to/py-photobooth-simple-macos
 bash packaging/build_app.sh
 ```
 
-Output: `dist/PhotoBooth.app` (git-ignored, about 220 MB, arm64, ad-hoc signed by
+Output: `dist/InfiBooth.app` (git-ignored, about 220 MB, arm64, ad-hoc signed by
 PyInstaller with no Developer ID). The script checks that the interpreter exists,
-that PyInstaller is installed, removes stale `packaging/build`/`dist/PhotoBooth.app`,
+that PyInstaller is installed, removes stale `packaging/build`/`dist/InfiBooth.app`,
 runs `python -m PyInstaller --noconfirm --clean packaging/PhotoBooth.spec`, then
 verifies the executable exists and prints its architecture.
 
@@ -62,7 +62,7 @@ runtime hook.
 Copy the app anywhere (e.g. `/Applications`) and double-click it in Finder, or:
 
 ```bash
-open "dist/PhotoBooth.app"
+open "dist/InfiBooth.app"
 ```
 
 A local build is not quarantined, so Gatekeeper does not block it. No Terminal,
@@ -78,12 +78,12 @@ synthetic v2 layout:
 
 ```bash
 cd /tmp
-"/path/to/PhotoBooth.app/Contents/MacOS/PhotoBooth" --self-test
+"/path/to/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test
 # exit 0 on success; prints one line: SELFTEST_JSON {...}
 
 # fresh isolated data root:
 PHOTOBOOTH_DATA_ROOT=$(mktemp -d) \
-  "/path/to/PhotoBooth.app/Contents/MacOS/PhotoBooth" --self-test
+  "/path/to/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test
 ```
 
 The entry point disables Kivy's own argument parsing for this flag internally, so no
@@ -92,12 +92,12 @@ environment variable is required.
 ## Final rebuild verification (Lead, after the --self-test argv fix)
 
 Rebuilt from the current committed tree after the entry-point fix (self-test no longer
-needs `KIVY_NO_ARGS=1`), copied to `/tmp/pb-final/PhotoBooth.app` (outside the checkout):
+needs `KIVY_NO_ARGS=1`), copied to `/tmp/pb-final/InfiBooth.app` (outside the checkout):
 
 - Bundle: 219 MB, `Mach-O 64-bit executable arm64`, 0 PyInstaller warnings; bundles
   `web/editor/template_editor.html`, `translations/en.json|fr.json`, default templates,
   config.ini, and 21 gphoto2 camlibs + its libgphoto2/libusb dylibs.
-- `cd /tmp && PhotoBooth.app/Contents/MacOS/PhotoBooth --self-test` → exit 0,
+- `cd /tmp && InfiBooth.app/Contents/MacOS/InfiBooth --self-test` → exit 0,
   `frozen:true`, `resource_root` under the copied app bundle, default data root
   `~/Library/Application Support/PhotoBooth`, `ok:true`, render 900×300.
 - Same self-test with `PHOTOBOOTH_DATA_ROOT=$(mktemp -d)` → exit 0, freshly seeded
@@ -117,18 +117,18 @@ needs `KIVY_NO_ARGS=1`), copied to `/tmp/pb-final/PhotoBooth.app` (outside the c
 Performed on macOS 27.0.1 / arm64 with PyInstaller 6.22.3. "Build" is a real local
 build; the app was copied to `/private/tmp` (outside the checkout) before running.
 
-- `bash packaging/build_app.sh` → exit 0; `dist/PhotoBooth.app` 219 MB; executable
+- `bash packaging/build_app.sh` → exit 0; `dist/InfiBooth.app` 219 MB; executable
   `Mach-O 64-bit executable arm64`; bundle identifier `local.photobooth.app`.
-- `"/private/tmp/pb-app-accept/PhotoBooth.app/Contents/MacOS/PhotoBooth" --self-test`
+- `"/private/tmp/pb-app-accept/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test`
   (cwd `/private/tmp`) → exit 0:
-  `SELFTEST_JSON {"frozen": true, "data_root": ".../Library/Application Support/PhotoBooth", "resource_root": ".../pb-app-accept/PhotoBooth.app/Contents/Frameworks", "config_path": ".../config.ini", "dcim": ".../DCIM", "templates": ["fullpage.json", "strip.json"], "layout_errors": [], "capture_count": 2, "render_shape": [900, 300, 3], "render_file_bytes": 25432, "preview_shape": [900, 300, 3], "ok": true}`
+  `SELFTEST_JSON {"frozen": true, "data_root": ".../Library/Application Support/PhotoBooth", "resource_root": ".../pb-app-accept/InfiBooth.app/Contents/Frameworks", "config_path": ".../config.ini", "dcim": ".../DCIM", "templates": ["fullpage.json", "strip.json"], "layout_errors": [], "capture_count": 2, "render_shape": [900, 300, 3], "render_file_bytes": 25432, "preview_shape": [900, 300, 3], "ok": true}`
 - Same self-test with a fresh `PHOTOBOOTH_DATA_ROOT=$(mktemp -d)` → exit 0, same
   JSON shape with `data_root` under the temp dir and freshly seeded `config.ini`,
   `templates/fullpage.json`, `templates/strip.json`, `logs/photobooth_*.txt`,
   `DCIM/`; `ok: true`.
 - Normal `open -n` launch from the copied app with an absent
   `~/Library/Application Support/PhotoBooth` → app process stayed alive
-  (`Contents/MacOS/PhotoBooth`, 9 s observation), fresh data root seeded as above,
+  (`Contents/MacOS/InfiBooth`, 9 s observation), fresh data root seeded as above,
   Kivy log contained `Window: Provider: sdl2` and `Base: Start application main
   loop`, templates loaded from `Application Support/PhotoBooth/templates/`, and the
   Flask server logged `WebServer: Server started successfully` on `0.0.0.0:5000`.
@@ -169,4 +169,4 @@ build; the app was copied to `/private/tmp` (outside the checkout) before runnin
 | App starts but sharing is unavailable | Another process may hold `[Sharing] PORT` (default 5000); the booth still runs. Change the port in `config.ini` and restart |
 | `objc[...] Class ... implemented in both ... Kivy ... cv2` | Known non-fatal OpenCV/Kivy duplicate SDL2 warning; imports/app start continue |
 | Camera error screen in the packaged app | The selected tethering camera is absent; attach it or set `[Camera] BACKEND=opencv` in the writable `config.ini` |
-| Rebuild after changing Python sources | Re-run `bash packaging/build_app.sh`; editing `dist/PhotoBooth.app` is never required |
+| Rebuild after changing Python sources | Re-run `bash packaging/build_app.sh`; editing `dist/InfiBooth.app` is never required |

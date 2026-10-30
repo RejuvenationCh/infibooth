@@ -1,4 +1,4 @@
-# macOS PhotoBooth — Release 1 (Sony capture + guest sharing) implementation report
+# macOS InfiBooth — Release 1 (Sony capture + guest sharing) implementation report
 
 Branch: `macos-photobooth`, implementation worktree `/Users/rejuvenation/py-photobooth-simple-macos`
 Base: upstream `main` @ `43e696c` (original checkout untouched).
@@ -157,7 +157,7 @@ Users can now customize layouts and output, and run a self-contained local app:
   source/crop at the configured page resolution; session originals remain untouched raw camera
   JPEGs. Legacy templates and old saved sessions render pixel-identically (verified vs the
   pre-v2 algorithm: strip 1800×600 and fullpage 1800×1200, max diff 0).
-- **Launchable app:** `packaging/build_app.sh` produces an unsigned arm64 `PhotoBooth.app`
+- **Launchable app:** `packaging/build_app.sh` produces an unsigned arm64 `InfiBooth.app`
   (~219 MB) bundling Python, Kivy, OpenCV, Flask and gphoto2 (incl. libgphoto2/libusb dylibs and
   21 camlibs). It runs outside the checkout with no Homebrew Python or dev `.venv`; writable
   `config.ini`, `templates/`, `logs/` and `DCIM/` seed into

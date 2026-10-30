@@ -1,6 +1,6 @@
 # macOS install, launch, and permissions (Apple Silicon)
 
-This page documents the macOS port of Simple PhotoBooth. The Linux/Raspberry Pi
+This page documents the macOS port of Simple InfiBooth. The Linux/Raspberry Pi
 path documented in [INSTALLATION.md](../INSTALLATION.md) is unchanged; this page
 only covers the Mac-specific installer, launcher, permissions, and the checks
 that were (and were not) actually executed.
@@ -152,8 +152,8 @@ A self-contained local app can be built and run without the checkout, the dev
 
 ```bash
 .venv/bin/python -m pip install -r requirements-packaging.txt
-bash packaging/build_app.sh          # -> dist/PhotoBooth.app (arm64, ~220 MB)
-open dist/PhotoBooth.app
+bash packaging/build_app.sh          # -> dist/InfiBooth.app (arm64, ~220 MB)
+open dist/InfiBooth.app
 ```
 
 The bundle carries `assets/`, `web/`, `translations/`, the default templates and
@@ -166,7 +166,7 @@ A headless self-test verifies config/template loading plus a synthetic v2 render
 without opening a window or camera:
 
 ```bash
-"dist/PhotoBooth.app/Contents/MacOS/PhotoBooth" --self-test
+"dist/InfiBooth.app/Contents/MacOS/InfiBooth" --self-test
 ```
 
 Build, launch and self-test evidence,

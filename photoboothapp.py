@@ -69,6 +69,9 @@ def signal_handler(sig, frame):
 signal.signal(signal.SIGINT, signal_handler)
 
 class PhotoboothApp(App):
+    # Visible product name (window/menu title). Internal identifiers stay unchanged.
+    title = 'InfiBooth'
+
     def __init__(self, **kwargs):
         global RINGLED
         Logger.info('PhotoboothApp: __init__().')
@@ -1310,7 +1313,7 @@ def _run_self_test():
     from libs.layout_schema import get_capture_count, validate_layout
     from libs.template_collage import TemplateCollage, load_templates
 
-    results = {'frozen': app_paths.is_frozen()}
+    results = {'product_name': 'InfiBooth', 'frozen': app_paths.is_frozen()}
     try:
         app_paths.seed_user_data()
         results['data_root'] = str(app_paths.data_root())
@@ -1320,6 +1323,28 @@ def _run_self_test():
         results['dcim'] = config.get_dcim_directory()
         templates = load_templates()
         results['templates'] = [template.get_filename() for template in templates]
+
+        # Existing-data compatibility: read-only counts from a real/pre-existing data root.
+        try:
+            from libs.events import EventStore
+            from libs.sessions import SessionStore
+
+            events_root = os.path.join(config.get_events_directory())
+            event_store = EventStore(events_root)
+            events = event_store.list_events()
+            session_store = SessionStore(events_root)
+            session_total = 0
+            for event in events:
+                session_total += len(session_store.list_sessions(event['id']))
+            results['events'] = len(events)
+            results['sessions'] = session_total
+            results['legacy_sessions'] = len(
+                session_store.legacy_sessions(os.path.join(config.get_dcim_directory(), 'save')))
+        except Exception as exc:
+            results['events'] = None
+            results['sessions'] = None
+            results['legacy_sessions'] = None
+            results.setdefault('data_warnings', []).append(f'existing data scan failed: {exc}')
 
         workspace = tempfile.mkdtemp(prefix='photobooth-selftest-')
         sources = []

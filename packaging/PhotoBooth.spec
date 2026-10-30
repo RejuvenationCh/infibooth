@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the self-contained PhotoBooth macOS app (.app, arm64).
+"""PyInstaller spec for the self-contained InfiBooth macOS app (.app, arm64).
 
 Read-only resources are bundled into the app; writable user data (config.ini,
 templates/, logs/, DCIM/) is created under ``~/Library/Application Support/
-PhotoBooth`` at first launch by ``libs.app_paths.seed_user_data()``.
+InfiBooth`` at first launch by ``libs.app_paths.seed_user_data()``.
 
 Build with ``bash packaging/build_app.sh`` (uses ``.venv/bin/python``).
 """
@@ -68,7 +68,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='PhotoBooth',
+    name='InfiBooth',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -87,27 +87,27 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='PhotoBooth',
+    name='InfiBooth',
 )
 
 app = BUNDLE(
     coll,
-    name='PhotoBooth.app',
+    name='InfiBooth.app',
     icon=None,
     bundle_identifier='local.photobooth.app',
     info_plist={
-        'CFBundleName': 'PhotoBooth',
-        'CFBundleDisplayName': 'PhotoBooth',
+        'CFBundleName': 'InfiBooth',
+        'CFBundleDisplayName': 'InfiBooth',
         'CFBundleShortVersionString': '0.1.0',
         'CFBundleVersion': '0.1.0',
         'LSApplicationCategoryType': 'public.app-category.photography',
         'LSMinimumSystemVersion': '13.0',
         'NSHighResolutionCapable': True,
         'NSCameraUsageDescription': (
-            'PhotoBooth uses the camera for the live preview and photo capture.'
+            'InfiBooth uses the camera for the live preview and photo capture.'
         ),
         'NSLocalNetworkUsageDescription': (
-            'PhotoBooth shares photos with phones on the same local network.'
+            'InfiBooth shares photos with phones on the same local network.'
         ),
         'NSRequiresAquaSystemAppearance': False,
     },

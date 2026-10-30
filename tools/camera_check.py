@@ -42,7 +42,7 @@ _DEPENDENCY_HINT = (
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description='Check PhotoBooth camera readiness without releasing the shutter.')
+        description='Check InfiBooth camera readiness without releasing the shutter.')
     parser.add_argument('--backend', choices=('auto', 'gphoto2', 'opencv', 'picamera2'),
                         default='auto')
     parser.add_argument('--model', default=None,

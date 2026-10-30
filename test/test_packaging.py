@@ -19,13 +19,13 @@ BUILD_SCRIPT = PACKAGING / 'build_app.sh'
 RUNTIME_HOOK = PACKAGING / 'rthook_frozen_cwd.py'
 REQUIREMENTS = REPO_ROOT / 'requirements-packaging.txt'
 DOCS = REPO_ROOT / 'docs' / 'PACKAGING.md'
-APP = REPO_ROOT / 'dist' / 'PhotoBooth.app'
-APP_BINARY = APP / 'Contents' / 'MacOS' / 'PhotoBooth'
+APP = REPO_ROOT / 'dist' / 'InfiBooth.app'
+APP_BINARY = APP / 'Contents' / 'MacOS' / 'InfiBooth'
 FRAMEWORKS = APP / 'Contents' / 'Frameworks'
 
 needs_built_app = pytest.mark.skipif(
     not APP_BINARY.is_file(),
-    reason='dist/PhotoBooth.app not built (run bash packaging/build_app.sh)',
+    reason='dist/InfiBooth.app not built (run bash packaging/build_app.sh)',
 )
 
 
@@ -64,7 +64,7 @@ def test_spec_is_a_windowed_arm64_macos_bundle():
     text = SPEC.read_text()
     assert 'console=False' in text
     assert "target_arch='arm64'" in text
-    assert "name='PhotoBooth.app'" in text
+    assert "name='InfiBooth.app'" in text
     assert 'BUNDLE(' in text
     assert 'NSCameraUsageDescription' in text
     assert 'NSLocalNetworkUsageDescription' in text
@@ -109,7 +109,7 @@ def test_built_app_is_an_arm64_macos_bundle():
 
     info = plistlib.loads(plist.read_bytes())
     assert info['CFBundleIdentifier'] == 'local.photobooth.app'
-    assert info['CFBundleExecutable'] == 'PhotoBooth'
+    assert info['CFBundleExecutable'] == 'InfiBooth'
     assert info.get('NSCameraUsageDescription')
 
 
