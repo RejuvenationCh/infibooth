@@ -472,7 +472,6 @@ class EditorCanvas(FloatLayout):
     def _redraw_overlay(self):
         self.canvas.after.clear()
         self._handles = []
-        self._guides = []
         if self.transform is None:
             return
         page = self._pages()
@@ -606,6 +605,7 @@ class EditorCanvas(FloatLayout):
         local_x, local_y = self._local(touch)
         if not (0 <= local_x <= self.width and 0 <= local_y <= self.height):
             return super().on_touch_down(touch)
+        self._guides = []
         if touch.button in ('scrollup', 'scrolldown'):
             self._on_scroll(touch, local_x, local_y)
             return True
@@ -766,7 +766,8 @@ class EditorCanvas(FloatLayout):
             candidates = geo.snapping_candidates(
                 self.editor.model.document.page.width,
                 self.editor.model.document.page.height,
-                self.editor.model.layers, exclude_ids=set(ids), grid=GRID_STEP)
+                self.editor.model.layers, exclude_ids=set(ids),
+                grid=GRID_STEP if self.editor.grid_enabled else 0.0)
             tolerance = geo.screen_threshold_to_doc(SNAP_SCREEN_PX, self.transform.scale)
             snapped_x, snapped_y, guides = geo.snap_rect(
                 bounds[0] + delta_x, bounds[1] + delta_y, bounds[2], bounds[3],
@@ -812,7 +813,8 @@ class EditorCanvas(FloatLayout):
                     self.editor.model.document.page.width,
                     self.editor.model.document.page.height,
                     self.editor.model.layers,
-                    exclude_ids={layer.id}, grid=GRID_STEP)
+                    exclude_ids={layer.id},
+                    grid=GRID_STEP if self.editor.grid_enabled else 0.0)
                 tolerance = geo.screen_threshold_to_doc(
                     SNAP_SCREEN_PX, self.transform.scale)
                 new_box = geo.snap_resize_rect(*new_box, handle=self._drag['handle'],
@@ -992,6 +994,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.model.set_pending_edit_flusher(self.flush_inspector_edits)
         self.crop_mode = False
         self.snap_enabled = True
+        self.grid_enabled = False
         self.aspect_lock = False
         self.shift_pressed = False
         self._overlays = []
@@ -1075,6 +1078,9 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.snap_button = _make_button('SNAP ON', self.on_toggle_snap,
                                         color=screens.CONFIRM_COLOR, width=dp(92))
         tools.add_widget(self.snap_button)
+        self.grid_button = _make_button('GRID OFF', self.on_toggle_grid,
+                                        color=screens.HOME_COLOR, width=dp(88))
+        tools.add_widget(self.grid_button)
         self.aspect_button = _make_button('LOCK RATIO', self.on_toggle_aspect,
                                           color=screens.HOME_COLOR, width=dp(104))
         tools.add_widget(self.aspect_button)
@@ -1617,6 +1623,13 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.snap_button.background_color = (
             screens.CONFIRM_COLOR if self.snap_enabled else screens.HOME_COLOR)
         self.set_status(f'Snapping {"enabled" if self.snap_enabled else "disabled"}')
+
+    def on_toggle_grid(self, *args):
+        self.grid_enabled = not self.grid_enabled
+        self.grid_button.text = 'GRID ON' if self.grid_enabled else 'GRID OFF'
+        self.grid_button.background_color = (
+            screens.CONFIRM_COLOR if self.grid_enabled else screens.HOME_COLOR)
+        self.set_status(f'Grid snapping {"enabled" if self.grid_enabled else "disabled"}')
 
     def on_toggle_aspect(self, *args):
         self.aspect_lock = not self.aspect_lock

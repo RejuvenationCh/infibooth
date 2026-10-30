@@ -1206,3 +1206,27 @@ def test_copy_paste_layers_gets_fresh_ids_and_one_history_entry(tmp_path):
     assert pasted_photo.x == 40
     model.set_layer_geometry(pasted[0], x=200)
     assert _layer(model, layer_id).x == 30
+
+
+def test_set_layers_geometry_batch_is_one_revision_and_one_undo(tmp_path):
+    model = _model(tmp_path)
+    first = _photo_layer(model, x=0, y=0, width=100, height=100)
+    second = _photo_layer(model, x=200, y=0, width=100, height=100)
+    revision = model.revision
+    undo_depth = len(model._undo)
+    changed = model.set_layers_geometry({
+        first: {'x': 50, 'y': 60},
+        second: {'x': 250, 'y': 60},
+    })
+    assert changed is True
+    assert model.revision == revision + 1
+    assert len(model._undo) == undo_depth + 1
+    assert (model.get_layer(first).x, model.get_layer(first).y) == (50, 60)
+    assert (model.get_layer(second).x, model.get_layer(second).y) == (250, 60)
+    assert model.undo() is True
+    assert model.get_layer(first).x == 0 and model.get_layer(second).x == 200
+    # Locked layers reject batch updates before any mutation.
+    model.set_layer_locked(second, True)
+    with pytest.raises(LayoutEditorError):
+        model.set_layers_geometry({first: {'x': 11}, second: {'x': 12}})
+    assert model.get_layer(first).x == 0
