@@ -86,8 +86,8 @@ class ShotTile(ButtonBehavior, BoxLayout):
 
     def set_state(self, path=None, selected=False, taken=False):
         self.image.source = path or ''
-        self.caption.text = (f'Photo {self.index + 1} · take' if taken else
-                             f'Photo {self.index + 1} · not taken')
+        self.caption.text = f'Photo {self.index + 1}'
+        self.caption.color = GOOD if taken else MUTED
         self._bg_color.rgba = ACCENT if selected else PANEL_ALT
 
     def on_release(self):
@@ -464,6 +464,8 @@ class CaptureWorkspaceView(BoxLayout):
             self.camera_status.color = BAD
 
         required = int(snapshot.get('required_captures') or 0)
+        if required <= 0 and not snapshot.get('saved_session_id'):
+            required = self._frame_required_captures()
         taken = list(snapshot.get('taken') or [])
         selection = list(snapshot.get('source_selection') or [])
         selected = snapshot.get('selected_source')
@@ -548,6 +550,15 @@ class CaptureWorkspaceView(BoxLayout):
             tile.set_state(path=path, selected=(index == selected),
                            taken=bool(index < len(taken) and taken[index]))
 
+    def _frame_required_captures(self):
+        index = self._current_frame_index()
+        if index < 0 or index >= len(self._frames):
+            return 0
+        try:
+            return int(self._frames[index].get_capture_count())
+        except Exception:
+            return 0
+
     def _selection_paths(self):
         session = getattr(self.app, '_active_session', None)
         if session is None:
@@ -571,6 +582,9 @@ class CaptureWorkspaceView(BoxLayout):
             return bool(snapshot.get('can_retry'))
         if self._all_taken(snapshot):
             return bool(snapshot.get('can_finish'))
+        if phase in (None, 'idle'):
+            index = self._current_frame_index()
+            return bool(camera_ready and index >= 0 and self.app.layout_capture_ready(index))
         return camera_ready and bool(snapshot.get('can_capture') or snapshot.get('can_start'))
 
     def _primary_text(self, snapshot):
@@ -599,8 +613,9 @@ class CaptureWorkspaceView(BoxLayout):
         if phase in ('countdown', 'capturing'):
             return 'Settings are locked while capturing.'
         mode = snapshot.get('mode') or 'auto'
+        required = int(snapshot.get('required_captures') or 0) or self._frame_required_captures()
         if mode == 'auto':
-            return f'One press takes {snapshot.get("required_captures", 0)} photos with countdowns. Review afterwards.'
+            return f'One press takes {required} photos with countdowns. Review afterwards.'
         return 'Trigger each photo when everyone is ready. A countdown runs before each capture.'
 
     def _select_source(self, index):
