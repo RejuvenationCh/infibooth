@@ -85,7 +85,7 @@ Exact source evidence (isolated temp `PHOTOBOOTH_DATA_ROOT`, no camera):
 - `--editor-check`: exit 0, **22/22** steps, all checks above green, including
   preview==final `1800x600` `np.array_equal`, 6 photo layers/3 captures, embedded assets after
   deleting the original files, legacy backup content-identical to the original file.
-- `--desktop-check`: exit 0, **11/11** steps: operator access; real event screen widgets; event
+- `--desktop-check`: exit 0, **12/12** steps: operator access; real event screen widgets; event
   create/configure/activate (2s first, 0s next, 12s confirm, 25s review, branding, filters);
   layout assignment; frozen timing snapshot consumers; camera-absent preflight (author allowed,
   launch blocked, 0 sessions started); active-session edit block with event unchanged; EDIT LAYOUT
@@ -96,6 +96,30 @@ Exact source evidence (isolated temp `PHOTOBOOTH_DATA_ROOT`, no camera):
 Packaged rebuild and outside-checkout verification are recorded in the checklist below by the Lead
 after the rebuilt `dist/InfiBooth.app` is copied to `/tmp` and exercised with fresh and existing-copy
 data roots.
+
+## Packaged app verification (outside the checkout)
+
+- Rebuilt `dist/InfiBooth.app`: **220 MB**, unsigned local arm64; `CFBundleName/DisplayName/
+  Executable = InfiBooth`, `CFBundleIdentifier local.photobooth.app` unchanged; copy at
+  `/tmp/infibooth-milestone/InfiBooth.app`; verification cwd `/tmp`.
+- Fresh isolated `PHOTOBOOTH_DATA_ROOT`:
+  - `--editor-check` → exit 0, **22/22** steps, 6 photo layers/3 captures, page 1800×600,
+    rotation hit-test, bounded preview (20 requests, 1 worker), preview==final, v3 save/reopen with
+    2 embedded assets, empty-draft activation/session rejection.
+  - `--desktop-check` → exit 0, **12/12** steps: event create/configure/activate (2s first, 0s next,
+    12s confirm, 25s review), layout assignment, frozen timing snapshot, camera-absent preflight
+    (author allowed/launch blocked/no session), active-session edit block, EDIT LAYOUT callback,
+    end-to-end event→edit/save v3→reopen→activate→`TemplateCollage` render == editor preview
+    (exact), activated timing snapshot.
+- Existing-data copy (Application Support + existing `DCIM`/templates/config): both checks exit 0
+  with the same 22/22 and 12/12; sampled camera **originals and session manifest sha256 unchanged**;
+  legacy backup created under `editor-recovery/legacy-backups/` on explicit legacy save.
+- Bundle independence: no embedded checkout paths and no checkout dylib links; bundled
+  Montserrat TTFs present (text rendering works in the packaged app).
+- Normal launch from `/tmp`: process stayed alive 7s showing the camera-absent ErrorScreen
+  (expected; no webcam substitution), then exited cleanly on TERM (exit 0); no crash in the log.
+- Not performed/claimed: physical mouse/trackpad click-through, Retina screenshot QA, Sony capture,
+  Finder/TCC dialogs, printing, signing/notarization.
 
 ## Honest limits
 

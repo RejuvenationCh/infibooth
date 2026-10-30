@@ -199,7 +199,7 @@ event setup:
 - Runtime consumes the frozen session snapshot (per-shot countdown including zero = one immediate
   capture; confirm/review timeouts); layout reloads are queued until a session ends; empty/hidden-only
   layouts cannot start capture.
-- Evidence: real-widget `--editor-check` (22/22) and `--desktop-check` (11/11, incl. end-to-end
+- Evidence: real-widget `--editor-check` (22/22) and `--desktop-check` (12/12, incl. end-to-end
   event→layout→activation→rendered output == editor preview); full suite 1092 passed, 2 skipped;
   packaged verification in `docs/reviews/editor-event-milestone.md`.
 
