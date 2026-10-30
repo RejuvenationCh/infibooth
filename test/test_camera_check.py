@@ -234,8 +234,10 @@ def test_capture_failure_still_releases_device(fakes, capsys, tmp_path):
     assert FakeDevices.instances[0].closed is True
 
 
-def test_invalid_index_is_rejected(fakes, capsys):
-    code, out, err = _run(capsys, ['--backend', 'opencv', '--index', '-2'])
+def test_invalid_index_is_rejected(fakes, capfd):
+    # Operator errors are written to the original stderr (fd level), not to the
+    # Kivy-replaced sys.stderr, so capture the file descriptor.
+    code, out, err = _run(capfd, ['--backend', 'opencv', '--index', '-2'])
 
     assert code == 2
     assert 'OPENCV_INDEX' in (out + err)
@@ -250,3 +252,22 @@ def test_missing_capture_output_is_not_written(fakes, capsys, tmp_path):
 
     assert code == 1
     assert not output.exists()
+
+
+def test_error_messages_reach_the_original_stderr_even_when_kivy_replaces_it(
+        fakes, monkeypatch, capfd, tmp_path):
+    import io
+
+    output = tmp_path / 'existing.jpg'
+    output.write_bytes(b'keep-me')
+    # Importing the camera stack (Kivy) replaces sys.stderr at import time; a
+    # caller/test that also replaces it must not swallow operator errors.
+    monkeypatch.setattr(sys, 'stderr', io.StringIO())
+
+    code = camera_check.main(
+        ['--backend', 'gphoto2', '--capture-output', str(output)])
+
+    captured = capfd.readouterr()
+    assert code == 3
+    assert 'refusing to overwrite existing file' in captured.err
+    assert output.read_bytes() == b'keep-me'

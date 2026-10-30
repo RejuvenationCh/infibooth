@@ -14,6 +14,10 @@ from pathlib import Path
 os.environ.setdefault('KIVY_NO_ARGS', '1')
 os.environ.setdefault('KIVY_NO_CONSOLELOG', '1')
 
+# Importing the camera stack lets Kivy replace sys.stderr with its logger
+# stream, which would swallow operator-facing errors. Keep the original.
+_ERROR_STREAM = getattr(sys, '__stderr__', sys.stderr)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -170,7 +174,7 @@ def main(argv=None):
             opencv_index=args.index if args.index is not None else -1,
         ))
     except CameraBackendError as exc:
-        print(f'error: {exc}', file=sys.stderr)
+        print(f'error: {exc}', file=_ERROR_STREAM)
         return 2
 
     report = {
@@ -206,7 +210,7 @@ def main(argv=None):
     if args.capture_output is not None:
         output = Path(args.capture_output)
         if output.exists():
-            print(f'error: refusing to overwrite existing file: {output}', file=sys.stderr)
+            print(f'error: refusing to overwrite existing file: {output}', file=_ERROR_STREAM)
             _print_report(report)
             return 3
         try:
@@ -219,7 +223,7 @@ def main(argv=None):
             report['capture_error'] = f'{type(exc).__name__}: {exc}'
             hard_error = True
         if report.get('capture_error'):
-            print(f"error: {report['capture_error']}", file=sys.stderr)
+            print(f"error: {report['capture_error']}", file=_ERROR_STREAM)
 
     _print_report(report)
     return 1 if hard_error else 0
