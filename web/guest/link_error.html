@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ heading }} - PhotoBooth</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
+    <style>
+        body {
+            min-height: 100vh;
+            background: linear-gradient(160deg, #10131a 0%, #1b2130 55%, #10131a 100%);
+            color: #f8fafc;
+        }
+
+        .error-shell {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: clamp(16px, 5vw, 40px);
+        }
+
+        .error-card {
+            width: min(560px, 100%);
+            background: rgba(255, 255, 255, 0.98);
+            color: var(--text-primary);
+            border-radius: var(--radius-lg);
+            box-shadow: 0 32px 80px rgba(0, 0, 0, 0.45);
+            padding: clamp(24px, 5vw, 40px);
+            text-align: center;
+        }
+
+        .error-status {
+            display: inline-block;
+            margin-bottom: 16px;
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: #fff1f2;
+            border: 1px solid #fecdd3;
+            color: #8f1d2c;
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+        }
+
+        .error-card h1 {
+            margin: 0 0 12px;
+            font-size: clamp(24px, 5vw, 32px);
+        }
+
+        .error-card p {
+            margin: 0;
+            color: var(--text-secondary);
+            font-size: 16px;
+            line-height: 1.6;
+        }
+
+        .error-hint {
+            margin-top: 20px;
+            padding: 14px 16px;
+            border-radius: var(--radius-md);
+            background: var(--panel-muted);
+            border: 1px solid var(--panel-border);
+            color: var(--text-muted);
+            font-size: 14px;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+    <main class="error-shell">
+        <section class="error-card" role="alert">
+            <span class="error-status">{{ status_code }}</span>
+            <h1>{{ heading }}</h1>
+            <p>{{ message }}</p>
+            <div class="error-hint">Photos stay private to their session. Ask the booth attendant if you need help with your link.</div>
+        </section>
+    </main>
+</body>
+</html>

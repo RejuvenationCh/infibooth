@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PhotoBooth - Events</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
+    <style>
+        .events-stack {
+            display: grid;
+            gap: 20px;
+        }
+
+        .events-toolbar {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .create-form {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            padding: 20px;
+        }
+
+        .create-form .field {
+            flex: 1 1 260px;
+            min-width: 220px;
+        }
+
+        .create-form .field-input {
+            min-height: 48px;
+        }
+
+        .events-list {
+            display: grid;
+            gap: 16px;
+        }
+
+        .event-card {
+            padding: 20px;
+        }
+
+        .event-card-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .event-card-head h2 {
+            margin: 0 0 6px;
+            font-size: 22px;
+        }
+
+        .event-meta {
+            margin: 0;
+            color: var(--text-muted);
+            font-size: 13px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        .event-badge {
+            display: inline-block;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: #f0fdf4;
+            border: 1px solid #bbf7d0;
+            color: #166534;
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+
+        .event-settings {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 14px;
+            margin-top: 18px;
+        }
+
+        .event-settings .field-input {
+            min-height: 44px;
+        }
+
+        .event-checkbox {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-height: 44px;
+            padding: 0 12px;
+            border: 1px solid var(--panel-border);
+            border-radius: 10px;
+            background: var(--panel-muted);
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .event-checkbox input {
+            width: 20px;
+            height: 20px;
+            accent-color: var(--accent);
+        }
+
+        .event-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-top: 18px;
+            padding-top: 16px;
+            border-top: 1px solid #eeeeee;
+        }
+
+        .event-actions .btn {
+            min-height: 46px;
+        }
+
+        .empty-events {
+            padding: 32px;
+            text-align: center;
+            color: var(--text-secondary);
+        }
+
+        .empty-events h2 {
+            margin: 0 0 8px;
+            color: var(--text-primary);
+        }
+
+        @media (max-width: 640px) {
+            .event-actions .btn {
+                flex: 1 1 100%;
+            }
+        }
+    </style>
+</head>
+<body>
+    <main class="page-shell">
+        <div class="page-container">
+            <section class="page-hero">
+                <div>
+                    <span class="eyebrow">Administration</span>
+                    <h1>Events</h1>
+                    <p>Create and switch the active event. Each event keeps its own branding, settings and isolated guest sessions.</p>
+                </div>
+                <div class="actions">
+                    <a href="/admin" class="btn btn-ghost">Back to admin</a>
+                    <a href="/admin/logout" class="btn btn-secondary">Log out</a>
+                </div>
+            </section>
+
+            <div class="events-stack">
+                <div id="events-feedback" role="status" aria-live="polite"></div>
+
+                {% if error_message %}
+                <div class="status error">{{ error_message }}</div>
+                {% endif %}
+
+                {% if not events_available %}
+                <section class="panel empty-events">
+                    <h2>Event storage is not configured</h2>
+                    <p>The booth was started without an event data directory, so events cannot be managed here.</p>
+                </section>
+                {% else %}
+                <section class="panel">
+                    <form id="create-form" class="create-form">
+                        <div class="field">
+                            <label class="field-label" for="event-name">New event name</label>
+                            <input class="field-input" id="event-name" name="name" type="text" maxlength="120" placeholder="e.g. Summer party 2026" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary">Create event</button>
+                    </form>
+                </section>
+
+                <section class="events-list" aria-label="Events">
+                    {% for event in events %}
+                    <article class="panel event-card" data-event-id="{{ event.id }}">
+                        <div class="event-card-head">
+                            <div>
+                                <h2>{{ event.name }}</h2>
+                                <p class="event-meta">{{ event.id }}</p>
+                            </div>
+                            {% if event.id == active_event_id %}
+                            <span class="event-badge">Active event</span>
+                            {% endif %}
+                        </div>
+
+                        <div class="event-settings">
+                            <div class="field">
+                                <label class="field-label" for="branding-title-{{ loop.index }}">Branding title</label>
+                                <input class="field-input" id="branding-title-{{ loop.index }}" data-field="branding-title" type="text" maxlength="120" value="{{ event.branding.title if event.branding else '' }}">
+                            </div>
+                            <div class="field">
+                                <label class="field-label" for="accent-color-{{ loop.index }}">Accent color</label>
+                                <input class="field-input" id="accent-color-{{ loop.index }}" data-field="accent-color" type="text" maxlength="7" placeholder="#123456" value="{{ event.branding.accent_color if event.branding else '' }}">
+                            </div>
+                            <label class="event-checkbox">
+                                <input type="checkbox" data-field="share-enabled" {% if not event.settings or event.settings.share_enabled %}checked{% endif %}>
+                                <span>Sharing enabled</span>
+                            </label>
+                            <label class="event-checkbox">
+                                <input type="checkbox" data-field="public-gallery" {% if event.settings and event.settings.public_gallery %}checked{% endif %}>
+                                <span>Public gallery</span>
+                            </label>
+                        </div>
+
+                        <div class="event-actions">
+                            <button type="button" class="btn btn-primary" data-action="save">Save settings</button>
+                            <button type="button" class="btn btn-ghost" data-action="rename">Rename</button>
+                            <button type="button" class="btn btn-ghost" data-action="duplicate">Duplicate</button>
+                            {% if event.id != active_event_id %}
+                            <button type="button" class="btn btn-success" data-action="activate">Make active</button>
+                            {% endif %}
+                        </div>
+                    </article>
+                    {% else %}
+                    <section class="panel empty-events">
+                        <h2>No events yet</h2>
+                        <p>Create the first event to start capturing isolated guest sessions.</p>
+                    </section>
+                    {% endfor %}
+                </section>
+                {% endif %}
+            </div>
+        </div>
+    </main>
+
+    <script>
+        (function () {
+            const feedback = document.getElementById('events-feedback');
+
+            function setFeedback(message, kind) {
+                if (!feedback) return;
+                feedback.textContent = message || '';
+                feedback.className = kind === 'error' ? 'status error' : (kind === 'success' ? 'status success' : '');
+            }
+
+            async function api(path, options) {
+                const response = await fetch(path, Object.assign({
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' }
+                }, options || {}));
+                let data = {};
+                try {
+                    data = await response.json();
+                } catch (error) {
+                    data = {};
+                }
+                if (!response.ok) {
+                    throw new Error(data.error || 'The request failed.');
+                }
+                return data;
+            }
+
+            const createForm = document.getElementById('create-form');
+            if (createForm) {
+                createForm.addEventListener('submit', async function (event) {
+                    event.preventDefault();
+                    const nameInput = document.getElementById('event-name');
+                    const name = (nameInput.value || '').trim();
+                    if (!name) {
+                        setFeedback('Enter an event name first.', 'error');
+                        nameInput.focus();
+                        return;
+                    }
+                    const submit = createForm.querySelector('button[type="submit"]');
+                    submit.disabled = true;
+                    try {
+                        await api('/api/events', { method: 'POST', body: JSON.stringify({ name: name }) });
+                        window.location.reload();
+                    } catch (error) {
+                        setFeedback(error.message, 'error');
+                        submit.disabled = false;
+                    }
+                });
+            }
+
+            document.querySelectorAll('.event-card').forEach(function (card) {
+                const eventId = card.dataset.eventId;
+                if (!eventId) return;
+
+                const titleInput = card.querySelector('[data-field="branding-title"]');
+                const accentInput = card.querySelector('[data-field="accent-color"]');
+                const shareInput = card.querySelector('[data-field="share-enabled"]');
+                const publicInput = card.querySelector('[data-field="public-gallery"]');
+
+                async function loadEvent() {
+                    const data = await api('/api/events/' + encodeURIComponent(eventId));
+                    return data.event;
+                }
+
+                async function saveEvent(event) {
+                    await api('/api/events/' + encodeURIComponent(eventId), {
+                        method: 'PUT',
+                        body: JSON.stringify(event)
+                    });
+                    window.location.reload();
+                }
+
+                function bind(action, handler) {
+                    const button = card.querySelector('[data-action="' + action + '"]');
+                    if (button) button.addEventListener('click', handler);
+                }
+
+                bind('save', async function () {
+                    setFeedback('Saving event...', '');
+                    try {
+                        const event = await loadEvent();
+                        event.settings = event.settings || {};
+                        event.settings.share_enabled = !!(shareInput && shareInput.checked);
+                        event.settings.public_gallery = !!(publicInput && publicInput.checked);
+                        event.branding = event.branding || {};
+                        event.branding.title = titleInput ? titleInput.value.trim() : (event.branding.title || '');
+                        event.branding.accent_color = accentInput ? accentInput.value.trim() : (event.branding.accent_color || '');
+                        await saveEvent(event);
+                    } catch (error) {
+                        setFeedback(error.message, 'error');
+                    }
+                });
+
+                bind('rename', async function () {
+                    const currentName = card.querySelector('h2').textContent.trim();
+                    const newName = window.prompt('New event name', currentName);
+                    if (newName === null) return;
+                    setFeedback('Renaming event...', '');
+                    try {
+                        const event = await loadEvent();
+                        event.name = newName.trim();
+                        await saveEvent(event);
+                    } catch (error) {
+                        setFeedback(error.message, 'error');
+                    }
+                });
+
+                bind('duplicate', async function () {
+                    setFeedback('Duplicating event...', '');
+                    try {
+                        await api('/api/events/' + encodeURIComponent(eventId) + '/duplicate', {
+                            method: 'POST',
+                            body: JSON.stringify({})
+                        });
+                        window.location.reload();
+                    } catch (error) {
+                        setFeedback(error.message, 'error');
+                    }
+                });
+
+                bind('activate', async function () {
+                    setFeedback('Activating event...', '');
+                    try {
+                        await api('/api/events/' + encodeURIComponent(eventId) + '/activate', {
+                            method: 'POST',
+                            body: JSON.stringify({})
+                        });
+                        window.location.reload();
+                    } catch (error) {
+                        setFeedback(error.message, 'error');
+                    }
+                });
+            });
+        })();
+    </script>
+</body>
+</html>

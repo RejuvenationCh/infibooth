@@ -52,8 +52,11 @@ x-integration:
         token_ttl_seconds: int
   token_resolution:
     rules: |
-      1. token = guest_access.resolve(raw_token). None => unknown/expired/revoked
-         token: 404 page or JSON, zero event/session/photo data.
+      1. token = guest_access.resolve(raw_token). None => the token is not an
+         active grant. Classify without reading session data via
+         guest_access.status(raw_token): 'expired' or 'revoked' => 410 generic
+         page/JSON; 'unknown' (or a malformed token) => 404. Zero
+         event/session/photo data is rendered in either case.
       2. session = sessions_store.find(resolved['session_id']). None => 404.
       3. session.event_id must equal resolved['event_id'], else 404.
       4. session.status == 'abandoned' => 410; session.data['share']['revoked']
@@ -118,8 +121,9 @@ paths:
         explicit unavailable label).
         200 processing: token/session valid but no primary output yet; honest
         "processing" state, never a broken image.
-        404: unknown/expired/revoked token; generic page with zero session data.
-        410: token resolves but session is abandoned or manifest share revoked.
+        404: unknown or malformed token; generic page with zero session data.
+        410: expired/revoked token, or a resolved session that is abandoned or
+        whose manifest share is revoked.
         The page renders only this session's frozen event branding
         (session.event_snapshot['branding']) and may include token-scoped URLs
         only. Never emit filesystem paths, event/session UUIDs, other sessions,
@@ -133,8 +137,8 @@ paths:
           content:
             text/html:
               schema: { type: string }
-        '404': { description: 'Unknown/expired/revoked token (generic page)' }
-        '410': { description: 'Resolved token but abandoned/revoked session (generic page)' }
+        '404': { description: 'Unknown/malformed token (generic page)' }
+        '410': { description: 'Expired/revoked token, or resolved session abandoned/share revoked (generic page)' }
 
   /s/{token}/photo:
     get:
@@ -534,12 +538,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     NotFound:
-      description: 'Missing or unknown record/token/file (code: not_found)'
+      description: 'Missing record, unknown/malformed token or file (code: not_found)'
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Gone:
-      description: 'Resolved but abandoned/revoked session (code: gone)'
+      description: 'Expired/revoked token, or resolved session that is abandoned/share-revoked (code: gone)'
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

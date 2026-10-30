@@ -6,9 +6,12 @@ import os
 import re
 import shutil
 import threading
+import time
 import zipfile
+from collections import deque
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 from flask import Flask, jsonify, request, send_file, render_template, redirect, session
 from werkzeug.serving import make_server
 from kivy.logger import Logger
@@ -21,6 +24,17 @@ class WebServer:
     SESSION_PATTERN = re.compile(r'^\d{8}_\d{6}$')
     IMAGE_FILENAME_PATTERN = re.compile(r'^(?:collage|capture-\d+)\.jpg$', re.IGNORECASE)
     LOG_FILENAME_PATTERN = re.compile(r'^[A-Za-z0-9._-]+$')
+    GUEST_TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{16,64}$')
+    EVENT_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
+    GUEST_EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$')
+    GUEST_PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
+    GUEST_ACCENT_DEFAULT = '#007bff'
+    GUEST_ACCENT_PATTERN = re.compile(r'^#[0-9A-Fa-f]{6}$')
+    GUEST_LOGO_PATTERN = re.compile(r'^[A-Za-z0-9._-]{1,120}$')
+    GUEST_EMAIL_RATE_LIMIT_MAX = 3
+    GUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS = 60
+    EVENT_NAME_MAX_LENGTH = 120
+    BRANDING_TEXT_MAX_LENGTH = 120
     START_SCREEN_BACKGROUND_UPLOAD_FIELD = 'startscreen_background_upload'
     START_SCREEN_BACKGROUND_REMOVE_FIELD = 'startscreen_background_remove'
     DELETE_ALL_PASSWORD_FIELD = 'delete_all_password'
@@ -163,14 +177,38 @@ class WebServer:
         },
     )
     
-    def __init__(self, save_directory, host='0.0.0.0', port=5000, admin_password=None, stats_store=None, restart_callback=None):
+    def __init__(
+        self,
+        save_directory,
+        host='0.0.0.0',
+        port=5000,
+        admin_password=None,
+        stats_store=None,
+        restart_callback=None,
+        events_store=None,
+        sessions_store=None,
+        guest_access=None,
+        outbox=None,
+        delivery_worker=None,
+        sharing_config=None,
+        public_gallery=None,
+    ):
         self.save_directory = save_directory
         self.host = host
         self.port = port
         self.admin_password = admin_password.strip() if isinstance(admin_password, str) and admin_password.strip() else None
         self.stats_store = stats_store
         self.restart_callback = restart_callback
+        self.events_store = events_store
+        self.sessions_store = sessions_store
+        self.guest_access = guest_access
+        self.outbox = outbox
+        self.delivery_worker = delivery_worker
+        self.sharing_config = sharing_config
         self.config = Config()
+        self.public_gallery = self._resolve_public_gallery(public_gallery)
+        self._guest_email_attempts = {}
+        self._guest_email_lock = threading.Lock()
         self.i18n = I18n(self.config.get_language())
         self.project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.web_directory = os.path.join(self.project_root, 'web')
@@ -907,6 +945,533 @@ class WebServer:
             success_message=success_message,
         )
 
+    # ------------------------------------------------------------------
+    # Sharing / guest access helpers (Phase H1)
+    # ------------------------------------------------------------------
+
+    def _sharing_config_value(self, name, default=None):
+        """Read one injected sharing setting, falling back to config.ini getters."""
+        config = self.sharing_config
+        if config is not None:
+            value = None
+            if isinstance(config, dict):
+                value = config.get(name)
+            else:
+                getter = getattr(config, 'get', None)
+                if callable(getter):
+                    try:
+                        value = getter(name)
+                    except Exception:
+                        value = None
+                if value is None:
+                    value = getattr(config, name, None)
+            if value is not None:
+                return value
+
+        fallback_getters = {
+            'public_gallery': 'get_public_gallery',
+            'base_url': 'get_share_base_url',
+            'email_enabled': 'get_email_enabled',
+            'whatsapp_enabled': 'get_whatsapp_enabled',
+        }
+        getter_name = fallback_getters.get(name)
+        if getter_name and hasattr(self.config, getter_name):
+            try:
+                return getattr(self.config, getter_name)()
+            except Exception:
+                return default
+        return default
+
+    def _resolve_public_gallery(self, public_gallery):
+        if public_gallery is not None:
+            return bool(public_gallery)
+        return bool(self._sharing_config_value('public_gallery', False))
+
+    def _is_public_gallery_enabled(self):
+        return bool(getattr(self, 'public_gallery', False))
+
+    def _normalize_share_base(self, value):
+        """Return a validated absolute http(s) base URL without trailing slash."""
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        if not value or len(value) > 500:
+            return None
+        if any(ord(character) < 32 or character.isspace() for character in value):
+            return None
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return None
+        if parsed.scheme not in ('http', 'https'):
+            return None
+        if not parsed.hostname:
+            return None
+        if parsed.username or parsed.password:
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        netloc_pattern = re.compile(r'^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$')
+        if not netloc_pattern.fullmatch(parsed.netloc):
+            return None
+        return value.rstrip('/')
+
+    def _configured_share_base(self):
+        """Configured public/LAN base URL used for guest links (or None)."""
+        for key in ('base_url', 'public_base_url', 'share_base_url'):
+            value = self._sharing_config_value(key, None)
+            if value:
+                return self._normalize_share_base(value)
+        return None
+
+    def _email_adapter(self):
+        worker = self.delivery_worker
+        if worker is None:
+            return None
+        adapters = getattr(worker, 'adapters', None)
+        if isinstance(adapters, dict):
+            return adapters.get('email')
+        getter = getattr(worker, 'get_adapter', None)
+        if callable(getter):
+            try:
+                return getter('email')
+            except Exception:
+                return None
+        return getattr(worker, 'email_adapter', None)
+
+    def _email_configured(self):
+        """Honest email availability: durable outbox + configured adapter."""
+        if self.outbox is None:
+            return False
+        if not bool(self._sharing_config_value('email_enabled', False)):
+            return False
+        adapter = self._email_adapter()
+        if adapter is not None:
+            available = getattr(adapter, 'available', None)
+            if callable(available):
+                try:
+                    return bool(available())
+                except Exception:
+                    return False
+        return True
+
+    def _whatsapp_configured(self):
+        if not bool(self._sharing_config_value('whatsapp_enabled', True)):
+            return False
+        return self._configured_share_base() is not None
+
+    def _session_status(self, session):
+        status = getattr(session, 'status', None)
+        if isinstance(status, str) and status:
+            return status
+        data = getattr(session, 'data', None)
+        if isinstance(data, dict):
+            status = data.get('status')
+            if isinstance(status, str) and status:
+                return status
+        return 'completed'
+
+    def _session_event_snapshot(self, session):
+        data = getattr(session, 'data', None)
+        snapshot = data.get('event_snapshot') if isinstance(data, dict) else None
+        if not isinstance(snapshot, dict):
+            snapshot = getattr(session, 'event_snapshot', None)
+        return snapshot if isinstance(snapshot, dict) else {}
+
+    def _safe_output_path(self, session_directory, relative_path):
+        """Resolve a manifest output path strictly inside <session>/outputs."""
+        if not isinstance(relative_path, str) or not relative_path:
+            return None
+        try:
+            candidate = Path(relative_path)
+        except Exception:
+            return None
+        if candidate.is_absolute():
+            return None
+        try:
+            outputs_directory = (Path(session_directory) / 'outputs').resolve()
+            resolved = (Path(session_directory) / candidate).resolve()
+        except Exception:
+            return None
+        if resolved != outputs_directory and outputs_directory not in resolved.parents:
+            return None
+        if resolved.suffix.lower() not in self.GUEST_PHOTO_EXTENSIONS:
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+
+    def _session_rendered_output(self, session):
+        """Return the session's primary rendered output Path, or None."""
+        directory = getattr(session, 'directory', None)
+        if directory is None:
+            return None
+        try:
+            directory = Path(directory).resolve()
+        except Exception:
+            return None
+        data = getattr(session, 'data', None)
+        entries = data.get('outputs') if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return None
+
+        chosen = None
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get('kind') == 'collage':
+                chosen = entry
+        if chosen is None:
+            for entry in reversed(entries):
+                if isinstance(entry, dict):
+                    chosen = entry
+                    break
+        if chosen is None:
+            return None
+
+        relative_path = chosen.get('path')
+        resolver = getattr(session, 'resolve', None)
+        if callable(resolver):
+            try:
+                resolved = resolver(relative_path)
+            except ValueError:
+                raise
+            except Exception:
+                return None
+            if resolved is None:
+                return None
+            try:
+                resolved_path = Path(resolved)
+                if not resolved_path.is_absolute():
+                    resolved_path = directory / resolved_path
+                resolved = resolved_path.resolve()
+            except Exception:
+                return None
+        else:
+            resolved = self._safe_output_path(directory, relative_path)
+            if resolved is None:
+                return None
+
+        try:
+            outputs_directory = (directory / 'outputs').resolve()
+        except Exception:
+            return None
+        if resolved != outputs_directory and outputs_directory not in resolved.parents:
+            return None
+        if resolved.suffix.lower() not in self.GUEST_PHOTO_EXTENSIONS:
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
+
+    def _guest_token_status(self, token):
+        status_method = getattr(self.guest_access, 'status', None)
+        if not callable(status_method):
+            return 'unknown'
+        try:
+            status = status_method(token)
+        except Exception:
+            return 'unknown'
+        if status in ('expired', 'revoked'):
+            return status
+        return 'unknown'
+
+    def _unknown_guest_resolution(self, state='unknown'):
+        return {
+            'state': state,
+            'record': None,
+            'session': None,
+            'output': None,
+            'snapshot': {},
+            'event_id': None,
+        }
+
+    def _resolve_guest_token(self, token):
+        """Resolve an opaque guest token to a safe state + rendered output.
+
+        Never raises: any store failure becomes a generic 404 state so guest
+        responses cannot leak exception details or session data.
+        """
+        if not isinstance(token, str) or not self.GUEST_TOKEN_PATTERN.fullmatch(token):
+            return self._unknown_guest_resolution()
+        if self.guest_access is None:
+            return self._unknown_guest_resolution('unavailable')
+
+        try:
+            record = self.guest_access.resolve(token)
+        except Exception as exc:
+            Logger.error(f'WebServer: Guest token resolution failed: {exc}')
+            return self._unknown_guest_resolution()
+
+        if not isinstance(record, dict):
+            # Optional richer classification: expired/revoked links are 410,
+            # unknown/malformed tokens stay a generic 404.
+            status = self._guest_token_status(token)
+            if status in ('expired', 'revoked'):
+                return self._unknown_guest_resolution(status)
+            return self._unknown_guest_resolution()
+
+        session_id = record.get('session_id')
+        event_id = record.get('event_id')
+        if not isinstance(session_id, str) or not session_id:
+            return self._unknown_guest_resolution()
+        if self.sessions_store is None:
+            return self._unknown_guest_resolution('unavailable')
+
+        try:
+            session = self.sessions_store.find(session_id)
+        except Exception as exc:
+            Logger.error(f'WebServer: Guest session lookup failed: {exc}')
+            return self._unknown_guest_resolution()
+        if session is None:
+            return self._unknown_guest_resolution()
+
+        session_event_id = getattr(session, 'event_id', None)
+        if event_id and session_event_id and event_id != session_event_id:
+            return self._unknown_guest_resolution()
+
+        snapshot = self._session_event_snapshot(session)
+        data = getattr(session, 'data', None)
+        share = data.get('share') if isinstance(data, dict) else None
+        share_revoked = isinstance(share, dict) and share.get('revoked') is True
+        abandoned = self._session_status(session) == 'abandoned' or share_revoked
+        try:
+            output = None if abandoned else self._session_rendered_output(session)
+        except ValueError:
+            # A manifest path that escapes the session directory is a 404.
+            return self._unknown_guest_resolution()
+
+        if abandoned:
+            state = 'revoked'
+        elif output is None:
+            state = 'processing'
+        else:
+            state = 'ok'
+
+        return {
+            'state': state,
+            'record': record,
+            'session': session,
+            'output': output,
+            'snapshot': snapshot,
+            'event_id': session_event_id or event_id,
+        }
+
+    def _safe_branding_text(self, value):
+        if not isinstance(value, str):
+            return ''
+        cleaned = ''.join(character for character in value if ord(character) >= 32).strip()
+        return cleaned[:self.BRANDING_TEXT_MAX_LENGTH]
+
+    def _format_guest_expiry(self, record):
+        if not isinstance(record, dict):
+            return ''
+        value = record.get('expires_at')
+        if not isinstance(value, str) or not value:
+            return ''
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except ValueError:
+            return ''
+        return parsed.strftime('%Y-%m-%d %H:%M')
+
+    def _guest_page_context(self, token, resolution):
+        snapshot = resolution['snapshot']
+        branding = snapshot.get('branding') if isinstance(snapshot.get('branding'), dict) else {}
+        event_name = self._safe_branding_text(snapshot.get('name'))
+        title = (
+            self._safe_branding_text(branding.get('title'))
+            or event_name
+            or 'Your PhotoBooth photo'
+        )
+        accent_color = branding.get('accent_color')
+        if not isinstance(accent_color, str) or not self.GUEST_ACCENT_PATTERN.fullmatch(accent_color):
+            accent_color = self.GUEST_ACCENT_DEFAULT
+
+        return {
+            'token': token,
+            'event_title': title,
+            'event_subtitle': self._safe_branding_text(branding.get('subtitle')),
+            'event_name': event_name,
+            'accent_color': accent_color,
+            'status': resolution['state'],
+            'photo_url': f'/s/{token}/photo',
+            'download_url': f'/s/{token}/download',
+            'whatsapp_url': f'/s/{token}/whatsapp',
+            'whatsapp_available': self._whatsapp_configured(),
+            'email_configured': self._email_configured(),
+            'expires_display': self._format_guest_expiry(resolution['record']),
+        }
+
+    def _render_guest_error(self, status_code, heading, message):
+        return render_template(
+            'guest/link_error.html',
+            status_code=status_code,
+            heading=heading,
+            message=message,
+        ), status_code
+
+    def _guest_asset_error(self, state):
+        if state in ('expired', 'revoked'):
+            return 'This photo link is no longer valid.', 410
+        if state == 'processing':
+            return 'This photo is still processing. Try again in a moment.', 404
+        return 'Not found', 404
+
+    def _guest_mimetype(self, output_path):
+        if Path(output_path).suffix.lower() == '.png':
+            return 'image/png'
+        return 'image/jpeg'
+
+    def _guest_download_name(self, session_id):
+        safe_id = re.sub(r'[^A-Za-z0-9]', '', str(session_id or ''))[:8] or 'photo'
+        return f'photobooth_{safe_id}.jpg'
+
+    def _validate_guest_email(self, value):
+        if not isinstance(value, str):
+            return 'A valid email address is required.'
+        email = value.strip()
+        if not email:
+            return 'A valid email address is required.'
+        if len(email) > 254:
+            return 'That email address is too long.'
+        if any(ord(character) < 32 for character in email):
+            return 'That email address contains invalid characters.'
+        if not self.GUEST_EMAIL_PATTERN.fullmatch(email):
+            return 'Enter a valid email address, for example guest@example.com.'
+        return None
+
+    def _guest_email_value(self):
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict):
+            return payload.get('email')
+        return request.form.get('email')
+
+    def _guest_email_retry_after(self, token):
+        """Return 0 when the request is accepted, else seconds until retry."""
+        now = time.monotonic()
+        with self._guest_email_lock:
+            if len(self._guest_email_attempts) > 500:
+                expired_tokens = [
+                    key for key, attempts in self._guest_email_attempts.items()
+                    if not attempts or now - attempts[-1] > self.GUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS
+                ]
+                for key in expired_tokens:
+                    self._guest_email_attempts.pop(key, None)
+            attempts = self._guest_email_attempts.setdefault(token, deque())
+            while attempts and now - attempts[0] > self.GUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS:
+                attempts.popleft()
+            if len(attempts) >= self.GUEST_EMAIL_RATE_LIMIT_MAX:
+                retry_after = int(self.GUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS - (now - attempts[0])) + 1
+                return max(1, retry_after)
+            attempts.append(now)
+            return 0
+
+    def _whatsapp_handoff_url(self, link, event_title=''):
+        message = f'{event_title}: your photo is ready: {link}' if event_title else f'Your PhotoBooth photo is ready: {link}'
+        return 'https://wa.me/?text=' + quote(message, safe='')
+
+    def _is_same_origin_request(self):
+        candidate = request.headers.get('Origin') or request.headers.get('Referer')
+        if not candidate:
+            return True
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            return False
+        if not parsed.netloc:
+            return False
+        return parsed.netloc.lower() == (request.host or '').lower()
+
+    def _reject_cross_origin(self):
+        if self._is_same_origin_request():
+            return None
+        return jsonify({'error': 'Cross-origin request rejected.', 'code': 'forbidden_origin'}), 403
+
+    def _require_admin_api_auth(self):
+        if self._is_admin_authenticated():
+            return None
+        return jsonify({'error': 'Admin authentication required.', 'code': 'unauthorized'}), 401
+
+    def _api_error(self, message, code, status_code):
+        return jsonify({'error': message, 'code': code}), status_code
+
+    def _is_valid_event_id(self, value):
+        try:
+            from libs.events import is_valid_event_id
+        except Exception:
+            is_valid_event_id = None
+        if callable(is_valid_event_id):
+            try:
+                return bool(is_valid_event_id(value))
+            except Exception:
+                return False
+        return isinstance(value, str) and bool(self.EVENT_ID_PATTERN.fullmatch(value))
+
+    def _validate_event_name(self, value):
+        if not isinstance(value, str):
+            return None, 'Event name must be a string.'
+        name = value.strip()
+        if not name:
+            return None, 'Event name is required.'
+        if len(name) > self.EVENT_NAME_MAX_LENGTH:
+            return None, f'Event name must be {self.EVENT_NAME_MAX_LENGTH} characters or fewer.'
+        if any(ord(character) < 32 for character in name):
+            return None, 'Event name contains invalid control characters.'
+        return name, None
+
+    def _validate_event_settings(self, value):
+        if value is None:
+            return None, None
+        if not isinstance(value, dict):
+            return None, 'Event settings must be an object.'
+        settings = dict(value)
+        if 'countdown' in settings:
+            countdown = settings['countdown']
+            if isinstance(countdown, bool) or not isinstance(countdown, int) or not 0 <= countdown <= 60:
+                return None, 'Event countdown must be a whole number between 0 and 60.'
+        for option in ('filters', 'share_enabled', 'print_enabled', 'public_gallery'):
+            if option in settings and not isinstance(settings[option], bool):
+                return None, f'Event setting {option} must be true or false.'
+        if 'templates' in settings:
+            templates = settings['templates']
+            if (
+                not isinstance(templates, list)
+                or len(templates) > 50
+                or not all(isinstance(item, str) and len(item) <= 120 for item in templates)
+            ):
+                return None, 'Event templates must be a list of template file names.'
+        return settings, None
+
+    def _validate_event_branding(self, value):
+        if value is None:
+            return None, None
+        if not isinstance(value, dict):
+            return None, 'Event branding must be an object.'
+        branding = dict(value)
+        for key in ('title', 'subtitle'):
+            if key in branding:
+                text = branding[key]
+                if not isinstance(text, str):
+                    return None, f'Branding {key} must be a string.'
+                if len(text) > self.BRANDING_TEXT_MAX_LENGTH:
+                    return None, f'Branding {key} must be {self.BRANDING_TEXT_MAX_LENGTH} characters or fewer.'
+                if any(ord(character) < 32 for character in text):
+                    return None, f'Branding {key} contains invalid control characters.'
+        if 'accent_color' in branding:
+            accent = branding['accent_color']
+            if not isinstance(accent, str) or (accent and not self.GUEST_ACCENT_PATTERN.fullmatch(accent)):
+                return None, 'Branding accent color must be a hex value such as #123456.'
+        if 'logo' in branding:
+            logo = branding['logo']
+            if not isinstance(logo, str) or (logo and not self.GUEST_LOGO_PATTERN.fullmatch(logo)):
+                return None, 'Branding logo must be a simple asset filename.'
+        return branding, None
+
+    def _require_gallery_access(self):
+        """Legacy gallery routes are admin-only unless PUBLIC_GALLERY is enabled."""
+        if self._is_public_gallery_enabled():
+            return None
+        return self._require_admin_auth()
+
     def _setup_routes(self):
         """Setup Flask routes."""
 
@@ -1066,6 +1631,10 @@ class WebServer:
         @self.app.route('/')
         def index():
             """Main page - show gallery."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             collages = self._get_all_collages()
             
             if not collages:
@@ -1078,6 +1647,10 @@ class WebServer:
         @self.app.route('/gallery')
         def gallery():
             """Gallery view with all collages."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             if self.stats_store is not None:
                 self.stats_store.track_event('gallery_view')
             collages = self._get_all_collages()
@@ -1090,6 +1663,10 @@ class WebServer:
         @self.app.route('/collage/<session>')
         def view_collage(session):
             """View a single collage fullscreen."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             collage_path = self._get_safe_photo_path(session, 'collage.jpg')
             
             if collage_path is None:
@@ -1103,6 +1680,10 @@ class WebServer:
         @self.app.route('/image/<session>/<filename>')
         def serve_image(session, filename):
             """Serve an image file."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             image_path = self._get_safe_photo_path(session, filename)
             
             if image_path is None:
@@ -1115,6 +1696,10 @@ class WebServer:
         @self.app.route('/download/<session>/<filename>')
         def download_image(session, filename):
             """Download an image file."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             image_path = self._get_safe_photo_path(session, filename)
             
             if image_path is None:
@@ -1132,6 +1717,10 @@ class WebServer:
         @self.app.route('/download/all-photos')
         def download_all_photos():
             """Download all photos as a ZIP archive."""
+            gallery_redirect = self._require_gallery_access()
+            if gallery_redirect is not None:
+                return gallery_redirect
+
             photos = self._get_all_downloadable_photos()
 
             if not photos:
@@ -1336,6 +1925,422 @@ class WebServer:
                 stats=stats,
             )
         
+        # ------------------------------------------------------------------
+        # Guest sharing routes (token-scoped, always public)
+        # ------------------------------------------------------------------
+
+        @self.app.route('/s/<token>')
+        def guest_share_page(token):
+            """Branded guest share page for one opaque session token."""
+            resolution = self._resolve_guest_token(token)
+            state = resolution['state']
+            if state in ('unknown', 'unavailable'):
+                return self._render_guest_error(
+                    404,
+                    'Link not found',
+                    'This photo link is not valid. Check the QR code or ask the booth attendant for a new link.',
+                )
+            if state in ('expired', 'revoked'):
+                return self._render_guest_error(
+                    410,
+                    'Link no longer valid',
+                    'This photo link has expired or was revoked. Ask the booth attendant for a new link.',
+                )
+
+            context = self._guest_page_context(token, resolution)
+            return render_template('guest/share.html', **context)
+
+        @self.app.route('/s/<token>/photo')
+        def guest_share_photo(token):
+            """Serve only the resolved session's rendered output."""
+            resolution = self._resolve_guest_token(token)
+            if resolution['state'] != 'ok':
+                message, status_code = self._guest_asset_error(resolution['state'])
+                return message, status_code
+
+            output_path = resolution['output']
+            response = send_file(
+                str(output_path),
+                mimetype=self._guest_mimetype(output_path),
+                download_name=self._guest_download_name(resolution['session'].id),
+            )
+            response.headers['Content-Disposition'] = 'inline'
+            response.headers['Cache-Control'] = 'no-store, private'
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+
+            if self.stats_store is not None:
+                self.stats_store.track_event('image_view')
+            return response
+
+        @self.app.route('/s/<token>/download')
+        def guest_share_download(token):
+            """Download the rendered output as an attachment (no path leak)."""
+            resolution = self._resolve_guest_token(token)
+            if resolution['state'] != 'ok':
+                message, status_code = self._guest_asset_error(resolution['state'])
+                return message, status_code
+
+            output_path = resolution['output']
+            response = send_file(
+                str(output_path),
+                mimetype=self._guest_mimetype(output_path),
+                as_attachment=True,
+                download_name=self._guest_download_name(resolution['session'].id),
+            )
+            response.headers['Cache-Control'] = 'no-store, private'
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+
+            if self.stats_store is not None:
+                self.stats_store.track_event('download')
+            return response
+
+        @self.app.route('/s/<token>/email', methods=['POST'])
+        def guest_share_email(token):
+            """Queue a durable email delivery for the rendered output."""
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+
+            resolution = self._resolve_guest_token(token)
+            state = resolution['state']
+            if state == 'processing':
+                return self._api_error('This photo is still processing.', 'processing', 409)
+            if state in ('expired', 'revoked'):
+                return self._api_error('This photo link is no longer valid.', 'gone', 410)
+            if state != 'ok':
+                return self._api_error('Photo link is not available.', 'not_found', 404)
+
+            json_payload = request.get_json(silent=True)
+            if isinstance(json_payload, dict) and set(json_payload) - {'email'}:
+                return self._api_error('Unexpected email request field.', 'invalid_email', 400)
+            email = self._guest_email_value()
+            email_error = self._validate_guest_email(email)
+            if email_error is not None:
+                return self._api_error(email_error, 'invalid_email', 400)
+            email = email.strip()
+
+            if not self._email_configured():
+                return jsonify({'state': 'not_configured'})
+
+            retry_after = self._guest_email_retry_after(token)
+            if retry_after:
+                response = jsonify({
+                    'error': 'Too many email requests for this photo. Try again later.',
+                    'code': 'rate_limited',
+                })
+                response.headers['Retry-After'] = str(retry_after)
+                return response, 429
+
+            try:
+                job = self.outbox.enqueue(
+                    'email',
+                    resolution['session'].id,
+                    str(resolution['output']),
+                    recipient=email,
+                    session_token=token,
+                    event_id=resolution['event_id'],
+                )
+            except Exception as exc:
+                Logger.error(f'WebServer: Guest email enqueue failed: {exc}')
+                return self._api_error('Unable to queue email delivery.', 'enqueue_failed', 500)
+
+            job_id = job.get('id') if isinstance(job, dict) else None
+            return jsonify({'state': 'queued', 'job_id': job_id}), 202
+
+        @self.app.route('/s/<token>/whatsapp')
+        def guest_share_whatsapp(token):
+            """Guest-initiated WhatsApp handoff (never an automatic delivery)."""
+            resolution = self._resolve_guest_token(token)
+            state = resolution['state']
+            if state in ('unknown', 'unavailable'):
+                return self._render_guest_error(
+                    404,
+                    'Link not found',
+                    'This photo link is not valid. Check the QR code or ask the booth attendant.',
+                )
+            if state in ('expired', 'revoked'):
+                return self._render_guest_error(
+                    410,
+                    'Link no longer valid',
+                    'This photo link has expired or was revoked. Ask the booth attendant for a new link.',
+                )
+            if state == 'processing':
+                return self._render_guest_error(
+                    200,
+                    'Photo not ready',
+                    'This photo is still processing. Try again in a moment.',
+                )
+            if not bool(self._sharing_config_value('whatsapp_enabled', True)):
+                return self._render_guest_error(
+                    200,
+                    'WhatsApp sharing unavailable',
+                    'WhatsApp handoff is disabled on this booth.',
+                )
+
+            share_base = self._configured_share_base()
+            if share_base is None:
+                return self._render_guest_error(
+                    200,
+                    'WhatsApp sharing unavailable',
+                    'A public share link is not configured on this booth, so WhatsApp handoff is unavailable. '
+                    'Use the download button instead.',
+                )
+
+            context = self._guest_page_context(token, resolution)
+            link = f'{share_base}/s/{token}'
+            return redirect(self._whatsapp_handoff_url(link, context['event_title']), code=302)
+
+        # ------------------------------------------------------------------
+        # Operator event routes (existing admin session required)
+        # ------------------------------------------------------------------
+
+        @self.app.route('/admin/events')
+        def admin_events_page():
+            """Operator event management page."""
+            auth_redirect = self._require_admin_auth()
+            if auth_redirect is not None:
+                return auth_redirect
+
+            events = []
+            active_event_id = None
+            error_message = None
+            events_available = self.events_store is not None
+            if events_available:
+                try:
+                    events = self.events_store.list_events()
+                    active_event_id = self.events_store.get_active_event_id()
+                except Exception as exc:
+                    Logger.error(f'WebServer: Error loading events: {exc}')
+                    error_message = 'Unable to load events.'
+
+            return render_template(
+                'admin/events.html',
+                events=events,
+                active_event_id=active_event_id,
+                events_available=events_available,
+                error_message=error_message,
+                admin_enabled=self.admin_password is not None,
+            )
+
+        @self.app.route('/api/events', methods=['GET'])
+        def list_events():
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+            try:
+                events = self.events_store.list_events()
+                active_event_id = self.events_store.get_active_event_id()
+            except Exception as exc:
+                Logger.error(f'WebServer: Error listing events: {exc}')
+                return self._api_error('Unable to load events.', 'events_error', 500)
+            return jsonify({
+                'events': events,
+                'active_event_id': active_event_id,
+            })
+
+        @self.app.route('/api/events', methods=['POST'])
+        def create_event():
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict):
+                return self._api_error('Invalid JSON payload.', 'invalid_json', 400)
+            unknown_fields = sorted(set(payload) - {'name', 'settings', 'branding'})
+            if unknown_fields:
+                return self._api_error('Unknown event field.', 'invalid_event', 400)
+
+            name, name_error = self._validate_event_name(payload.get('name'))
+            if name_error is not None:
+                return self._api_error(name_error, 'invalid_event', 400)
+            settings, settings_error = self._validate_event_settings(payload.get('settings'))
+            if settings_error is not None:
+                return self._api_error(settings_error, 'invalid_event', 400)
+            branding, branding_error = self._validate_event_branding(payload.get('branding'))
+            if branding_error is not None:
+                return self._api_error(branding_error, 'invalid_event', 400)
+
+            try:
+                event = self.events_store.create_event(name, settings=settings, branding=branding)
+            except ValueError as exc:
+                Logger.error(f'WebServer: Event creation rejected: {exc}')
+                return self._api_error('Invalid event data.', 'invalid_event', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error creating event: {exc}')
+                return self._api_error('Unable to create event.', 'events_error', 500)
+            return jsonify({'event': event}), 201
+
+        @self.app.route('/api/events/<event_id>', methods=['GET'])
+        def get_event(event_id):
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            if not self._is_valid_event_id(event_id):
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+            try:
+                event = self.events_store.get_event(event_id)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError:
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error loading event: {exc}')
+                return self._api_error('Unable to load event.', 'events_error', 500)
+            return jsonify({'event': event})
+
+        @self.app.route('/api/events/<event_id>', methods=['PUT'])
+        def update_event(event_id):
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+            if not self._is_valid_event_id(event_id):
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+
+            try:
+                event = self.events_store.get_event(event_id)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError:
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error loading event: {exc}')
+                return self._api_error('Unable to load event.', 'events_error', 500)
+
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict):
+                return self._api_error('Invalid JSON payload.', 'invalid_json', 400)
+
+            managed_fields = {'id', 'schema_version', 'created_at', 'updated_at'}
+            updatable_fields = {'name', 'settings', 'branding', 'assets'}
+            unknown_fields = sorted(set(payload) - managed_fields - updatable_fields)
+            if unknown_fields:
+                return self._api_error('Unknown event field.', 'invalid_event', 400)
+
+            updated_event = dict(event)
+            if 'name' in payload:
+                name, name_error = self._validate_event_name(payload.get('name'))
+                if name_error is not None:
+                    return self._api_error(name_error, 'invalid_event', 400)
+                updated_event['name'] = name
+            if 'settings' in payload:
+                settings, settings_error = self._validate_event_settings(payload.get('settings'))
+                if settings_error is not None:
+                    return self._api_error(settings_error, 'invalid_event', 400)
+                updated_event['settings'] = settings
+            if 'branding' in payload:
+                branding, branding_error = self._validate_event_branding(payload.get('branding'))
+                if branding_error is not None:
+                    return self._api_error(branding_error, 'invalid_event', 400)
+                updated_event['branding'] = branding
+            if 'assets' in payload:
+                assets = payload.get('assets')
+                if not isinstance(assets, dict) or not all(
+                    isinstance(key, str) and isinstance(value, str) for key, value in assets.items()
+                ):
+                    return self._api_error('Event assets must be an object of names to paths.', 'invalid_event', 400)
+                updated_event['assets'] = dict(assets)
+
+            try:
+                saved_event = self.events_store.save_event(updated_event)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError as exc:
+                Logger.error(f'WebServer: Event update rejected: {exc}')
+                return self._api_error('Invalid event data.', 'invalid_event', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error saving event: {exc}')
+                return self._api_error('Unable to save event.', 'events_error', 500)
+            return jsonify({'event': saved_event})
+
+        @self.app.route('/api/events/<event_id>/duplicate', methods=['POST'])
+        def duplicate_event(event_id):
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+            if not self._is_valid_event_id(event_id):
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+
+            payload = request.get_json(silent=True)
+            if payload is None:
+                payload = {}
+            if not isinstance(payload, dict):
+                return self._api_error('Invalid JSON payload.', 'invalid_json', 400)
+            unknown_fields = sorted(set(payload) - {'name'})
+            if unknown_fields:
+                return self._api_error('Unknown duplicate field.', 'invalid_event', 400)
+            requested_name = payload.get('name')
+            if requested_name is not None:
+                requested_name, name_error = self._validate_event_name(requested_name)
+                if name_error is not None:
+                    return self._api_error(name_error, 'invalid_event', 400)
+
+            try:
+                duplicate = self.events_store.duplicate_event(event_id, name=requested_name)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError as exc:
+                Logger.error(f'WebServer: Event duplication rejected: {exc}')
+                return self._api_error('Invalid event data.', 'invalid_event', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error duplicating event: {exc}')
+                return self._api_error('Unable to duplicate event.', 'events_error', 500)
+            return jsonify({'event': duplicate}), 201
+
+        @self.app.route('/api/events/<event_id>/activate', methods=['POST'])
+        def activate_event(event_id):
+            auth_error = self._require_admin_api_auth()
+            if auth_error is not None:
+                return auth_error
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
+            if not self._is_valid_event_id(event_id):
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            if self.events_store is None:
+                return self._api_error('Event storage is not configured.', 'events_unavailable', 503)
+
+            try:
+                self.events_store.get_event(event_id)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError:
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error loading event: {exc}')
+                return self._api_error('Unable to load event.', 'events_error', 500)
+
+            try:
+                self.events_store.set_active_event_id(event_id)
+            except FileNotFoundError:
+                return self._api_error('Event not found.', 'not_found', 404)
+            except ValueError as exc:
+                Logger.error(f'WebServer: Event activation rejected: {exc}')
+                return self._api_error('Invalid event id.', 'invalid_event_id', 400)
+            except Exception as exc:
+                Logger.error(f'WebServer: Error activating event: {exc}')
+                return self._api_error('Unable to activate event.', 'events_error', 500)
+            return jsonify({'active_event_id': event_id})
+
         # Captive portal detection URLs
         @self.app.route('/generate_204')
         @self.app.route('/gen_204')
