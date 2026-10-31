@@ -1,5 +1,17 @@
 # InfiBooth release / installation notes
 
+## 1.4.0 — frame editor layer reorder + UX clarity (2026-10-31)
+
+The Frames editor's layer list now reorders reliably in both directions:
+drag the `≡` grip with clear dragged-row/drop-target/insertion-line feedback and
+edge auto-scroll, or use the visible `▲ UP` / `▼ DN` buttons on every row. The
+panel states "Top = front · drag ≡ or use ▲▼ to reorder", shows the live layer
+count and a stronger selected-row highlight. Double-click a layer name to rename
+it inline. The inspector empty state now tells you to select a layer on the canvas
+or in Layers. Drag correctness was fixed at the root (the previous gap→document
+mapping was inverted); all existing editor tools, Save/Save & use, undo,
+flush/validation and shortcuts are preserved.
+
 ## 1.3.9 — visible camera connection status, no blurred preview borders (2026-10-31)
 
 Evidence: `docs/reviews/operator-connection-visibility-1.3.9.md`.
