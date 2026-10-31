@@ -44,6 +44,12 @@ status matrix at the bottom before claiming camera support: **mock-tested** and
 6. USB Streaming is a separate ~720p UVC webcam mode; it does not provide
    full-resolution tethered stills and cannot run at the same time as PC Remote.
 
+USB ports are not stable identities on macOS. Leave `[Camera] PORT` blank so the
+configured model is matched automatically; `PORT = 0`, `auto`, `none`, `default`
+and `null` are treated as automatic. If a saved port disappears after a replug,
+restart or PTP reset, 1.3.7 resolves the configured model against the detected
+camera(s) and never substitutes a different camera or the built-in webcam.
+
 If the camera is not detected, run `tools/camera_check.py` first (below) and
 check macOS Camera permission for the terminal/launcher used to start the booth.
 
