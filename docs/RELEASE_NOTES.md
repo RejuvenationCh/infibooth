@@ -1,5 +1,18 @@
 # InfiBooth release / installation notes
 
+## 1.3.9 — visible camera connection status, no blurred preview borders (2026-10-31)
+
+Normal operator launches now connect the camera after the first UI frame instead of
+blocking before the window appears. The Capture workspace and Camera page show
+`Connecting to …` with an amber status line and preview message, then switch to
+Connected/Unavailable; reconnects show the same live state. This makes the
+automatic PTP/port recovery visible instead of looking frozen.
+
+The decorative blurred fill on the left/right of the live preview is disabled by
+default (`BLUR_CAMERA = False`), so the camera image is shown contained on the
+panel background without blurred side bars. It can still be re-enabled in the
+admin settings or config.
+
 ## 1.3.8 — automatic recovery from macOS PTP camera claims (2026-10-31)
 
 Evidence: `docs/reviews/camera-ptp-claim-1.3.8.md`.

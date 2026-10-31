@@ -264,7 +264,7 @@ class Config:
         return max(1, self._get_int(('Capture', 'Picture'), 'PREVIEW_BLUR_REFRESH_FRAMES', fallback=3))
 
     def get_blur_camera(self):
-        return self._get_boolean(('Capture', 'Picture'), 'BLUR_CAMERA', fallback=True)
+        return self._get_boolean(('Capture', 'Picture'), 'BLUR_CAMERA', fallback=False)
 
     def get_blur_images(self):
         return self._get_boolean(('Capture', 'Picture'), 'BLUR_IMAGES', fallback=False)

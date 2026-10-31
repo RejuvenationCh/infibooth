@@ -30,6 +30,10 @@ _RECOVERY_READ = '--recovery-check-read' in sys.argv
 _LIVE_SESSION_CHECK = '--live-session-check' in sys.argv
 _OPERATOR_CHECK = '--operator-check' in sys.argv
 _OPERATOR_SCREENSHOT = '--operator-screenshot' in sys.argv
+_DEFER_INITIAL_CAMERA = not (
+    _EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE
+    or _RECOVERY_READ or _LIVE_SESSION_CHECK or _OPERATOR_CHECK
+    or _OPERATOR_SCREENSHOT)
 if (_EDITOR_CHECK or _DESKTOP_CHECK or _CAMERA_CHECK or _RECOVERY_WRITE
         or _RECOVERY_READ or _LIVE_SESSION_CHECK or _OPERATOR_CHECK
         or _OPERATOR_SCREENSHOT):
@@ -213,13 +217,11 @@ class PhotoboothApp(App):
         self.usb_transfer = None
         self.ringled = RINGLED
         self._camera_init_error = None
-        try:
-            self.devices = self._build_devices()
-        except Exception as exc:
-            Logger.error('PhotoboothApp: camera initialization failed: %s', exc)
-            Logger.error(traceback.format_exc())
-            self._camera_init_error = str(exc) or exc.__class__.__name__
-            self.devices = None
+        self._defer_initial_camera = _DEFER_INITIAL_CAMERA
+        self._camera_init_state = 'connecting' if _DEFER_INITIAL_CAMERA else 'starting'
+        self.devices = None
+        if not _DEFER_INITIAL_CAMERA:
+            self._connect_camera_blocking()
         
         # Load templates from JSON files
         self.print_formats = load_templates()
@@ -354,6 +356,8 @@ class PhotoboothApp(App):
         if _OPERATOR_SCREENSHOT:
             self._operator_screenshot_dir = _editor_check_output_dir('--operator-screenshot')
             Clock.schedule_once(self._start_operator_screenshots, 1.0)
+        if self._defer_initial_camera:
+            Clock.schedule_once(self._start_initial_camera_connect, 0.1)
         quit_after = os.environ.get('PHOTOBOOTH_AUTO_QUIT_SECONDS', '').strip()
         if quit_after:
             try:
@@ -810,6 +814,70 @@ class PhotoboothApp(App):
             except Exception as exc:
                 Logger.debug('PhotoboothApp: LAN share link refresh failed: %s', exc)
         return state
+
+    def _connect_camera_blocking(self):
+        try:
+            self.devices = self._build_devices()
+            self._camera_init_state = 'connected'
+            self._camera_init_error = None
+        except Exception as exc:
+            Logger.error('PhotoboothApp: camera initialization failed: %s', exc)
+            Logger.error(traceback.format_exc())
+            self._camera_init_error = str(exc) or exc.__class__.__name__
+            self.devices = None
+            self._camera_init_state = 'error'
+
+    def _start_initial_camera_connect(self, _dt=None):
+        """Connect after the first UI frame so 'connecting' is actually visible."""
+        if getattr(self, 'devices', None) is not None:
+            return
+        if self._camera_init_state == 'connecting' and getattr(self, '_camera_connect_thread', None) and self._camera_connect_thread.is_alive():
+            return
+        self._camera_init_state = 'connecting'
+        self._camera_init_error = None
+
+        def work():
+            devices = None
+            error = None
+            try:
+                devices = self._build_devices()
+            except Exception as exc:  # noqa: BLE001 - reported on the UI thread
+                Logger.error('PhotoboothApp: camera initialization failed: %s', exc)
+                Logger.error(traceback.format_exc())
+                error = str(exc) or exc.__class__.__name__
+            Clock.schedule_once(
+                lambda _dt: self._finish_initial_camera_connect(devices, error), 0)
+
+        self._camera_connect_thread = threading.Thread(
+            target=work, name='photobooth-camera-initial-connect', daemon=True)
+        self._camera_connect_thread.start()
+
+    def _finish_initial_camera_connect(self, devices, error):
+        if devices is not None:
+            self.devices = devices
+            self._camera_init_error = None
+            self._camera_init_state = 'connected'
+            Logger.info('PhotoboothApp: camera connected')
+        else:
+            self.devices = None
+            self._camera_init_error = error
+            self._camera_init_state = 'error'
+            Logger.warning('PhotoboothApp: camera unavailable: %s', error)
+        self._notify_camera_status_changed()
+
+    def _notify_camera_status_changed(self):
+        try:
+            screen = self.sm.current_screen
+        except Exception:
+            return
+        for view_name in ('_capture_view', 'camera_view'):
+            view = getattr(screen, view_name, None)
+            refresh = getattr(view, 'refresh', None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:
+                    pass
 
     def _build_devices(self):
         """Single construction path so camera selection is preserved everywhere."""
@@ -1832,6 +1900,20 @@ class PhotoboothApp(App):
 
     def get_camera_status(self):
         """Read-only camera readiness for event preflight (never swaps cameras)."""
+        state = getattr(self, '_camera_init_state', 'unknown')
+        settings = getattr(self, '_camera_settings', None)
+        configured_model = getattr(settings, 'model', None) if settings is not None else None
+        configured_backend = getattr(settings, 'backend', None) if settings is not None else None
+        if state == 'connecting' and getattr(self, 'devices', None) is None:
+            model = configured_model or 'Selected camera'
+            return {
+                'available': False,
+                'connecting': True,
+                'state': 'connecting',
+                'backend': configured_backend,
+                'model': model,
+                'message': f'Connecting to {model}…',
+            }
         devices = getattr(self, 'devices', None)
         if devices is None:
             detail = (getattr(self, '_camera_init_error', None)
@@ -1855,8 +1937,10 @@ class PhotoboothApp(App):
                                         'camera mode and "killall PTPCamera ptpcamerad" guidance.')
         return {
             'available': available,
-            'backend': status.get('backend'),
-            'model': status.get('model'),
+            'connecting': False,
+            'state': 'connected' if available else 'error',
+            'backend': status.get('backend') or configured_backend,
+            'model': status.get('model') or configured_model,
             'port': status.get('port'),
             'name': status.get('camera_name'),
             'message': message,
@@ -1916,6 +2000,7 @@ class PhotoboothApp(App):
             if self._device_reconnecting or now - self._device_reconnect_last_attempt < 5:
                 return
             self._device_reconnecting = True
+            self._camera_init_state = 'connecting'
             self._device_reconnect_last_attempt = now
 
         def reconnect():
@@ -1938,13 +2023,20 @@ class PhotoboothApp(App):
                             return
                     replacement = self._build_devices()
                     self.devices = replacement
+                    self._camera_init_error = None
+                    self._camera_init_state = 'connected'
                     Logger.info('PhotoboothApp: camera reconnected')
                 except Exception as exc:
                     Logger.warning('PhotoboothApp: camera reconnect failed: %s', exc)
+                    self._camera_init_error = str(exc) or exc.__class__.__name__
                     if replacement:
                         replacement.close()
+                    if getattr(self, 'devices', None) is None:
+                        self.devices = None
+                    self._camera_init_state = 'error'
                 finally:
                     self._device_reconnecting = False
+                    Clock.schedule_once(lambda _dt: self._notify_camera_status_changed(), 0)
 
         threading.Thread(target=reconnect, name='photobooth-camera-reconnect', daemon=True).start()
 

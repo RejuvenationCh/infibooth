@@ -503,15 +503,32 @@ class CaptureWorkspaceView(BoxLayout):
         except Exception as exc:
             camera = {'available': False, 'message': str(exc)}
         camera_ready = bool(camera.get('available'))
-        self.preview_placeholder.opacity = 0
+        connecting = bool(camera.get('connecting')) or camera.get('state') == 'connecting'
         model = camera.get('model') or camera.get('name') or 'Selected camera'
         backend = camera.get('backend') or ''
-        if camera_ready:
+        if connecting:
+            self.camera_status.text = f'{model} · connecting…'
+            self.camera_status.color = ACCENT
+            self.preview_placeholder.text = f'Connecting to\n{model}…'
+            self.preview_placeholder.color = ACCENT
+            self.preview_placeholder.opacity = 1
+            self.preview_caption.text = 'Connecting to the selected camera…'
+        elif camera_ready:
             self.camera_status.text = f'{model} · connected' + (f' · {backend}' if backend else '')
             self.camera_status.color = GOOD
+            self.preview_placeholder.opacity = 0
+            self.preview_caption.text = 'Live camera preview'
         else:
             self.camera_status.text = f'{model} · unavailable'
             self.camera_status.color = BAD
+            detail = str(camera.get('message') or '').strip()
+            if len(detail) > 140:
+                detail = detail[:137] + '…'
+            self.preview_placeholder.text = ('Camera unavailable\nOpen Camera setup to connect your camera.'
+                                             + (f'\n{detail}' if detail else ''))
+            self.preview_placeholder.color = BAD
+            self.preview_placeholder.opacity = 1
+            self.preview_caption.text = 'Camera unavailable'
 
         required = int(snapshot.get('required_captures') or 0)
         if required <= 0 and not snapshot.get('saved_session_id'):
@@ -902,12 +919,17 @@ class CameraWorkspaceView(BoxLayout):
         model = status.get('model') or status.get('name') or 'No camera selected'
         backend = status.get('backend') or ''
         port = status.get('port') or ''
-        state = 'Ready' if status.get('available') else 'Unavailable'
+        connecting = bool(status.get('connecting')) or status.get('state') == 'connecting'
+        if connecting:
+            state = 'Connecting…'
+        else:
+            state = 'Ready' if status.get('available') else 'Unavailable'
         detail = f'{model}\n{state} · {backend}' + (f' · {port}' if port else '')
         if status.get('message'):
             detail += f'\n{status["message"]}'
         self.status_label.text = detail
-        self.status_label.color = GOOD if status.get('available') else BAD
+        self.status_label.color = (ACCENT if connecting else
+                                   (GOOD if status.get('available') else BAD))
 
     def _retry(self, *args):
         try:
