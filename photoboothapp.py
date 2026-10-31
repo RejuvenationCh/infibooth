@@ -153,6 +153,7 @@ class PhotoboothApp(App):
         self.CALIBRATION = config.get_calibration()
         self._dslr_liveview_params = config.get_dslr_liveview_params()
         self._dslr_capture_params = config.get_dslr_capture_params()
+        self.RECLAIM_PTP_DAEMON = config.get_reclaim_ptp_daemon()
         self._log_retention_days = config.get_log_retention_days()
         self._log_max_files = config.get_log_max_files()
         self.WEB_PORT = config.get_web_port()
@@ -818,6 +819,7 @@ class PhotoboothApp(App):
             dslr_liveview_params=self._dslr_liveview_params,
             dslr_capture_params=self._dslr_capture_params,
             camera_settings=getattr(self, '_camera_settings', None),
+            reclaim_ptp_daemon=getattr(self, 'RECLAIM_PTP_DAEMON', False),
         )
 
     def _init_event_session_stores(self, config):
