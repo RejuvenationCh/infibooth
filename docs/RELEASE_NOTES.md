@@ -8,7 +8,8 @@ so Auto/Manual and the values set on the body remain authoritative. The previous
 `[DSLR_Liveview]` / `[DSLR_Capture]` overrides are retained only as an explicit
 advanced opt-out: set `[Camera] FOLLOW_CAMERA_EXPOSURE = False` to apply them again;
 existing config files without the option follow the camera by default. The admin
-settings include the toggle. Focus-mode overrides remain independent.
+settings include the toggle. Focus-mode overrides remain independent. Physical ZV-E10 evidence:
+`docs/reviews/camera-follow-exposure-1.3.6.md`.
 
 ## 1.3.5 — operator layout repair across all screens (2026-10-31)
 
