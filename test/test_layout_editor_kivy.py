@@ -42,6 +42,9 @@ if _ENABLED:
     os.environ.setdefault('KIVY_NO_ARGS', '1')
     os.environ.setdefault('KIVY_GL_BACKEND', 'mock')
 
+if _ENABLED:
+    from kivy.metrics import dp  # used by the real-widget layout assertions
+
 _editor_module = None
 
 
@@ -144,23 +147,54 @@ def _press(screen, keycode, codepoint='', modifiers=()):
     return screen._on_key_down(None, keycode, 0, codepoint, list(modifiers))
 
 
+def _settle_scrolls(screen):
+    """Size scroll viewports/content like the real Kivy frame after a layout pass."""
+    screen._sync_scroll_layout()
+    for scroll in (getattr(screen, 'left_header_scroll', None),
+                   getattr(screen, 'left_footer_scroll', None),
+                   getattr(screen, 'right_scroll', None),
+                   getattr(screen, 'layer_panel', None)):
+        if scroll is None:
+            continue
+        scroll.update_from_scroll()
+        viewport = getattr(scroll, '_viewport', None)
+        if viewport is not None:
+            viewport.do_layout()
+    for content in (getattr(screen, 'left_header_content', None),
+                    getattr(screen, 'left_footer_content', None)):
+        if content is not None:
+            content.do_layout()
+    right_grid = getattr(screen, 'right_grid', None)
+    if right_grid is not None:
+        right_grid.do_layout()
+    layer_panel = getattr(screen, 'layer_panel', None)
+    if layer_panel is not None:
+        layer_panel.grid.do_layout()
+
+
 def _force_logical_size(screen, width, height):
     """Lay the editor out at a logical window size (mock window resizes are async)."""
     from kivy.metrics import Metrics
     from kivy.uix.boxlayout import BoxLayout
     from kivy.uix.floatlayout import FloatLayout
+    from kivy.uix.gridlayout import GridLayout
+    from kivy.uix.stacklayout import StackLayout
     density = Metrics.density
     screen.root_layout.size = (width * density, height * density)
     screen.root_layout.pos = (0, 0)
 
     def layout_tree(widget):
-        if not isinstance(widget, (BoxLayout, FloatLayout)):
+        if not isinstance(widget, (BoxLayout, FloatLayout, GridLayout,
+                                   StackLayout)):
             return
         widget.do_layout()
         for child in widget.children:
             layout_tree(child)
 
     layout_tree(screen.root_layout)
+    _settle_scrolls(screen)
+    layout_tree(screen.root_layout)
+    _settle_scrolls(screen)
     screen.canvas_widget.fit()
     return density
 
@@ -533,6 +567,7 @@ def _layout_widgets(widget):
 
 def _layout_layer_panel(screen):
     panel = screen.layer_panel
+    _settle_scrolls(screen)
     panel.update_from_scroll()
     panel.grid.do_layout()
     for row in _layer_rows(screen):
@@ -708,12 +743,14 @@ def test_layer_panel_auto_scroll_near_edges(monkeypatch):
     first_row = _layer_rows(editor)[0]
     panel.start_drag(first_row.layer_id)
     panel.scroll_y = 0.5
+    panel.update_from_scroll()
     # Pointer at the bottom edge of the viewport: reveal rows below.
     bottom_point = panel.to_window(panel.width / 2.0, 2, initial=False)
     panel.update_drag(*bottom_point)
     panel._auto_scroll_tick(0)
     assert panel.scroll_y < 0.5
     panel.scroll_y = 0.5
+    panel.update_from_scroll()
     top_point = panel.to_window(panel.width / 2.0, panel.height - 2,
                                 initial=False)
     panel.update_drag(*top_point)
@@ -739,3 +776,212 @@ def test_layer_drag_handle_and_row_buttons_readable_at_both_sizes(monkeypatch):
                        row.lock_button, row.drag_handle):
             assert button.width >= dp(38)
             assert button.height >= dp(30) or button is row.drag_handle
+
+
+# ---------------------------------------------------------------------------
+# Overflow / reachability at both required desktop sizes (task-33)
+# ---------------------------------------------------------------------------
+
+def _win_rect(widget):
+    x, y = widget.to_window(widget.x, widget.y)
+    return (x, y, x + widget.width, y + widget.height)
+
+
+def _intersects(first, second, tolerance=1.0):
+    ax, ay, ar, at = first
+    bx, by, br, bt = second
+    return not (ar < bx - tolerance or br < ax - tolerance
+                or at < by - tolerance or bt < ay - tolerance)
+
+
+def _all_widgets(root):
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        yield widget
+        stack.extend(widget.children)
+
+
+def _interactive_controls(root):
+    from kivy.uix.button import Button
+    from kivy.uix.spinner import Spinner
+    from kivy.uix.textinput import TextInput
+    from libs.kivywidgets import RoundedButton
+    controls = []
+    for widget in _all_widgets(root):
+        if isinstance(widget, (Button, Spinner, TextInput, RoundedButton)):
+            controls.append(widget)
+    return controls
+
+
+def _assert_within(parent, tolerance=2.0, skip_types=()):
+    for child in parent.children:
+        if isinstance(child, skip_types):
+            continue
+        assert child.x >= parent.x - tolerance, (
+            f'{type(child).__name__} x {child.x} < parent x {parent.x}')
+        assert child.right <= parent.right + tolerance, (
+            f'{type(child).__name__} right {child.right} > parent '
+            f'right {parent.right}')
+        assert child.y >= parent.y - tolerance, (
+            f'{type(child).__name__} y {child.y} < parent y {parent.y}')
+        assert child.top <= parent.top + tolerance, (
+            f'{type(child).__name__} top {child.top} > parent top {parent.top}')
+
+
+def _assert_controls_reachable_by_scroll(scroll, content, label):
+    """Every interactive control inside ``content`` is visible at some scroll_y."""
+    from kivy.uix.scrollview import ScrollView
+    controls = [control for control in _interactive_controls(content)
+                if not isinstance(control, ScrollView) and control.height > 0]
+    assert controls, f'{label}: no interactive controls found'
+    viewport = _win_rect(scroll)
+    reachable = set()
+    steps = 24
+    for step in range(steps + 1):
+        scroll.scroll_y = 1.0 - step / steps
+        scroll.update_from_scroll()
+        child = getattr(scroll, '_viewport', None)
+        if child is not None:
+            child.do_layout()
+        for control in controls:
+            if _intersects(_win_rect(control), viewport):
+                reachable.add(control)
+    missing = [control for control in controls if control not in reachable]
+    if missing:
+        raise AssertionError(
+            f'{label}: {len(missing)} control(s) unreachable by scrolling, e.g. '
+            f'{[type(item).__name__ for item in missing[:5]]}')
+    return len(controls)
+
+
+def test_left_pane_content_reachable_and_no_overflow_both_sizes(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 6)
+    _attach_editor(editor)
+    # A text layer gives the right inspector its tallest content.
+    editor.on_add_text()
+    _force_logical_size(editor, 1024, 700)
+    _settle_scrolls(editor)
+
+    for width, height in ((1024, 700), (1280, 800)):
+        density = _force_logical_size(editor, width, height)
+        _settle_scrolls(editor)
+        logical = lambda value: value / density
+        # Toolbar is one row and fully inside the root.
+        assert editor.toolbar.orientation == 'horizontal'
+        _assert_within(editor.root_layout)
+        for child in editor.toolbar.children:
+            assert child.right <= editor.toolbar.right + 2
+            assert child.height <= editor.toolbar.height + 2
+        # Panes fit the body exactly; no sibling overlaps the window edge.
+        _assert_within(editor.body)
+        for pane in (editor.left_pane, editor.canvas_pane, editor.right_pane):
+            assert pane.top <= editor.body.top + 2
+            assert pane.y >= editor.body.y - 2
+        # Left column: header + fixed LAYERS header/hint + min-height layer list
+        # + footer all fit the pane.
+        from kivy.metrics import dp as _dp
+        assert logical(editor.layer_panel.height) >= 198, (
+            f'LAYERS too short: {logical(editor.layer_panel.height)}')
+        assert logical(editor.left_header_scroll.height) >= 118
+        assert logical(editor.left_footer_scroll.height) >= 148
+        total = (editor.left_header_scroll.height + dp(20) + dp(18)
+                 + editor.layer_panel.height + editor.left_footer_scroll.height
+                 + (editor.left_pane.spacing or 0) * 4)
+        assert total <= editor.left_pane.height + 3, (
+            f'left column overflow: {total} > {editor.left_pane.height}')
+        # Header controls reachable by scrolling the header.
+        header_controls = _assert_controls_reachable_by_scroll(
+            editor.left_header_scroll, editor.left_header_content,
+            'left header')
+        # Footer controls (rename/actions/file operations) reachable too.
+        footer_controls = _assert_controls_reachable_by_scroll(
+            editor.left_footer_scroll, editor.left_footer_content,
+            'left footer')
+        assert header_controls >= 8 and footer_controls >= 10
+        # Layer rows + per-row controls reachable in the layer list's own scroll.
+        layer_controls = _assert_controls_reachable_by_scroll(
+            editor.layer_panel, editor.layer_panel.grid, 'layer list')
+        assert layer_controls >= 6
+        panel_rect = _win_rect(editor.layer_panel)
+        for row in _layer_rows(editor):
+            assert logical(row.height) >= 34
+            for control in (row.up_button, row.down_button, row.drag_handle,
+                            row.visibility_button, row.lock_button):
+                assert control.width >= _dp(36)
+                assert control.height >= _dp(20)
+            # Every row becomes visible at some layer-list scroll position.
+        first_row = _layer_rows(editor)[0]
+        _assert_controls_reachable_by_scroll(
+            editor.layer_panel, editor.layer_panel.grid, 'layer list')
+        # Right inspector: all fields/buttons reachable by scrolling; nothing
+        # overlaps the pane edges.
+        assert editor.right_scroll.height <= editor.right_pane.height + 2
+        _assert_within(editor.right_pane)
+        right_controls = _assert_controls_reachable_by_scroll(
+            editor.right_scroll, editor.right_grid, 'right inspector')
+        assert right_controls >= 12
+        # Status (moved into the scroll) is reachable, not clipped below window.
+        assert any(control is editor.status_label
+                   for control in _all_widgets(editor.right_grid))
+        assert editor.status_label.top <= editor.root_layout.top + 2
+
+
+def test_right_inspector_controls_reachable_for_photo_image_text(monkeypatch):
+    from PIL import Image
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 2)
+    _attach_editor(editor)
+    artwork = root / 'logo.png'
+    Image.new('RGBA', (80, 40), (200, 50, 50, 255)).save(artwork)
+    image_id = editor.model.import_image_layer(str(artwork))
+    assert image_id
+    editor._refresh_all()
+    editor.on_add_text()
+    text_id = editor.model.selected_ids[0]
+    photo_ids = [layer.id for layer in editor.model.document.photo_layers()]
+    for width, height in ((1024, 700), (1280, 800)):
+        _force_logical_size(editor, width, height)
+        for layer_id in (photo_ids[0], image_id, text_id):
+            editor.select_layer(layer_id)
+            _force_logical_size(editor, width, height)
+            _settle_scrolls(editor)
+            count = _assert_controls_reachable_by_scroll(
+                editor.right_scroll, editor.right_grid,
+                f'right inspector {editor.model.get_layer(layer_id).type}')
+            assert count >= 8
+            assert editor.right_grid.height >= editor.right_scroll.height or (
+                editor.right_scroll.scroll_y <= 1.0)
+
+
+def test_layer_drag_reorder_maps_correctly_at_both_sizes(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 3)
+    _attach_editor(editor)
+    bottom_id = editor.model.layers[0].id
+    for width, height in ((1024, 700), (1280, 800)):
+        _force_logical_size(editor, width, height)
+        _layout_layer_panel(editor)
+        rows = _layer_rows(editor)
+        top_row = rows[0]
+        drop_x, drop_y_top = top_row.to_window(
+            top_row.x + top_row.width / 2.0,
+            top_row.y + top_row.height)
+        _drag_row_to_window(editor, rows[-1], drop_x, drop_y_top - 2)
+        assert editor.model.layers[-1].id == bottom_id
+        assert editor.layer_panel.display_rows()[0].layer_id == bottom_id
+        # Move it back to the back/bottom for the next window size iteration.
+        editor._refresh_all()
+        _force_logical_size(editor, width, height)
+        _layout_layer_panel(editor)
+        rows = _layer_rows(editor)
+        dragged = _find_row(editor, bottom_id)
+        bottom_row = rows[-1]
+        drop_x, drop_y_bottom = bottom_row.to_window(
+            bottom_row.x + bottom_row.width / 2.0, bottom_row.y)
+        _drag_row_to_window(editor, dragged, drop_x, drop_y_bottom + 4)
+        assert editor.model.layers[0].id == bottom_id

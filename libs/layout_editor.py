@@ -1443,19 +1443,43 @@ class LayoutEditorScreen(screens.ColorScreen):
         return BoxLayout(size_hint_y=None, height=height, spacing=dp(3))
 
     def _build_left_pane(self):
-        """Left: document identity, page settings, named layer list, file actions."""
+        """Left: compact non-nested layout that always keeps every control reachable.
+
+        At 1024x700 the fixed page/event controls used to starve the layer list.
+        The column is now: a scrollable header (document/page/event controls),
+        a fixed LAYERS header + hint, a layer list with a real minimum height
+        (its own scroll, so drag/auto-scroll keep working), and a scrollable
+        footer (rename / layer actions / file actions).
+        """
         pane = BoxLayout(orientation='vertical', size_hint=(0.28, 1),
                          spacing=dp(3), padding=(dp(3), dp(2)))
         self._panel_background(pane)
-        self.state_label = _label('', height=dp(36), font_size=FONT_TINY,
-                                  halign='left')
+
+        self.left_header_scroll = ScrollView(
+            size_hint=(1, None), height=dp(220), do_scroll_x=False,
+            bar_width=dp(5), bar_color=_tint(ACCENT_COLOR),
+            bar_inactive_color=(1, 1, 1, 0.18),
+            scroll_type=['bars', 'content'])
+        self.left_header_content = BoxLayout(
+            orientation='vertical', size_hint_y=None, spacing=dp(3),
+            padding=(0, dp(2)))
+        self.left_header_content.bind(
+            minimum_height=self.left_header_content.setter('height'))
+        self.left_header_scroll.add_widget(self.left_header_content)
+        pane.add_widget(self.left_header_scroll)
+
+        def add(widget):
+            self.left_header_content.add_widget(widget)
+            return widget
+
+        self.state_label = add(_label('', height=dp(36), font_size=FONT_TINY,
+                                      halign='left'))
         self.state_label.shorten = True
         self.state_label.shorten_from = 'center'
         self.state_label.max_lines = 1
-        pane.add_widget(self.state_label)
-        self.page_info_label = _label('Page', height=dp(20), font_size=FONT_TINY,
-                                      color=_tint(ACCENT_COLOR))
-        pane.add_widget(self.page_info_label)
+        self.page_info_label = add(_label(
+            'Page', height=dp(20), font_size=FONT_TINY,
+            color=_tint(ACCENT_COLOR)))
         name_row = self._row(height=dp(36))
         self.name_input = _text_input(self, height=dp(32))
         self.name_input.bind(on_text_validate=self.on_apply_name)
@@ -1463,7 +1487,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         name_row.add_widget(_make_button(
             'SET', self.on_apply_name, color=screens.HOME_COLOR, width=dp(42),
             height=dp(32), font_size=FONT_TINY))
-        pane.add_widget(name_row)
+        add(name_row)
         page_row = self._row(height=dp(36))
         page_row.add_widget(_label('Size px', width=dp(45), size_hint=(None, 1),
                                    font_size=FONT_TINY))
@@ -1474,7 +1498,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         page_row.add_widget(_make_button(
             'SET', self.on_apply_page, color=screens.HOME_COLOR, width=dp(42),
             height=dp(32), font_size=FONT_TINY))
-        pane.add_widget(page_row)
+        add(page_row)
         preset_grid = GridLayout(cols=2, size_hint_y=None, height=dp(36),
                                  spacing=dp(3))
         preset_grid.add_widget(_make_button(
@@ -1487,7 +1511,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             font_size=FONT_TINY))
         for button in preset_grid.children:
             button.size_hint_x = 1
-        pane.add_widget(preset_grid)
+        add(preset_grid)
         dup_row = self._row(height=dp(32))
         self.dup_h_button = _make_button(
             'DUP H OFF', lambda *_: self.toggle_duplicate('h'),
@@ -1499,15 +1523,17 @@ class LayoutEditorScreen(screens.ColorScreen):
             font_size=FONT_TINY)
         dup_row.add_widget(self.dup_h_button)
         dup_row.add_widget(self.dup_v_button)
-        pane.add_widget(dup_row)
+        add(dup_row)
         self.event_target_button = _make_button(
             'USE: choose event', self.on_choose_event_target,
             color=_tint('#6c5b9e'), width=dp(100), height=dp(32),
             font_size=FONT_TINY)
         self.event_target_button.size_hint_x = 1
         self.event_target_button.halign = 'left'
-        pane.add_widget(self.event_target_button)
-        layers_header = BoxLayout(size_hint_y=None, height=dp(20), spacing=dp(4))
+        add(self.event_target_button)
+
+        layers_header = BoxLayout(size_hint_y=None, height=dp(20),
+                                  spacing=dp(4))
         layers_header.add_widget(_label('LAYERS', height=dp(20), bold=True,
                                         font_size=FONT_SMALL,
                                         color=_tint(ACCENT_COLOR)))
@@ -1522,8 +1548,29 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.layer_hint_label.shorten = True
         self.layer_hint_label.max_lines = 1
         pane.add_widget(self.layer_hint_label)
-        self.layer_panel = LayerListPanel(self, size_hint=(1, 1))
+        # Real minimum height for LAYERS; its own scroll handles many rows and
+        # keeps drag/auto-scroll coordinates local to one viewport.
+        self.layer_panel = LayerListPanel(
+            self, size_hint=(1, None), height=dp(240))
         pane.add_widget(self.layer_panel)
+
+        self.left_footer_scroll = ScrollView(
+            size_hint=(1, None), height=dp(150), do_scroll_x=False,
+            bar_width=dp(5), bar_color=_tint(ACCENT_COLOR),
+            bar_inactive_color=(1, 1, 1, 0.18),
+            scroll_type=['bars', 'content'])
+        self.left_footer_content = BoxLayout(
+            orientation='vertical', size_hint_y=None, spacing=dp(3),
+            padding=(0, dp(2)))
+        self.left_footer_content.bind(
+            minimum_height=self.left_footer_content.setter('height'))
+        self.left_footer_scroll.add_widget(self.left_footer_content)
+        pane.add_widget(self.left_footer_scroll)
+
+        def add_footer(widget):
+            self.left_footer_content.add_widget(widget)
+            return widget
+
         rename_row = self._row(height=dp(36))
         self.layer_name_input = _text_input(self, height=dp(32))
         self.layer_name_input.bind(on_text_validate=self.on_rename_layer)
@@ -1531,7 +1578,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         rename_row.add_widget(_make_button(
             'RENAME', self.on_rename_layer, color=screens.HOME_COLOR,
             width=dp(64), height=dp(32), font_size=FONT_TINY))
-        pane.add_widget(rename_row)
+        add_footer(rename_row)
         layer_actions = self._row(height=dp(32))
         for text, callback, color in (
             ('SHOW/HIDE', self.on_toggle_layer_visible, screens.HOME_COLOR),
@@ -1543,7 +1590,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                                   height=dp(32), font_size=FONT_TINY)
             button.size_hint_x = 1
             layer_actions.add_widget(button)
-        pane.add_widget(layer_actions)
+        add_footer(layer_actions)
         file_ops = GridLayout(cols=2, size_hint_y=None, height=dp(72),
                               spacing=dp(3))
         for text, callback, color in (
@@ -1557,12 +1604,12 @@ class LayoutEditorScreen(screens.ColorScreen):
                 font_size=FONT_TINY))
         for button in file_ops.children:
             button.size_hint_x = 1
-        pane.add_widget(file_ops)
+        add_footer(file_ops)
         decoration = _make_button(
-            'Add decoration image...', self.on_add_image, color=screens.HOME_COLOR,
-            height=dp(32), font_size=FONT_TINY)
+            'Add decoration image...', self.on_add_image,
+            color=screens.HOME_COLOR, height=dp(32), font_size=FONT_TINY)
         decoration.size_hint_x = 1
-        pane.add_widget(decoration)
+        add_footer(decoration)
         return pane
 
     def _build_canvas_pane(self):
@@ -1631,19 +1678,19 @@ class LayoutEditorScreen(screens.ColorScreen):
         return pane
 
     def _build_right_pane(self):
-        """Right: contextual inspector + selection arrange actions only."""
+        """Right: one ScrollView with the full contextual inspector (reachable)."""
         container = BoxLayout(orientation='vertical', size_hint=(0.32, 1),
-                              spacing=dp(3), padding=(dp(3), dp(2)))
+                              spacing=0, padding=(dp(3), dp(2)))
         self._panel_background(container)
-        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
+        self.right_scroll = ScrollView(
+            size_hint=(1, 1), do_scroll_x=False, bar_width=dp(5),
+            bar_color=_tint(ACCENT_COLOR), bar_inactive_color=(1, 1, 1, 0.18),
+            scroll_type=['bars', 'content'])
         self.right_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(4),
                                      padding=(0, dp(2)))
         self.right_grid.bind(minimum_height=self.right_grid.setter('height'))
-        scroll.add_widget(self.right_grid)
-        container.add_widget(scroll)
-        self.status_label = _label('Ready', height=dp(34), font_size=FONT_TINY,
-                                   color=_tint(ACCENT_COLOR))
-        container.add_widget(self.status_label)
+        self.right_scroll.add_widget(self.right_grid)
+        container.add_widget(self.right_scroll)
         self.selection_label = _label('No layer selected', height=dp(24),
                                       font_size=FONT_SMALL, bold=True,
                                       color=TEXT_COLOR)
@@ -1676,7 +1723,53 @@ class LayoutEditorScreen(screens.ColorScreen):
             color=screens.HOME_COLOR, width=dp(84), height=dp(32),
             font_size=FONT_TINY))
         self.right_grid.add_widget(dist_row)
+        # Status lives inside the scroll so it can never be cut off below the
+        # window; it remains reachable at the end of the inspector.
+        self.status_label = _label('Ready', height=dp(40), font_size=FONT_TINY,
+                                   color=_tint(ACCENT_COLOR))
+        self.right_grid.add_widget(self.status_label)
         return container
+
+    # -- responsive pane/scroll sync --------------------------------------
+
+    def _sync_scroll_layout(self, *_args):
+        """Constrain scroll contents and reserve a real LAYERS height.
+
+        Left column: scrollable header (page/event controls), fixed LAYERS
+        header/hint, a layer list with a minimum height, scrollable footer
+        (rename/actions/file operations). Right column: the whole inspector is
+        one scroll. No scroll child may be wider than its viewport.
+        """
+        if getattr(self, 'left_pane', None) is not None:
+            spacing = float(self.left_pane.spacing or 0)
+            heading_h = dp(20) + dp(18)  # LAYERS header + hint
+            min_layer = dp(200)
+            # Footer grows to its content (up to a cap) so common layer/file
+            # actions are visible without scrolling when there is room.
+            footer_h = max(dp(150), min(dp(200),
+                                        self.left_footer_content.height + dp(2)))
+            available = max(0.0, self.left_pane.height - footer_h - heading_h
+                            - spacing * 4)
+            budget = max(0.0, available - min_layer)
+            header_h = max(dp(120), min(dp(300),
+                                        self.left_header_content.height + dp(2),
+                                        budget))
+            layer_h = max(min_layer, available - header_h)
+            self.left_header_scroll.height = header_h
+            self.layer_panel.height = layer_h
+            self.left_footer_scroll.height = footer_h
+            for scroll, content in (
+                    (self.left_header_scroll, self.left_header_content),
+                    (self.left_footer_scroll, self.left_footer_content)):
+                bar = float(getattr(scroll, 'bar_width', 0) or 0)
+                content.width = max(1.0, scroll.width - bar * 2 - dp(2))
+                scroll.update_from_scroll()
+            self.layer_panel.update_from_scroll()
+        if getattr(self, 'right_scroll', None) is not None:
+            bar = float(getattr(self.right_scroll, 'bar_width', 0) or 0)
+            self.right_grid.width = max(
+                1.0, self.right_scroll.width - bar * 2 - dp(2))
+            self.right_scroll.update_from_scroll()
 
     # -- preview job manager ------------------------------------------------
 
@@ -1869,6 +1962,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._build_preview_manager()
         self._refresh_all()
         Clock.schedule_once(self._force_layout, 0)
+        Clock.schedule_once(self._sync_scroll_layout, 0)
         self._check_recovery_prompts()
         self.schedule_preview()
 
@@ -1906,6 +2000,11 @@ class LayoutEditorScreen(screens.ColorScreen):
                 layout_tree(child)
 
         layout_tree(self.root_layout)
+        # Constrain the scroll contents, then lay out once more so the viewport
+        # children use their final sizes (prevents clipped panes after resizes).
+        self._sync_scroll_layout()
+        layout_tree(self.root_layout)
+        self._sync_scroll_layout()
         canvas = getattr(self, 'canvas_widget', None)
         if canvas is not None:
             canvas.fit()
@@ -2939,6 +3038,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         finally:
             self._updating = False
         self.inspector_container.disabled = bool(primary and primary.locked)
+        self._sync_scroll_layout()
 
     def flush_pending_edits(self):
         """Apply pending fields before saving, navigating or checking dirty state."""
@@ -3216,6 +3316,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._refresh_event_target()
         self._refresh_selection()
         self.canvas_widget._layout_preview()
+        self._sync_scroll_layout()
 
     def _refresh_selection(self):
         self.layer_panel.rebuild()
@@ -3237,6 +3338,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._refresh_state()
         if self.canvas_widget is not None:
             self.canvas_widget._redraw_overlay()
+        self._sync_scroll_layout()
 
     def _refresh_state(self):
         summary = self.model.status_summary()
