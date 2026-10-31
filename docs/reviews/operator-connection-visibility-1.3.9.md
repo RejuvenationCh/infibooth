@@ -31,8 +31,13 @@ background without blurred side bars. The admin setting can re-enable it.
 - Native screenshot after launch shows the live preview contained without blurred
   side bars and the status line `Sony ZV-E10 (Control) · connected · gphoto2`.
 - Suite: **1262 passed, 89 skipped** before the final packaged rebuild.
-- Artifact: InfiBooth 1.3.9 (build id reported with the release artifacts); DMG
-  read-only self-test passed. Signing remains ad-hoc; no Developer ID/notarization.
+- Final artifact: InfiBooth 1.3.9, build **ed46a78**; DMG
+  `d6716dd56d301c76c4ed7593213d2961597bdae38cc0c76f16e9422a2f99e697`, ZIP
+  `bd547a39ff1d71d3fc3aa3387f5b5957e3ac44376063f11d766a4d63624ceb33`; DMG
+  read-only self-test passed. Installed at `/Applications/InfiBooth.app` and
+  launched; startup log shows automatic PTP release, camera reconnect and
+  `camera connected` with no stream errors after connection. Signing remains
+  ad-hoc; no Developer ID/notarization.
 
 The transient Connecting state is brief when the camera is already free; its
 rendering is covered by the status/placeholder code and real launch logs.
