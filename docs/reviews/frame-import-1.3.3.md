@@ -36,3 +36,26 @@ Save blocked by locked inspector; unbounded payload read. These are now green.
 These native tests dispatch Kivy file-drop and mouse events; they are not evidence
 that Finder delivered an OS drag. Actual artifact/Finder/installation evidence follows
 when performed. This patch does not claim a new physical-camera or notarization run.
+
+## Native inspection and picker follow-up
+
+The first packaged native inspection exposed white file names against the light
+picker card. The chooser now has a dark background and a Path / GO row accepting
+files and folders, including pasted Unicode paths; errors stay visible in the
+picker. Closing releases the field's focus/registration. Independent input review
+found a missing-home expansion exception; it was reproduced RED and now reports a
+dialog error rather than raising from the Kivy callback. Focused checks: 53 passed.
+
+The first build (595d72b) passed 18 external artifact checks and was temporarily
+installed with all43 preexisting library hashes unchanged. It is superseded by the
+picker follow-up build; final artifact identity/evidence will be recorded below.
+
+Finder automation failed before beginning its gesture with
+windowNotFoundAtPosition; no OS Finder-drop pass is claimed. The real Kivy Window
+file-drop dispatch and active-session guard are covered by native tests.
+
+During a native transition one window capture drew only a quarter of its surface;
+native window zoom restored the full editor. Read-only debugging could not establish
+whether this was SDL drawable sizing, multi-display or capture behavior. No speculative
+FadeTransition/geometry fix was made. A subsequent960x494 zoomed state was below the
+existing1024x700 layout target. These are reported separately from import correctness.

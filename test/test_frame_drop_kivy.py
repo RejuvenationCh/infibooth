@@ -84,6 +84,29 @@ def test_frame_import_button_and_guidance_are_reachable(window_editor):
     picker.close()
 
 
+def test_picker_accepts_pasted_file_and_reports_errors_in_dialog(window_editor, tmp_path):
+    screen, _ = window_editor
+    screen._new_layout()
+    screen.on_import_frame()
+    picker = screen._overlays[-1]
+    picker.path_input.text = str(tmp_path / 'missing.png')
+    assert picker.import_selected() is False
+    assert 'not found' in picker.selection_label.text.lower()
+    picker.path_input.text = '~__infibooth_missing_user__/frame.png'
+    assert picker.import_selected() is False
+    assert 'Cannot open path' in picker.selection_label.text
+    path = tmp_path / 'Frame café.png'
+    Image.new('RGB', (1080, 1920), 'red').save(path)
+    picker.path_input.text = str(path)
+    picker.path_input.focus = True
+    assert picker.import_selected() is True
+    assert picker not in screen._overlays
+    assert picker.path_input not in screen._focused_inputs
+    assert picker.path_input not in screen._text_inputs
+    assert screen.model.document.page.width == 1080
+    assert screen.save_layout() is not None
+
+
 def test_workspace_drop_respects_live_session_guard(workspace, tmp_path):
     from photoboothapp import PhotoboothApp
     app, clock, screen = workspace

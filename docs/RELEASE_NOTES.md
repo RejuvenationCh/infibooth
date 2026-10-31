@@ -8,6 +8,7 @@ the original image is embedded unchanged. Opaque images go behind the photos;
 images with transparency go above them. Artwork is locked so photo areas remain
 draggable. Reimport replaces full-page locked artwork; Undo reverses the import.
 
+The picker has readable file names, a pasteable file/folder Path field and inline errors.
 **Add photo area**, a persistent next-step hint, and clearer position/size labels
 make the editing sequence explicit. Decoration images remain available separately.
 Locked artwork no longer blocks photo selection/dragging or saving a fresh layout.

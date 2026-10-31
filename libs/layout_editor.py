@@ -220,7 +220,22 @@ class ArtworkPickerOverlay(_EditorOverlay):
             dirselect=False,
             size_hint=(1, 1),
         )
-        self.chooser.bind(selection=self._on_selection)
+        # Kivy's file-entry text is white; keep it readable inside the light dialog.
+        with self.chooser.canvas.before:
+            Color(*PANEL_COLOR)
+            chooser_background = Rectangle(pos=self.chooser.pos, size=self.chooser.size)
+        self.chooser.bind(
+            pos=lambda widget, *_: setattr(chooser_background, 'pos', widget.pos),
+            size=lambda widget, *_: setattr(chooser_background, 'size', widget.size))
+        path_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
+        path_row.add_widget(_label('Path', width=dp(36), color=(0, 0, 0, 1)))
+        self.path_input = _text_input(editor, text=chooser_path)
+        self.path_input.bind(on_text_validate=self.navigate_path)
+        path_row.add_widget(self.path_input)
+        path_row.add_widget(_make_button('GO', self.navigate_path, width=dp(50), height=dp(32)))
+        card.add_widget(path_row)
+        self.chooser.bind(selection=self._on_selection,
+                          path=self._on_directory)
         card.add_widget(self.chooser)
         self.selection_label = _label('Select an image file', height=dp(22),
                                       color=(0.2, 0.2, 0.2, 1))
@@ -235,8 +250,33 @@ class ArtworkPickerOverlay(_EditorOverlay):
 
     def _on_selection(self, chooser, selection):
         self._selected = selection[0] if selection else None
+        if self._selected:
+            self.path_input.text = self._selected
         self.selection_label.text = (os.path.basename(self._selected)
                                      if self._selected else 'Select an image file')
+
+    def _on_directory(self, chooser, path):
+        if not self.path_input.focus:
+            self.path_input.text = path
+
+    def navigate_path(self, *args):
+        self._selected = None
+        try:
+            path = Path(self.path_input.text.strip()).expanduser()
+            is_file, is_dir = path.is_file(), path.is_dir()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.selection_label.text = f'Cannot open path: {exc}'
+            return False
+        if is_file:
+            self._selected = str(path)
+            self.selection_label.text = path.name
+            return True
+        if is_dir:
+            self.chooser.path = str(path)
+            self.selection_label.text = 'Select a PNG/JPEG file in this folder'
+        else:
+            self.selection_label.text = 'File or folder not found'
+        return False
 
     def select_path(self, path):
         """Used by scripted GUI checks after navigating the real FileChooser."""
@@ -246,17 +286,22 @@ class ArtworkPickerOverlay(_EditorOverlay):
         return self._selected
 
     def import_selected(self, *args):
-        if not self._selected:
+        if not self.navigate_path():
             return False
         imported = self.editor.import_artwork_path(
             self._selected, self.target, replace_layer_id=self.replace_layer_id)
         if imported:
             self.close()
+        else:
+            self.selection_label.text = self.editor.status_label.text
         return imported
 
     def close(self, *args):
         if self._closed:
             return
+        self.path_input.focus = False
+        self.editor._text_inputs.discard(self.path_input)
+        self.path_input.unbind(focus=self.editor.on_text_input_focus)
         super().close(*args)
 
 
