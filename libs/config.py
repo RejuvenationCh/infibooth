@@ -108,6 +108,10 @@ class Config:
             return 5000
         return port if 1 <= port <= 65535 else 5000
 
+    def get_reclaim_ptp_daemon(self):
+        """Whether the app may release macOS's PTP daemon if it blocks a gPhoto2 camera."""
+        return self._get_boolean(('Camera',), 'RECLAIM_PTP_DAEMON', fallback=True)
+
     def get_camera_settings(self):
         """Explicit camera selection passed to DeviceUtils on every construction path."""
         from libs.camera_settings import CameraSettings, validate_camera_settings

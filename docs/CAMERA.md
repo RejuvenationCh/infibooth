@@ -44,6 +44,11 @@ status matrix at the bottom before claiming camera support: **mock-tested** and
 6. USB Streaming is a separate ~720p UVC webcam mode; it does not provide
    full-resolution tethered stills and cannot run at the same time as PC Remote.
 
+If macOS's Image Capture/PTP service holds the camera (`Could not claim the USB
+device`), 1.3.8 automatically releases that service, waits through USB
+re-enumeration and retries the configured camera. Disable with
+`[Camera] RECLAIM_PTP_DAEMON = False` only if another app must keep the camera.
+
 USB ports are not stable identities on macOS. Leave `[Camera] PORT` blank so the
 configured model is matched automatically; `PORT = 0`, `auto`, `none`, `default`
 and `null` are treated as automatic. If a saved port disappears after a replug,

@@ -721,3 +721,61 @@ def test_stale_port_never_substitutes_a_different_camera(cameras):
 
     assert 'Sony ZV-E10 (Control)' in str(error.value)
     assert fakes['cv2'].instances == []
+
+
+def test_claim_failure_releases_macos_ptp_and_retries(cameras, monkeypatch):
+    fake_gp, fakes = cameras
+    fake_gp.detected = [('Sony ZV-E10 (Control)', 'usb:000,001')]
+    attempts = []
+    released = []
+
+    class ClaimBlockedCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            attempts.append(port)
+            if len(attempts) == 1:
+                raise CameraBackendError('Could not claim the USB device (-53)')
+            self.model = model
+            self.port = port
+
+        def is_healthy(self):
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', ClaimBlockedCamera)
+    monkeypatch.setattr(device_utils, '_is_darwin', lambda: True)
+    monkeypatch.setattr(
+        device_utils.DeviceUtils, '_reclaim_macos_ptp_claim',
+        lambda self: released.append(True) or True, raising=False)
+
+    devices = _build(camera_settings=CameraSettings(
+        backend='gphoto2', model='Sony ZV-E10 (Control)'), reclaim_ptp_daemon=True)
+
+    assert attempts == ['usb:000,001', 'usb:000,001']
+    assert released == [True]
+    assert devices._port == 'usb:000,001'
+
+
+def test_claim_recovery_is_opt_in(cameras, monkeypatch):
+    fake_gp, _fakes = cameras
+    fake_gp.detected = [('Sony ZV-E10 (Control)', 'usb:000,001')]
+    released = []
+
+    class ClaimBlockedCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            raise CameraBackendError('Could not claim the USB device (-53)')
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', ClaimBlockedCamera)
+    monkeypatch.setattr(device_utils, '_is_darwin', lambda: True)
+    monkeypatch.setattr(
+        device_utils.DeviceUtils, '_reclaim_macos_ptp_claim',
+        lambda self: released.append(True) or True, raising=False)
+
+    with pytest.raises(CameraBackendError):
+        _build(camera_settings=CameraSettings(
+            backend='gphoto2', model='Sony ZV-E10 (Control)'))
+
+    assert released == []

@@ -1,5 +1,16 @@
 # InfiBooth release / installation notes
 
+## 1.3.8 — automatic recovery from macOS PTP camera claims (2026-10-31)
+
+When macOS's `ptpcamerad` keeps the selected USB camera claimed after the booth
+quits, a replug or a USB reset, InfiBooth now releases that claim, waits for the
+camera to re-enumerate, and retries the configured model automatically instead of
+showing a permanent "cannot connect" error. It only does this for an explicit
+gPhoto2 selection whose open failed with claim/busy diagnostics; a different
+camera or the built-in webcam is never substituted. The behaviour is on by
+default and can be disabled with `[Camera] RECLAIM_PTP_DAEMON = False` if another
+application must keep the camera.
+
 ## 1.3.7 — camera reconnects after USB re-enumeration (2026-10-31)
 
 Evidence: `docs/reviews/camera-port-recovery-1.3.7.md`.

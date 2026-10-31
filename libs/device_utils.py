@@ -1,4 +1,6 @@
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -1040,8 +1042,9 @@ class DeviceUtils:
 
     def __init__(self, printer_name=None, picamera2_port=0, cv2_port=-1, zoom=None,
                  dslr_liveview_params=None, dslr_capture_params=None,
-                 camera_settings=None):
+                 camera_settings=None, reclaim_ptp_daemon=False):
         self._zoom = zoom
+        self._reclaim_ptp_daemon_enabled = bool(reclaim_ptp_daemon)
         self._backend = None
         self._model = None
         self._port = None
@@ -1213,6 +1216,20 @@ class DeviceUtils:
                     candidate_model, candidate_port,
                     ', '.join(port for _, port in selection))
             break
+
+        claim_blocked = any(
+            token in failure.lower()
+            for failure in failures
+            for token in ('claim', 'busy', '-53'))
+        if (camera is None and claim_blocked and self._reclaim_ptp_daemon_enabled
+                and _is_darwin()):
+            camera = self._recover_gphoto2_ptp_claim(
+                model or selection[0][0], liveview, capture)
+            if camera is not None:
+                chosen_model = getattr(camera, 'model', None) or chosen_model
+                chosen_port = getattr(camera, 'port', None) or chosen_port
+                failures = []
+
         if camera is None:
             if len(selection) == 1:
                 raise CameraBackendError(
@@ -1229,6 +1246,84 @@ class DeviceUtils:
         self._port = getattr(camera, 'port', None) or port
         Logger.info('DeviceUtils: switch to gPhoto2 camera model=%r port=%r',
                     self._model, self._port)
+
+    def _recover_gphoto2_ptp_claim(self, expected_model, liveview, capture):
+        """Wait through USB re-enumeration while releasing repeated PTP claims.
+
+        Killing ptpcamerad momentarily makes the USB camera disappear; it then
+        re-enumerates and the daemon can reclaim it. Re-discover candidates, release
+        the daemon again when needed, and try the configured model until the deadline.
+        """
+        deadline = time.monotonic() + 10.0
+        attempts = 0
+        while time.monotonic() < deadline:
+            self._reclaim_macos_ptp_claim()
+            time.sleep(0.45)
+            try:
+                candidates = self._gphoto_candidates()
+            except CameraBackendError:
+                candidates = []
+            model_matches = [
+                (candidate_model, candidate_port)
+                for candidate_model, candidate_port in candidates
+                if candidate_model == expected_model
+            ]
+            for candidate_model, candidate_port in model_matches:
+                attempts += 1
+                try:
+                    camera = Gphoto2Camera(
+                        dslr_liveview_params=liveview,
+                        dslr_capture_params=capture,
+                        model=candidate_model,
+                        port=candidate_port,
+                    )
+                    Logger.warning(
+                        'DeviceUtils: reconnected gPhoto2 camera %r at %r after '
+                        'releasing the macOS PTP claim (attempt %s)',
+                        candidate_model, candidate_port, attempts)
+                    return camera
+                except Exception:
+                    continue
+        Logger.warning('DeviceUtils: macOS PTP claim recovery did not open %r',
+                       expected_model)
+        return None
+
+    def _reclaim_macos_ptp_claim(self):
+        """Release macOS's PTPCamera service so the configured camera can be opened.
+
+        macOS ptpcamerad can hold a PC Remote Sony indefinitely after the booth quits
+        or after a replug; libgphoto2 then reports "Could not claim the USB device".
+        Only called for an explicit gphoto2 selection with claim/busy diagnostics.
+        """
+        if not _is_darwin():
+            return False
+        try:
+            found = subprocess.run(
+                ['pgrep', '-f', '/usr/libexec/ptpcamerad'],
+                capture_output=True, text=True, timeout=5)
+            pids = [int(value) for value in found.stdout.split() if value.isdigit()]
+        except Exception as exc:
+            Logger.warning('DeviceUtils: could not inspect macOS PTP claim: %s', exc)
+            return False
+        killed = []
+        for pid in pids:
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed.append(pid)
+            except ProcessLookupError:
+                continue
+            except Exception as exc:
+                Logger.warning('DeviceUtils: could not release macOS PTP pid %s: %s',
+                               pid, exc)
+        if killed:
+            Logger.warning(
+                'DeviceUtils: released macOS PTP camera claim (pid %s) so the '
+                'configured gPhoto2 camera can be opened', killed)
+            time.sleep(0.15)
+            return True
+        return False
 
     def _select_opencv(self, opencv_index):
         index = -1 if opencv_index is None else int(opencv_index)
