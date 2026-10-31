@@ -1,5 +1,26 @@
 # InfiBooth release / installation notes
 
+## 1.3.5 — operator layout repair across all screens (2026-10-31)
+
+Capture, Frames, Events, Sessions and Camera now use predictable desktop spacing
+and typography. Switching operator pages replaces the previous panel; Sessions
+and Camera no longer stack together. Live/review images are anchored inside the
+preview, absent cameras have a centered placeholder, and a fixed-width session
+column keeps actions aligned. Extra photo thumbnails scroll without pushing the
+session header out of its panel. Navigation and secondary status are separate.
+
+Frames tools wrap within their own pane; controls have consistent heights, long
+names truncate visually, and confirmation/recovery text has readable contrast.
+Events/Camera/Sessions use fixed text sizes rather than enlarging text with the
+window. Long details/messages scroll, list rows fill their viewport, and hidden
+Camera advanced fields no longer occupy empty space. Existing field values,
+navigation guards, camera selection and photo-saving behavior remain intact.
+
+Geometry checks cover1024x700 and1280x800 at densities1 and2. Native appearance
+and final package evidence are recorded in docs/reviews/operator-layout-1.3.5.md.
+Install by replacing InfiBooth.app; local ad-hoc signing remains distinct from
+Developer ID signing/notarization, which are still pending.
+
 ## 1.3.4 — visible, separate photo folders (2026-10-31)
 
 After **Finish & next**, normal Mac installs copy each event's photos into

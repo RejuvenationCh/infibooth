@@ -28,7 +28,7 @@ from __future__ import annotations
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
-from kivy.metrics import dp
+from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.gridlayout import GridLayout
@@ -44,16 +44,22 @@ from libs.kivywidgets import RoundedButton
 TEXT_COLOR = (0.93, 0.93, 0.93, 1)
 ACCENT_COLOR = screens.hex_to_rgba('#f0b84b')
 PANEL_COLOR = (0.10, 0.16, 0.22, 1)
+FONT_TINY = sp(11)
+FONT_SMALL = sp(12.5)
+FONT_NORMAL = sp(14)
+FONT_TITLE = sp(20)
 
 
-def _button(text, on_release, color=None, width=dp(112), height=dp(38), font_size=None):
+def _button(text, on_release, color=None, width=dp(112), height=dp(36), font_size=None):
     button = RoundedButton(
         text=text,
         size_hint=(None, None),
         size=(width, height),
         background_color=color or screens.CONFIRM_COLOR,
-        font_size=font_size or screens.SMALL_FONT(),
+        corner_radius=dp(6),
+        font_size=font_size or FONT_SMALL,
         bold=True,
+        shorten=True, max_lines=1,
         halign='center',
         valign='middle',
     )
@@ -73,7 +79,7 @@ def _label(text='', size_hint=(1, None), height=dp(22), font_size=None, bold=Fal
         height=height,
         color=color,
         bold=bold,
-        font_size=font_size or screens.SMALL_FONT(),
+        font_size=font_size or FONT_SMALL,
         halign=halign,
         valign='middle',
     )
@@ -89,8 +95,8 @@ def _input(text='', width=None, height=dp(32), multiline=False):
         width=width or 0,
         height=height,
         size_hint_y=None,
-        font_size=screens.SMALL_FONT(),
-        padding=(dp(6), dp(6)),
+        font_size=FONT_SMALL,
+        padding=(dp(6), dp(4)),
     )
 
 
@@ -120,7 +126,7 @@ class EventEditorOverlay(FloatLayout):
             pos=lambda instance, value: setattr(panel_background, 'pos', value),
             size=lambda instance, value: setattr(panel_background, 'size', value),
         )
-        panel.add_widget(_label(title, height=dp(34), font_size=screens.LARGE_FONT(),
+        panel.add_widget(_label(title, height=dp(34), font_size=FONT_TITLE,
                                 bold=True, color=ACCENT_COLOR))
         panel.add_widget(body)
         row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
@@ -174,10 +180,12 @@ class EventEditorScreen(screens.ColorScreen):
         toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
                             height=dp(46), spacing=dp(8))
         toolbar.add_widget(_button('BACK', self.on_back, color=screens.HOME_COLOR))
-        toolbar.add_widget(_label('EVENTS', height=dp(46), font_size=screens.LARGE_FONT(),
+        toolbar.add_widget(_label('EVENTS', height=dp(46), font_size=FONT_TITLE,
                                   bold=True, color=ACCENT_COLOR))
-        self.state_label = _label('', height=dp(46), font_size=screens.SMALL_FONT(),
+        self.state_label = _label('', height=dp(46), font_size=FONT_SMALL,
                                   halign='right')
+        self.state_label.shorten = True
+        self.state_label.max_lines = 1
         toolbar.add_widget(self.state_label)
         toolbar.add_widget(_button('SAVE', self.on_save, color=screens.CONFIRM_COLOR))
         toolbar.add_widget(_button('ACTIVATE', self.on_activate, color=screens.SHARE_COLOR))
@@ -192,7 +200,7 @@ class EventEditorScreen(screens.ColorScreen):
 
     def _build_event_list_panel(self):
         panel = BoxLayout(orientation='vertical', size_hint=(0.34, 1), spacing=dp(6))
-        panel.add_widget(_label('EVENTS', height=dp(26), bold=True, color=ACCENT_COLOR))
+        panel.add_widget(_label('EVENTS', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
         scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.event_list = GridLayout(cols=1, size_hint_y=None, spacing=dp(5), padding=(0, dp(4)))
         self.event_list.bind(minimum_height=self.event_list.setter('height'))
@@ -200,13 +208,13 @@ class EventEditorScreen(screens.ColorScreen):
         panel.add_widget(scroll)
         actions = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(6))
         actions.add_widget(_button('NEW', self.on_new_event, color=screens.CONFIRM_COLOR,
-                                   width=dp(90), font_size=screens.TINY_FONT()))
+                                   width=dp(90), font_size=FONT_TINY))
         actions.add_widget(_button('DUPLICATE', self.on_duplicate_event, color=screens.HOME_COLOR,
-                                   width=dp(110), font_size=screens.TINY_FONT()))
+                                   width=dp(110), font_size=FONT_TINY))
         actions.add_widget(_button('RENAME', self.on_rename_event, color=screens.HOME_COLOR,
-                                   width=dp(100), font_size=screens.TINY_FONT()))
+                                   width=dp(100), font_size=FONT_TINY))
         panel.add_widget(actions)
-        self.events_hint = _label('', height=dp(34), font_size=screens.TINY_FONT(),
+        self.events_hint = _label('', height=dp(34), font_size=FONT_TINY,
                                   color=ACCENT_COLOR)
         panel.add_widget(self.events_hint)
         return panel
@@ -219,14 +227,14 @@ class EventEditorScreen(screens.ColorScreen):
         scroll.add_widget(grid)
         panel.add_widget(scroll)
 
-        grid.add_widget(_label('SETTINGS', height=dp(24), bold=True, color=ACCENT_COLOR))
+        grid.add_widget(_label('SETTINGS', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
         name_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
         name_row.add_widget(_label('Name', width=dp(110), size_hint=(None, 1)))
         self.name_input = _input()
         name_row.add_widget(self.name_input)
         grid.add_widget(name_row)
 
-        grid.add_widget(_label('TIMING', height=dp(24), bold=True, color=ACCENT_COLOR))
+        grid.add_widget(_label('TIMING', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
         self.timing_inputs = {}
         for field, label in (
             ('countdown_first', 'First countdown (s)'),
@@ -248,7 +256,7 @@ class EventEditorScreen(screens.ColorScreen):
         filters_row.add_widget(self.filters_button)
         grid.add_widget(filters_row)
 
-        grid.add_widget(_label('BRANDING', height=dp(24), bold=True, color=ACCENT_COLOR))
+        grid.add_widget(_label('BRANDING', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
         self.branding_inputs = {}
         for field, label in (
             ('title', 'Title'),
@@ -263,21 +271,21 @@ class EventEditorScreen(screens.ColorScreen):
             row.add_widget(field_input)
             grid.add_widget(row)
 
-        grid.add_widget(_label('LAYOUTS', height=dp(24), bold=True, color=ACCENT_COLOR))
+        grid.add_widget(_label('LAYOUTS', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
         self.layouts_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(4))
         self.layouts_grid.bind(minimum_height=self.layouts_grid.setter('height'))
         grid.add_widget(self.layouts_grid)
-        edit_row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
+        edit_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(8))
         edit_row.add_widget(_button('EDIT LAYOUT', self.on_edit_layout,
                                     color=screens.SHARE_COLOR, width=dp(150)))
         grid.add_widget(edit_row)
 
-        grid.add_widget(_label('PREFLIGHT', height=dp(24), bold=True, color=ACCENT_COLOR))
-        self.preflight_label = _label('', height=dp(190), font_size=screens.TINY_FONT(),
+        grid.add_widget(_label('PREFLIGHT', height=dp(28), font_size=FONT_NORMAL, bold=True, color=ACCENT_COLOR))
+        self.preflight_label = _label('', height=dp(190), font_size=FONT_TINY,
                                       color=TEXT_COLOR, halign='left')
         grid.add_widget(self.preflight_label)
 
-        self.status_label = _label('Ready', height=dp(40), font_size=screens.TINY_FONT(),
+        self.status_label = _label('Ready', height=dp(40), font_size=FONT_TINY,
                                    color=ACCENT_COLOR)
         panel.add_widget(self.status_label)
         return panel
@@ -497,8 +505,9 @@ class EventEditorScreen(screens.ColorScreen):
                 label = '> ' + label
             button = _button(label, lambda *_args, event_id=event['id']: self.on_select_event(event_id),
                              color=screens.SHARE_COLOR if selected else screens.HOME_COLOR,
-                             width=dp(300), height=dp(36), font_size=screens.TINY_FONT())
+                             width=dp(300), height=dp(36), font_size=FONT_TINY)
             button.halign = 'left'
+            button.size_hint_x = 1
             self.event_list.add_widget(button)
 
     def _refresh_layouts(self):
@@ -512,7 +521,7 @@ class EventEditorScreen(screens.ColorScreen):
         filenames = sorted(set(assigned) | set(readiness))
         if not filenames:
             self.layouts_grid.add_widget(_label('No layout files found. Create one in the layout editor.',
-                                                height=dp(30), font_size=screens.TINY_FONT()))
+                                                height=dp(30), font_size=FONT_TINY))
             return
         for filename in filenames:
             info = readiness.get(filename) or self.model.inspect_layout(filename)
@@ -522,8 +531,9 @@ class EventEditorScreen(screens.ColorScreen):
             color = screens.CONFIRM_COLOR if assigned_now else screens.HOME_COLOR
             button = _button(text, lambda *_args, name=filename: self.on_toggle_layout(name),
                              color=color, width=dp(520), height=dp(32),
-                             font_size=screens.TINY_FONT())
+                             font_size=FONT_TINY)
             button.halign = 'left'
+            button.size_hint_x = 1
             self.layouts_grid.add_widget(button)
             if self._selected_layout is None and assigned_now:
                 self._selected_layout = filename
@@ -572,7 +582,7 @@ class EventEditorScreen(screens.ColorScreen):
         if not self.has_unsaved_changes():
             on_confirm()
             return
-        body = _label(message, height=dp(60), font_size=screens.SMALL_FONT())
+        body = _label(message, height=dp(60), font_size=FONT_SMALL)
         self.show_overlay(EventEditorOverlay(
             self, 'UNSAVED CHANGES', body,
             (('DISCARD', lambda *_args: self._overlay_confirm(on_confirm), screens.HOME_COLOR),
@@ -599,7 +609,7 @@ class EventEditorScreen(screens.ColorScreen):
                                  message='Discard unsaved changes to the current event and create a new one?')
 
     def _open_new_event_overlay(self):
-        body = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(60), spacing=dp(6))
+        body = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(72), spacing=dp(6))
         body.add_widget(_label('Event name', height=dp(24)))
         name_input = _input(height=dp(34))
         body.add_widget(name_input)

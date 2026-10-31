@@ -54,7 +54,7 @@ def _button(text, callback, color=SECONDARY, width=None, height=dp(34), size_hin
     button = RoundedButton(
         text=text, size_hint=size_hint, size=(width or dp(120), height),
         background_color=color, font_size=font_size or sp(13), bold=True,
-        halign='center', valign='middle')
+        halign='center', valign='middle', corner_radius=dp(6))
     button.bind(size=button.setter('text_size'))
     button.bind(on_release=callback)
     return button
@@ -175,6 +175,11 @@ class CaptureWorkspaceView(BoxLayout):
         for caption, widget in (('Event', self.event_spinner),
                                 ('Frame', self.frame_spinner),
                                 ('Capture mode', self.mode_spinner)):
+            widget.shorten = True
+            widget.shorten_from = 'right'
+            widget.max_lines = 1
+            widget.bind(size=lambda field, size: setattr(
+                field, 'text_size', (max(dp(1), size[0] - dp(16)), size[1])))
             column = BoxLayout(orientation='vertical', spacing=dp(2))
             column.add_widget(_label(caption, height=dp(18), size=(1, None), color=MUTED,
                                      font_size=sp(11)))
@@ -208,14 +213,21 @@ class CaptureWorkspaceView(BoxLayout):
                         lambda: 30)() if getattr(self.app, 'devices', None) else 30,
             blur=getattr(self.app, 'BLUR_CAMERA', False),
             blur_refresh_frames=getattr(self.app, 'PREVIEW_BLUR_REFRESH_FRAMES', 1),
-            fit_mode='contain')
+            fit_mode='contain', pos_hint={'center_x': 0.5, 'center_y': 0.5})
         self.preview_area.add_widget(self.camera)
         try:
             self.camera.start()
         except Exception:
             pass
-        self.review_image = Image(fit_mode='contain', opacity=0)
+        self.review_image = Image(fit_mode='contain', opacity=0,
+                                  pos_hint={'x': 0, 'y': 0})
         self.preview_area.add_widget(self.review_image)
+        self.preview_placeholder = _label(
+            'Camera unavailable\nOpen Camera setup to connect your camera.',
+            height=dp(90), size=(1, 1), color=MUTED, halign='center',
+            font_size=sp(14))
+        self.preview_placeholder.pos_hint = {'x': 0, 'y': 0}
+        self.preview_area.add_widget(self.preview_placeholder)
         self.overlay_label = _label('', height=dp(90), size=(1, None), color=(1, 1, 1, 1),
                                     bold=True, halign='center', font_size=sp(36),
                                     markup=True)
@@ -235,8 +247,9 @@ class CaptureWorkspaceView(BoxLayout):
         body.add_widget(preview_panel)
 
         # Session column.
-        side = BoxLayout(orientation='vertical', size_hint=(0.30, 1), spacing=dp(8))
-        session_box = BoxLayout(orientation='vertical', spacing=dp(6), padding=dp(10))
+        side = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(320),
+                         spacing=dp(8))
+        session_box = BoxLayout(orientation='vertical', spacing=dp(6), padding=dp(12))
         with session_box.canvas.before:
             Color(*PANEL)
             self._session_bg = Rectangle(pos=session_box.pos, size=session_box.size)
@@ -247,28 +260,43 @@ class CaptureWorkspaceView(BoxLayout):
                                  font_size=sp(15)))
         self.count_label = _label('0 / 0', height=dp(24), size=(None, 1), color=MUTED,
                                   halign='right', font_size=sp(12))
+        self.count_label.width = dp(44)
         header.add_widget(self.count_label)
         session_box.add_widget(header)
+        self.thumbs_scroll = ScrollView(size_hint=(1, None), height=dp(104),
+                                         do_scroll_x=False, bar_width=dp(4))
         self.thumbs_grid = GridLayout(cols=3, size_hint=(1, None), height=dp(104),
-                                      spacing=dp(6))
+                                      spacing=dp(6), row_default_height=dp(104),
+                                      row_force_default=True)
         self.thumb_tiles = []
-        session_box.add_widget(self.thumbs_grid)
+        self._thumb_selected = None
+        self.thumbs_scroll.add_widget(self.thumbs_grid)
+        session_box.add_widget(self.thumbs_scroll)
         self.retake_button = _button('Retake selected photo', self._retake, color=SECONDARY,
-                                     width=dp(200), height=dp(34), size_hint=(1, None),
+                                     width=dp(200), height=dp(32), size_hint=(1, None),
                                      font_size=sp(13))
         session_box.add_widget(self.retake_button)
-        self.note_label = _label('', height=dp(58), size=(1, None), color=MUTED,
+        self.note_label = _label('', height=dp(48), size=(1, None), color=MUTED,
                                  font_size=sp(12))
         session_box.add_widget(self.note_label)
-        self.notice_label = _label('', height=dp(52), size=(1, None), color=ACCENT,
-                                   font_size=sp(12), markup=True)
-        session_box.add_widget(self.notice_label)
+        self.notice_scroll = ScrollView(size_hint=(1, None), height=0,
+                                         do_scroll_x=False, bar_width=dp(4))
+        self.notice_label = Label(text='', size_hint=(1, None), color=ACCENT,
+                                   font_size=sp(12), markup=True, halign='left',
+                                   valign='top', padding=(0, dp(2)))
+        self.notice_label.bind(
+            width=lambda label, width: setattr(label, 'text_size', (max(1, width), None)),
+            texture_size=lambda label, size: setattr(label, 'height', max(1, size[1])),
+            text=lambda label, value: setattr(self.notice_scroll, 'height', dp(56) if value else 0))
+        self.notice_scroll.add_widget(self.notice_label)
+        session_box.add_widget(self.notice_scroll)
+        session_box.add_widget(BoxLayout(size_hint=(1, 1)))
         self.primary_button = _button('Start sequence', self._primary, color=PRIMARY,
-                                      width=dp(240), height=dp(46), size_hint=(1, None),
+                                      width=dp(240), height=dp(42), size_hint=(1, None),
                                       font_size=sp(16))
         session_box.add_widget(self.primary_button)
         self.cancel_button = _button('Cancel session', self._cancel, color=DANGER,
-                                     width=dp(200), height=dp(32), size_hint=(1, None),
+                                     width=dp(200), height=dp(30), size_hint=(1, None),
                                      font_size=sp(12))
         session_box.add_widget(self.cancel_button)
         side.add_widget(session_box)
@@ -475,6 +503,7 @@ class CaptureWorkspaceView(BoxLayout):
         except Exception as exc:
             camera = {'available': False, 'message': str(exc)}
         camera_ready = bool(camera.get('available'))
+        self.preview_placeholder.opacity = 0
         model = camera.get('model') or camera.get('name') or 'Selected camera'
         backend = camera.get('backend') or ''
         if camera_ready:
@@ -525,8 +554,9 @@ class CaptureWorkspaceView(BoxLayout):
                 self.live_button.opacity = 1
             else:
                 self.review_image.opacity = 0
-                self.camera.opacity = 1
-                self.preview_caption.text = 'Live camera preview'
+                self.camera.opacity = 1 if camera_ready else 0
+                self.preview_placeholder.opacity = 0 if camera_ready else 1
+                self.preview_caption.text = 'Live camera preview' if camera_ready else 'No camera preview'
                 self.live_button.opacity = 0
 
         note = self._note_text(snapshot, camera_ready)
@@ -536,8 +566,6 @@ class CaptureWorkspaceView(BoxLayout):
             self._set_notice(str(error), error=True)
         elif phase == 'save_error':
             self._set_notice('Session could not be saved. Your photos are still here; Retry save.', error=True)
-        elif not camera_ready and not self._all_taken(snapshot):
-            self._set_notice('The selected camera is unavailable. Existing photos remain reviewable; reconnect before capture.', error=False)
         else:
             self._set_notice('')
         self._refresh_event_locks(snapshot)
@@ -564,12 +592,18 @@ class CaptureWorkspaceView(BoxLayout):
         while len(self.thumb_tiles) > required:
             tile = self.thumb_tiles.pop()
             self.thumbs_grid.remove_widget(tile)
-        self.thumbs_grid.height = dp(104) if required <= 3 else dp(208)
+        rows = max(1, (required + 2) // 3)
+        self.thumbs_grid.height = dp(104) * rows + dp(6) * (rows - 1)
         paths = self._selection_paths()
         for index, tile in enumerate(self.thumb_tiles):
             path = paths[index] if index < len(paths) else None
             tile.set_state(path=path, selected=(index == selected),
                            taken=bool(index < len(taken) and taken[index]))
+        if selected != self._thumb_selected and 0 <= selected < len(self.thumb_tiles):
+            tile = self.thumb_tiles[selected]
+            Clock.schedule_once(lambda _dt: self.thumbs_scroll.scroll_to(
+                tile, padding=dp(4), animate=False) if tile.parent is self.thumbs_grid else None, 0)
+        self._thumb_selected = selected
 
     def _frame_required_captures(self):
         index = self._current_frame_index()
@@ -630,7 +664,7 @@ class CaptureWorkspaceView(BoxLayout):
         if self._all_taken(snapshot):
             return 'Select a photo to retake, or finish and prepare the next session.'
         if not camera_ready:
-            return 'Camera unavailable. Existing photos can still be reviewed and saved.'
+            return 'Connect your camera to start. Previously captured photos stay available.'
         if phase in ('countdown', 'capturing'):
             return 'Settings are locked while capturing.'
         mode = snapshot.get('mode') or 'auto'
@@ -909,16 +943,16 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
                          size=(Window.width, Window.height), padding=dp(8), spacing=dp(6))
         self.root_layout = root
         self.add_widget(root)
-        header = BoxLayout(size_hint=(1, None), height=dp(48), spacing=dp(4),
+        header = BoxLayout(size_hint=(1, None), height=dp(44), spacing=dp(6),
                            padding=(dp(6), 0))
-        header.add_widget(_label('InfiBooth', height=dp(42), size=(dp(150), 1), bold=True,
+        header.add_widget(_label('InfiBooth', height=dp(40), size=(dp(132), 1), bold=True,
                                  color=ACCENT, font_size=sp(20)))
         self.nav_buttons = {}
         for key, label in (('capture', 'Capture'), ('frames', 'Frames'),
                            ('events', 'Events'), ('sessions', 'Sessions'),
                            ('camera', 'Camera')):
             button = _button(label, lambda _b, p=key: self.show_page(p), color=SECONDARY,
-                             width=dp(92), height=dp(36), font_size=sp(13))
+                             width=dp(86), height=dp(34), font_size=sp(13))
             self.nav_buttons[key] = button
             header.add_widget(button)
         header.add_widget(_label('', height=dp(42), size=(1, 1)))
@@ -926,10 +960,12 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
                                      color=SECONDARY, width=dp(104), height=dp(36),
                                      font_size=sp(12))
         header.add_widget(self.photos_button)
-        self.status_label = _label('', height=dp(42), size=(dp(190), 1), color=MUTED,
-                                   halign='right', font_size=sp(12))
-        header.add_widget(self.status_label)
         root.add_widget(header)
+        self.status_label = _label('', height=0, size=(1, None), color=MUTED,
+                                   font_size=sp(12))
+        self.status_label.bind(text=lambda label, value: setattr(
+            label, 'height', dp(22) if value else 0))
+        root.add_widget(self.status_label)
         self.content = BoxLayout(orientation='vertical', size_hint=(1, 1))
         root.add_widget(self.content)
         Window.bind(size=self._on_window_resize)
@@ -990,8 +1026,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         if page in ('frames', 'events'):
             self.open_editor(page)
             return
-        if self._capture_view is not None:
-            self._teardown_view()
+        self._teardown_view()
         self._page = page
         if page == 'capture':
             self._show_capture()

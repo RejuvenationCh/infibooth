@@ -43,14 +43,14 @@ import subprocess
 from pathlib import Path
 
 from kivy.graphics import Color, Rectangle
-from kivy.metrics import dp
+from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.spinner import Spinner
+from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.uix.textinput import TextInput
 
 import libs.screens as screens
@@ -178,12 +178,14 @@ def _make_button(text, on_release, color=None, width=dp(130), height=dp(34),
         size_hint=(None, None),
         size=(width, height),
         background_color=color or screens.HOME_COLOR,
-        font_size=font_size or screens.TINY_FONT(),
+        font_size=font_size or sp(12.5),
+        corner_radius=dp(6),
         bold=True,
         halign=halign,
         valign='middle',
     )
     button.bind(size=button.setter('text_size'))
+    button.text_size = button.size
     button.bind(on_release=on_release)
     return button
 
@@ -199,7 +201,7 @@ def _label(text='', height=dp(22), font_size=None, bold=False, color=TEXT_COLOR,
         height=height,
         color=color,
         bold=bold,
-        font_size=font_size or screens.TINY_FONT(),
+        font_size=font_size or sp(12.5),
         halign=halign,
         valign='middle',
     )
@@ -207,7 +209,16 @@ def _label(text='', height=dp(22), font_size=None, bold=False, color=TEXT_COLOR,
     return label
 
 
-def _input(text='', width=None, height=dp(30)):
+def _flow_label(text='', font_size=None, bold=False, color=TEXT_COLOR):
+    label = Label(text=str(text), size_hint=(1, None),
+                  font_size=font_size or sp(12.5), color=color, bold=bold,
+                  halign='left', valign='top')
+    label.bind(width=lambda instance, width: setattr(instance, 'text_size', (width, None)))
+    label.bind(texture_size=lambda instance, size: setattr(instance, 'height', size[1] + dp(4)))
+    return label
+
+
+def _input(text='', width=None, height=dp(34)):
     return TextInput(
         text=str(text or ''),
         multiline=False,
@@ -215,9 +226,17 @@ def _input(text='', width=None, height=dp(30)):
         width=width or 0,
         height=height,
         size_hint_y=None,
-        font_size=screens.TINY_FONT(),
+        font_size=sp(12.5),
         padding=(dp(5), dp(5)),
     )
+
+
+class _EventFilterOption(SpinnerOption):
+    def __init__(self, **kwargs):
+        super().__init__(font_size=sp(12.5), height=dp(34),
+                         shorten=True, shorten_from='right', **kwargs)
+        self.bind(size=self.setter('text_size'))
+        self.text_size = self.size
 
 
 # ---------------------------------------------------------------------------
@@ -256,17 +275,20 @@ class SessionsView(BoxLayout):
     def _build(self):
         toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
                             height=dp(40), spacing=dp(8))
-        toolbar.add_widget(_label('SESSIONS', height=dp(40), bold=True,
-                                  color=ACCENT_COLOR, width=dp(120)))
+        toolbar.add_widget(_label('Sessions', height=dp(40), bold=True,
+                                  color=ACCENT_COLOR, width=dp(120), font_size=sp(20)))
         self.event_filter = Spinner(
             text='All events', values=['All events'], size_hint=(None, None),
-            size=(dp(220), dp(32)), font_size=screens.TINY_FONT())
+            size=(dp(220), dp(32)), font_size=sp(12.5),
+            shorten=True, shorten_from='right', option_cls=_EventFilterOption)
+        self.event_filter.bind(size=self.event_filter.setter('text_size'))
+        self.event_filter.text_size = self.event_filter.size
         self.event_filter.bind(text=self._on_event_filter_changed)
         toolbar.add_widget(self.event_filter)
         toolbar.add_widget(_make_button('REFRESH', self.on_refresh,
                                         color=screens.SHARE_COLOR, width=dp(100)))
         self.status_label = _label('Loading sessions...', height=dp(40),
-                                   font_size=screens.TINY_FONT(), color=ACCENT_COLOR)
+                                   font_size=sp(12.5), color=ACCENT_COLOR)
         toolbar.add_widget(self.status_label)
         self.add_widget(toolbar)
 
@@ -280,25 +302,26 @@ class SessionsView(BoxLayout):
 
         details = BoxLayout(orientation='vertical', size_hint=(0.52, 1),
                             spacing=dp(6), padding=(dp(8), dp(4)))
-        self.details_label = _label('Select a session to inspect it (read-only).',
-                                    font_size=screens.TINY_FONT(), color=TEXT_COLOR,
-                                    halign='left', size_hint=(1, 1))
-        details.add_widget(self.details_label)
-        self.sharing_label = _label('Sharing not configured', height=dp(22),
-                                    font_size=screens.TINY_FONT(), color=MUTED_COLOR)
+        self.details_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
+        self.details_label = _flow_label('Select a session to inspect it (read-only).')
+        self.details_scroll.add_widget(self.details_label)
+        details.add_widget(self.details_scroll)
+        self.sharing_label = _flow_label('Sharing not configured',
+                                         font_size=sp(11), color=MUTED_COLOR)
         details.add_widget(self.sharing_label)
         actions = BoxLayout(size_hint=(1, None), height=dp(38), spacing=dp(8))
         self.finder_button = _make_button('OPEN IN FINDER', self.open_selected_in_finder,
                                           color=screens.CONFIRM_COLOR, width=dp(170))
         self.finder_button.disabled = True
+        self.finder_button.size_hint_x = 1
         actions.add_widget(self.finder_button)
         self.share_button = _make_button('SHOW QR / SHARING', self.on_share_action,
                                          color=screens.SHARE_COLOR, width=dp(190))
         self.share_button.disabled = True
+        self.share_button.size_hint_x = 1
         actions.add_widget(self.share_button)
         details.add_widget(actions)
-        self.details_status = _label('', height=dp(36), font_size=screens.TINY_FONT(),
-                                     color=ACCENT_COLOR)
+        self.details_status = _flow_label('', font_size=sp(11), color=ACCENT_COLOR)
         details.add_widget(self.details_status)
         body.add_widget(details)
         self.add_widget(body)
@@ -424,12 +447,14 @@ class SessionsView(BoxLayout):
             created = _safe_text(row.get('created_at') or row.get('id'), 19)
             captures = row.get('capture_count')
             capture_text = f'{captures} capture(s)' if captures is not None else 'legacy'
-            label = f"{created}  |  {row.get('status_label')}  |  {capture_text}"
+            label = f"{created}  |  {row.get('status_label')}\n{capture_text}"
             button = _make_button(
                 label,
                 lambda *_args, row_index=index: self.select_row(row_index),
                 color=screens.SHARE_COLOR if index == self._selected_index else screens.HOME_COLOR,
-                width=dp(460), height=dp(32), halign='left')
+                height=dp(36), font_size=sp(11), halign='left')
+            button.size_hint_x = 1
+            button.padding = (dp(8), 0)
             self.rows_grid.add_widget(button)
 
     def _render_empty_state(self):
@@ -678,9 +703,9 @@ class CameraView(BoxLayout):
     def _build(self):
         toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
                             height=dp(40), spacing=dp(8))
-        toolbar.add_widget(_label('CAMERA', height=dp(40), bold=True,
-                                  color=ACCENT_COLOR, width=dp(120)))
-        self.status_label = _label('', height=dp(40), font_size=screens.TINY_FONT(),
+        toolbar.add_widget(_label('Camera', height=dp(40), bold=True,
+                                  color=ACCENT_COLOR, width=dp(120), font_size=sp(20)))
+        self.status_label = _label('', height=dp(40), font_size=sp(12.5),
                                    color=ACCENT_COLOR)
         toolbar.add_widget(self.status_label)
         toolbar.add_widget(_make_button('RETRY CONNECTION', self.on_retry,
@@ -689,49 +714,53 @@ class CameraView(BoxLayout):
                                         color=screens.HOME_COLOR, width=dp(120)))
         self.add_widget(toolbar)
 
+        self.body_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
+        self.body = BoxLayout(orientation='vertical', size_hint=(1, None),
+                              spacing=dp(16))
+        self.body.bind(minimum_height=self.body.setter('height'))
+        self.body_scroll.add_widget(self.body)
+        self.add_widget(self.body_scroll)
         self.normal_panel = BoxLayout(orientation='vertical', size_hint=(1, None),
-                                      height=dp(120), spacing=dp(4))
-        self.selected_label = _label('Selected camera: unknown', height=dp(28),
-                                     font_size=screens.SMALL_FONT(), bold=True)
+                                      spacing=dp(6))
+        self.normal_panel.bind(minimum_height=self.normal_panel.setter('height'))
+        self.selected_label = _flow_label('Selected camera: unknown',
+                                          font_size=sp(14), bold=True)
         self.normal_panel.add_widget(self.selected_label)
-        self.detail_label = _label('', height=dp(52), font_size=screens.TINY_FONT(),
-                                   color=TEXT_COLOR)
+        self.detail_label = _flow_label('')
         self.normal_panel.add_widget(self.detail_label)
-        self.availability_label = _label('', height=dp(36), font_size=screens.TINY_FONT(),
-                                         color=MUTED_COLOR)
-        self.normal_panel.add_widget(self.availability_label)
-        self.add_widget(self.normal_panel)
+        self.body.add_widget(self.normal_panel)
 
-        self.advanced_panel = BoxLayout(orientation='vertical', size_hint=(1, 1),
+        self.advanced_panel = BoxLayout(orientation='vertical', size_hint=(1, None),
                                         spacing=dp(6), padding=(dp(6), dp(4)))
-        self.advanced_panel.add_widget(_label(
+        self.advanced_panel.bind(minimum_height=self.advanced_panel.setter('height'))
+        self.advanced_panel.add_widget(_flow_label('Advanced selection',
+                                                    font_size=sp(14), bold=True))
+        self.advanced_panel.add_widget(_flow_label(
             'Advanced selection (used for preview AND capture; never falls back to a webcam):',
-            height=dp(26), font_size=screens.TINY_FONT(), color=MUTED_COLOR))
-        form = GridLayout(cols=2, size_hint=(1, None), height=dp(160), spacing=dp(6))
-        form.add_widget(_label('Backend', height=dp(30)))
+            font_size=sp(11), color=MUTED_COLOR))
+        form = GridLayout(cols=2, size_hint=(1, None), height=dp(160), spacing=dp(8))
+        form.add_widget(_label('Backend', width=dp(120), height=dp(34)))
         self.backend_spinner = Spinner(
             text='gphoto2', values=list(CAMERA_BACKENDS), size_hint=(1, None),
-            height=dp(30), font_size=screens.TINY_FONT())
+            height=dp(34), font_size=sp(12.5))
         form.add_widget(self.backend_spinner)
-        form.add_widget(_label('Model', height=dp(30)))
+        form.add_widget(_label('Model', width=dp(120), height=dp(34)))
         self.model_input = _input()
         form.add_widget(self.model_input)
-        form.add_widget(_label('USB port', height=dp(30)))
+        form.add_widget(_label('USB port', width=dp(120), height=dp(34)))
         self.port_input = _input()
         form.add_widget(self.port_input)
-        form.add_widget(_label('Webcam index', height=dp(30)))
+        form.add_widget(_label('Webcam index', width=dp(120), height=dp(34)))
         self.opencv_input = _input()
         form.add_widget(self.opencv_input)
         self.advanced_panel.add_widget(form)
-        self.advanced_status = _label('', height=dp(30), font_size=screens.TINY_FONT(),
-                                      color=ACCENT_COLOR)
+        self.advanced_status = _flow_label('', font_size=sp(11), color=ACCENT_COLOR)
         self.advanced_panel.add_widget(self.advanced_status)
         self.advanced_panel.add_widget(_make_button('SAVE + RECONNECT', self.on_apply,
                                                     color=screens.CONFIRM_COLOR,
                                                     width=dp(200)))
         self.advanced_panel.opacity = 0
         self.advanced_panel.disabled = True
-        self.add_widget(self.advanced_panel)
         self._advanced_visible = False
 
     # -- status ---------------------------------------------------------
@@ -777,10 +806,11 @@ class CameraView(BoxLayout):
         self._status = self._read_status()
         description = describe_camera_status(self._status)
         self.selected_label.text = f"Selected camera: {description['model'] or 'not selected'}"
-        self.detail_label.text = description['detail']
-        self.availability_label.text = description['label']
-        self.availability_label.color = (ACCENT_COLOR if description['available'] else MUTED_COLOR)
-        self.status_label.text = description['label']
+        connection = ' · '.join(str(description[key]) for key in ('backend', 'port')
+                                if description.get(key))
+        self.detail_label.text = '\n'.join(part for part in
+                                           (connection, description['detail']) if part)
+        self.status_label.text = 'Camera ready' if description['available'] else 'Camera not available'
         self.status_label.color = ACCENT_COLOR if description['available'] else MUTED_COLOR
         settings = self._read_settings() or {}
         if not self._advanced_visible:
@@ -798,6 +828,10 @@ class CameraView(BoxLayout):
         self._advanced_visible = not self._advanced_visible
         self.advanced_panel.opacity = 1 if self._advanced_visible else 0
         self.advanced_panel.disabled = not self._advanced_visible
+        if self._advanced_visible:
+            self.body.add_widget(self.advanced_panel)
+        else:
+            self.body.remove_widget(self.advanced_panel)
         return self._advanced_visible
 
     def on_retry(self, *args):
@@ -983,17 +1017,21 @@ class NavigationGuardOverlay(FloatLayout):
         panel.bind(pos=lambda _i, v: setattr(self._panel_rect, 'pos', v),
                    size=lambda _i, v: setattr(self._panel_rect, 'size', v))
         panel.add_widget(_label('UNSAVED WORK', height=dp(30), bold=True,
-                                color=ACCENT_COLOR, font_size=screens.LARGE_FONT()))
-        panel.add_widget(_label(self.request.get('message') or 'Resolve before leaving.',
-                                font_size=screens.SMALL_FONT(), size_hint=(1, 1)))
-        row = BoxLayout(size_hint=(1, None), height=dp(42), spacing=dp(8))
+                                color=ACCENT_COLOR, font_size=sp(20)))
+        self.message_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
+        self.message_label = _flow_label(self.request.get('message') or 'Resolve before leaving.')
+        self.message_scroll.add_widget(self.message_label)
+        panel.add_widget(self.message_scroll)
+        row = BoxLayout(size_hint=(1, None), height=dp(36), spacing=dp(8))
         for action in self.request.get('options') or DOCUMENT_OPTIONS:
             label = OPTION_LABELS.get(action, str(action).upper())
             color = (screens.CONFIRM_COLOR if action in ('save', 'finish')
                      else screens.CANCEL_COLOR if action in ('cancel', 'cancel_session', 'stay')
                      else screens.HOME_COLOR)
-            row.add_widget(_make_button(label, lambda *_a, choice=action: self.choose(choice),
-                                        color=color, width=dp(140)))
+            button = _make_button(label, lambda *_a, choice=action: self.choose(choice),
+                                  color=color, width=dp(140))
+            button.size_hint_x = 1
+            row.add_widget(button)
         panel.add_widget(row)
         self.add_widget(panel)
 
