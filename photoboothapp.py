@@ -329,6 +329,7 @@ class PhotoboothApp(App):
         self.sm.size = Window.size
         Window.bind(size=self._on_window_size_changed)
         Window.bind(on_request_close=self._on_request_close)
+        Window.bind(on_drop_file=self._on_drop_file)
         if _EDITOR_CHECK:
             self._editor_check_dir = _editor_check_output_dir()
             Clock.schedule_once(self._start_editor_check, 0.8)
@@ -447,6 +448,30 @@ class PhotoboothApp(App):
     def t(self, key, default=None, **kwargs):
         return self.i18n.t(key, default=default, **kwargs)
 
+    def _on_drop_file(self, window, filename, x=0, y=0, *args):
+        """Import Finder artwork without bypassing an unfinished-session guard."""
+        if self.sm.current not in (ScreenMgr.LAYOUT_EDITOR, ScreenMgr.OPERATOR_WORKSPACE):
+            return False
+        try:
+            path = os.fsdecode(filename)
+        except (TypeError, UnicodeError):
+            return False
+
+        def import_frame():
+            editor = self.sm.get_screen(ScreenMgr.LAYOUT_EDITOR)
+            if self.sm.current != ScreenMgr.LAYOUT_EDITOR:
+                workspace = self.sm.get_screen(ScreenMgr.OPERATOR_WORKSPACE)
+                workspace._open_editor('frames')
+            editor.import_artwork_path(path, target='frame')
+
+        if self.sm.current == ScreenMgr.OPERATOR_WORKSPACE:
+            return self.sm.get_screen(ScreenMgr.OPERATOR_WORKSPACE)._guard_action(import_frame)
+        import_frame()
+        return True
+
+    def _unbind_frame_drop(self):
+        Window.unbind(on_drop_file=self._on_drop_file)
+
     def on_stop(self):
         """Stop every protected resource while still holding instance ownership.
 
@@ -465,6 +490,7 @@ class PhotoboothApp(App):
                 Logger.warning('PhotoboothApp: shutdown snapshot failed: %s', exc)
 
             cleanup_steps = (
+                ('frame file drop', getattr(self, '_unbind_frame_drop', None)),
                 ('operator workspace', getattr(self, '_shutdown_operator_workspace', None)),
                 ('active session', getattr(self, '_abandon_session_on_shutdown',
                                            getattr(self, 'abandon_active_session', None))),

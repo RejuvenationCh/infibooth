@@ -974,6 +974,66 @@ class LayoutEditorModel:
         self._last_artwork_info = {'format': image_format, 'size': list(size)}
         return captured['asset_id']
 
+    def import_frame_artwork(self, source_path):
+        """Fit embedded frame artwork to its page without losing photo areas."""
+        raw, _, (width, height) = self._read_artwork(source_path)
+        width = self._validate_dimension(width, 'frame width')
+        height = self._validate_dimension(height, 'frame height')
+        if width * height > PREVIEW_MAX_PIXELS:
+            raise LayoutEditorError('Frame image is too large for editing; use an image up to 12 megapixels.')
+        self._check_artwork_limit(raw)
+        try:
+            import io
+            from PIL import Image
+            with Image.open(io.BytesIO(raw)) as image:
+                image.verify()
+            with Image.open(io.BytesIO(raw)) as image:
+                transparent = ('A' in image.getbands() or 'transparency' in image.info)
+                transparent = transparent and image.convert('RGBA').getchannel('A').getextrema()[0] < 255
+        except Exception as exc:
+            raise LayoutEditorError(f'Cannot read frame image: {exc}') from exc
+
+        old_page = self.document.page
+        frames = [layer for layer in self.document.layers
+                  if layer.type == 'image' and layer.locked and layer.x == 0
+                  and layer.y == 0 and layer.width == old_page.width
+                  and layer.height == old_page.height]
+        existing = frames[-1 if transparent else 0] if frames else None
+        if existing is None:
+            self._check_layer_capacity()
+        layer_id = existing.id if existing else uuid.uuid4().hex
+        scale_x, scale_y = width / old_page.width, height / old_page.height
+
+        def mutate(document):
+            document.page.width, document.page.height = width, height
+            for layer in document.layers:
+                layer.x *= scale_x
+                layer.y *= scale_y
+                layer.width *= scale_x
+                layer.height *= scale_y
+                self._normalise_layer_box(document, layer)
+            frame = next((layer for layer in document.layers if layer.id == layer_id), None)
+            if frame is not None:
+                document.layers.remove(frame)
+                if not any(layer.type == 'image' and layer.asset == frame.asset
+                           for layer in document.layers):
+                    document.assets.pop(frame.asset, None)
+            asset = layout_document.add_asset(document, raw, Path(source_path).name)
+            frame = layout_document.Layer(
+                id=layer_id, type='image', name='Frame artwork', x=0, y=0,
+                width=width, height=height, rotation=0, opacity=1,
+                visible=True, locked=True, asset=asset, fit='stretch')
+            if transparent:
+                document.layers.append(frame)
+            else:
+                document.layers.insert(0, frame)
+            if document.name == 'Untitled Layout':
+                document.name = Path(source_path).stem[:MAX_LAYER_NAME]
+
+        self._apply(mutate)
+        return {'layer_id': layer_id,
+                'placement': 'overlay' if transparent else 'background'}
+
     def import_image_layer(self, source_path, x=None, y=None, width=None, height=None,
                            fit='contain', name=None):
         """Embed an in-app-picked PNG/JPEG and add it as an image layer atomically."""
@@ -1042,8 +1102,17 @@ class LayoutEditorModel:
         if not path.is_file():
             raise LayoutEditorError(f'Artwork file not found: {path}')
         try:
+            with path.open('rb') as stream:
+                raw = stream.read(layout_document.MAX_ASSET_LENGTH + 1)
+        except OSError as exc:
+            raise LayoutEditorError(f'Cannot read artwork: {exc}') from exc
+        if len(raw) > layout_document.MAX_ASSET_LENGTH:
+            raise LayoutEditorError('Artwork is too large (maximum 16 MiB).')
+        self._check_artwork_limit(raw)
+        try:
+            import io
             from PIL import Image
-            with Image.open(path) as image:
+            with Image.open(io.BytesIO(raw)) as image:
                 image_format, size = image.format, image.size
         except Exception as exc:
             raise LayoutEditorError(f'Unsupported image file: {exc}') from exc
@@ -1051,10 +1120,6 @@ class LayoutEditorModel:
         if normalized not in ('PNG', 'JPEG', 'JPG'):
             raise LayoutEditorError(
                 f'Unsupported artwork format: {image_format} (use PNG or JPEG)')
-        try:
-            raw = path.read_bytes()
-        except OSError as exc:
-            raise LayoutEditorError(f'Cannot read artwork: {exc}') from exc
         return raw, normalized, size
 
     def _check_artwork_limit(self, raw):

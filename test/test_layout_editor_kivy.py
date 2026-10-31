@@ -191,7 +191,7 @@ def test_three_pane_layout_toolbar_and_readable_sizes(monkeypatch):
         labels = {child.text for child in screen.toolbar.children
                   if hasattr(child, 'text')}
         assert {'SAVE', 'SAVE COPY', 'SAVE & USE', 'UNDO', 'REDO',
-                '+ PHOTO', '+ IMAGE', '+ TEXT'} <= labels
+                'Add photo area', 'Import frame...', 'Add text'} <= labels
 
     # Layer names stay distinguishable in the compact left pane.
     screen.model.new_layout(600, 1800)

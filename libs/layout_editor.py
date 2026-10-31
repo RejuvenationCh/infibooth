@@ -209,7 +209,7 @@ class ArtworkPickerOverlay(_EditorOverlay):
         self._selected = None
         card = self._card((0.86, 0.88))
         card.add_widget(_label(
-            'IMPORT IMAGE (PNG/JPEG)', height=dp(28),
+            ('IMPORT FRAME (PNG/JPEG)' if target == 'frame' else 'IMPORT IMAGE (PNG/JPEG)'), height=dp(28),
             font_size=FONT_NORMAL, bold=True, color=(0, 0, 0, 1),
             halign='center'))
         chooser_path = (str(start_path) if start_path and os.path.isdir(str(start_path))
@@ -646,7 +646,7 @@ class EditorCanvas(RelativeLayout):
     def _layer_at_view(self, local_x, local_y):
         doc_x, doc_y = self._widget_to_doc(local_x, local_y)
         layers = self.editor.model.layers
-        index = geo.topmost_layer_at(layers, doc_x, doc_y)
+        index = geo.topmost_layer_at(layers, doc_x, doc_y, skip_locked=True)
         return layers[index] if index is not None else None
 
     # -- touch --------------------------------------------------------------
@@ -991,7 +991,9 @@ class LayerRow(BoxLayout):
                 'text': 'TEXT'}.get(layer.type, layer.type.upper())
         detail = f'{kind} {index + 1}'
         if layer.type == 'photo':
-            detail += f' \u00b7 src {int(layer.source) + 1}'
+            number = [item.id for item in editor.model.document.layers
+                      if item.type == 'photo'].index(layer.id) + 1
+            detail = f'PHOTO {number} \u00b7 Capture {int(layer.source) + 1}'
         display = f'{detail}  {_middle_shorten(layer.name, 30)}'
         if not layer.visible:
             display += '  [hidden]'
@@ -1114,9 +1116,9 @@ class LayoutEditorScreen(screens.ColorScreen):
             'FRAMES', height=TOOLBAR_HEIGHT, font_size=FONT_NORMAL, bold=True,
             color=_tint(ACCENT_COLOR), width=dp(64)))
         for text, callback, color, width in (
-            ('+ PHOTO', self.on_add_photo, screens.CONFIRM_COLOR, dp(78)),
-            ('+ IMAGE', self.on_add_image, screens.CONFIRM_COLOR, dp(82)),
-            ('+ TEXT', self.on_add_text, screens.CONFIRM_COLOR, dp(70)),
+            ('Import frame...', self.on_import_frame, screens.CONFIRM_COLOR, dp(120)),
+            ('Add photo area', self.on_add_photo, screens.CONFIRM_COLOR, dp(116)),
+            ('Add text', self.on_add_text, screens.CONFIRM_COLOR, dp(70)),
             ('UNDO', self.on_undo, screens.HOME_COLOR, dp(58)),
             ('REDO', self.on_redo, screens.HOME_COLOR, dp(58)),
             ('SAVE', self.on_save, screens.CONFIRM_COLOR, dp(64)),
@@ -1175,7 +1177,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             height=dp(26), font_size=FONT_TINY))
         pane.add_widget(name_row)
         page_row = self._row(height=dp(28))
-        page_row.add_widget(_label('WH', width=dp(22), size_hint=(None, 1),
+        page_row.add_widget(_label('Size px', width=dp(45), size_hint=(None, 1),
                                    font_size=FONT_TINY))
         self.page_width_input = _text_input(self, width=dp(54), height=dp(26))
         self.page_height_input = _text_input(self, width=dp(54), height=dp(26))
@@ -1263,6 +1265,11 @@ class LayoutEditorScreen(screens.ColorScreen):
                 text, callback, color=color, width=dp(80), height=dp(24),
                 font_size=FONT_TINY))
         pane.add_widget(file_ops)
+        decoration = _make_button(
+            'Add decoration image...', self.on_add_image, color=screens.HOME_COLOR,
+            height=dp(26), font_size=FONT_TINY)
+        decoration.size_hint_x = 1
+        pane.add_widget(decoration)
         return pane
 
     def _build_canvas_pane(self):
@@ -1277,6 +1284,9 @@ class LayoutEditorScreen(screens.ColorScreen):
                                          color=_tint(ACCENT_COLOR))
         info.add_widget(self.capture_info_label)
         pane.add_widget(info)
+        self.import_hint_label = _label(
+            '', height=dp(42), font_size=FONT_TINY, color=TEXT_COLOR)
+        pane.add_widget(self.import_hint_label)
         wrapper = FloatLayout(size_hint=(1, 1))
         with wrapper.canvas.before:
             Color(*CANVAS_COLOR)
@@ -2081,7 +2091,27 @@ class LayoutEditorScreen(screens.ColorScreen):
     def on_add_image(self, *args):
         self.show_overlay(ArtworkPickerOverlay(self, 'image'))
 
+    def on_import_frame(self, *args):
+        self.show_overlay(ArtworkPickerOverlay(self, 'frame'))
+
     def import_artwork_path(self, path, target='image', replace_layer_id=None):
+        if target == 'frame':
+            try:
+                self.flush_pending_edits()
+            except LayoutEditorError as exc:
+                self.set_status(str(exc), error=True)
+                return False
+            result = self._guard_errors(self.model.import_frame_artwork, path)
+            if result is None:
+                return False
+            photos = [layer for layer in self.model.document.layers if layer.type == 'photo']
+            self.model.select_only(photos[0].id if photos else result['layer_id'])
+            self._refresh_all()
+            self.schedule_preview()
+            self.set_status(
+                'Frame imported. Photo areas kept; drag or resize them. Undo reverses the import.'
+                if photos else 'Frame imported. Click Add photo area, then drag it over a photo opening.')
+            return True
         if target == 'asset' and replace_layer_id:
             layer_id = self._guard_errors(
                 self.model.import_image_asset, replace_layer_id, path)
@@ -2354,9 +2384,9 @@ class LayoutEditorScreen(screens.ColorScreen):
             bold=True))
         geometry = GridLayout(cols=4, size_hint_y=None, height=dp(58),
                               spacing=dp(2))
-        for key, label in (('x', 'X'), ('y', 'Y'),
-                           ('width', 'W'), ('height', 'H')):
-            geometry.add_widget(_label(label, width=dp(18), size_hint=(None, 1),
+        for key, label in (('x', 'Left'), ('y', 'Top'),
+                           ('width', 'Width'), ('height', 'Height')):
+            geometry.add_widget(_label(label, width=dp(43), size_hint=(None, 1),
                                        font_size=FONT_TINY))
             field = _text_input(
                 self, text=str(int(layer[key])) if isinstance(
@@ -2366,8 +2396,8 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.inspector_container.add_widget(geometry)
         button_row = self._row(height=dp(29))
         button_row.add_widget(_make_button(
-            'APPLY GEOMETRY', self.on_apply_geometry, color=screens.CONFIRM_COLOR,
-            width=dp(126), height=dp(27), font_size=FONT_TINY))
+            'Apply position & size', self.on_apply_geometry, color=screens.CONFIRM_COLOR,
+            width=dp(158), height=dp(27), font_size=FONT_TINY))
         button_row.add_widget(_make_button(
             'RESET', self.on_reset_inspector, color=screens.HOME_COLOR,
             width=dp(60), height=dp(27), font_size=FONT_TINY))
@@ -2585,6 +2615,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._sync_inspector(primary)
         finally:
             self._updating = False
+        self.inspector_container.disabled = bool(primary and primary.locked)
 
     def flush_pending_edits(self):
         """Apply pending fields before saving, navigating or checking dirty state."""
@@ -2593,7 +2624,7 @@ class LayoutEditorScreen(screens.ColorScreen):
     def flush_inspector_edits(self):
         """Model callback: apply/validate pending inspector fields or raise."""
         primary = self._primary_layer()
-        if primary is not None:
+        if primary is not None and not primary.locked:
             self._apply_geometry(raise_errors=True)
             self._apply_rotation(raise_errors=True)
             self._apply_opacity(raise_errors=True)
@@ -2876,7 +2907,8 @@ class LayoutEditorScreen(screens.ColorScreen):
         else:
             self.selection_label.text = (
                 f'{primary.type.upper()} \u00b7 '
-                f'{_middle_shorten(primary.name, 24)}')
+                f'{_middle_shorten(primary.name, 24)}'
+                + (' (locked; unlock in Layers)' if primary.locked else ''))
             self.layer_name_input.text = primary.name
         self._refresh_inspector()
         self._refresh_state()
@@ -2899,6 +2931,10 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.capture_info_label.text = (
             f'{placements} placement{"s" if placements != 1 else ""} \u00b7 '
             f'{captures} photo{"s" if captures != 1 else ""}')
+        self.import_hint_label.text = (
+            'Drop a PNG/JPG from Finder here, or click Import frame...\n'
+            + ('Then click Add photo area and place it over each photo opening.'
+               if placements == 0 else 'Drag photo areas or their corner handles. Finish with Save & use.'))
         options = self.model.document.print_options
         self.dup_h_button.text = ('DUP H ON' if options.get('duplicate_horizontal')
                                   else 'DUP H OFF')

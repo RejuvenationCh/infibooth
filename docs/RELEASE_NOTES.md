@@ -1,5 +1,24 @@
 # InfiBooth release / installation notes
 
+## 1.3.3 — frame import and authoring UX (2026-10-31)
+
+Drop PNG/JPEG artwork from Finder into Frames, or use **Import frame...**.
+The page adopts the image dimensions, existing photo areas scale with it, and
+the original image is embedded unchanged. Opaque images go behind the photos;
+images with transparency go above them. Artwork is locked so photo areas remain
+draggable. Reimport replaces full-page locked artwork; Undo reverses the import.
+
+**Add photo area**, a persistent next-step hint, and clearer position/size labels
+make the editing sequence explicit. Decoration images remain available separately.
+Locked artwork no longer blocks photo selection/dragging or saving a fresh layout.
+Artwork reads are bounded before image decoding. Existing session navigation guards
+still apply to drops from the operator workspace.
+
+Install by replacing the existing InfiBooth.app in Applications. Library location,
+bundle ID and camera configuration remain unchanged. Signing remains local ad-hoc;
+Developer ID signing/notarization are pending. Camera capture is outside this patch.
+Verification and its limits are recorded in `docs/reviews/frame-import-1.3.3.md`.
+
 ## 1.3.2 — physical-camera operator checks (2026-10-31)
 
 Real Sony ZV-E10 testing of the packaged 1.3.1 app passed three-shot automatic
