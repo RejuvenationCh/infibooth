@@ -133,4 +133,3 @@ source commits are documentation-only acceptance records.
 Reports delivered beside archives: `acceptance.json`, `START-HERE.md`; physical
 installation evidence and test JPEG in `Sony-Halloween-Test/`. Original art and
 prior user data preserved. Google Drive remains deferred. No merge/push/publish.
-
