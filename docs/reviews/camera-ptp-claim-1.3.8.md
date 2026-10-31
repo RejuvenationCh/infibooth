@@ -31,4 +31,11 @@ not perform recovery unless they pass `reclaim_ptp_daemon=True`.
 - Physical Sony ZV-E10: with no booth app running and `ptpcamerad` holding the
   camera, `DeviceUtils(reclaim_ptp_daemon=True)` logged two releases, re-enumerated
   `usb:000,001`, connected with `camera_ok=True`, and closed cleanly.
-- Artifact: InfiBooth 1.3.8 (build id reported with the release artifacts).
+- Packaged InfiBooth 1.3.8, build **fc930fa**, installed and launched against the
+  real Sony: startup logged two PTP releases, reconnected the camera at
+  `usb:000,001`, switched the preview/capture backend to gPhoto2 and produced no
+  stream errors. This was the exact failure mode that previously required manual
+  intervention.
+- Artifact: DMG `85e6c9a78984035f01a46b2157620540d9e330e39bde32d7a28a31ce9259fbca`,
+  ZIP `4a3f0114d3a3c282f3de00c08cb6b2e22f2fedd6836b7f2a76f4c54471cc2539`; DMG
+  read-only self-test passed; ad-hoc signing only (no Developer ID/notarization).

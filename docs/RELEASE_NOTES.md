@@ -2,6 +2,8 @@
 
 ## 1.3.8 — automatic recovery from macOS PTP camera claims (2026-10-31)
 
+Evidence: `docs/reviews/camera-ptp-claim-1.3.8.md`.
+
 When macOS's `ptpcamerad` keeps the selected USB camera claimed after the booth
 quits, a replug or a USB reset, InfiBooth now releases that claim, waits for the
 camera to re-enumerate, and retries the configured model automatically instead of
