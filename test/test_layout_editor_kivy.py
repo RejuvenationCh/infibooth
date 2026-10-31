@@ -491,3 +491,251 @@ def test_save_and_use_names_currently_selected_event(monkeypatch):
     editor._refresh_event_target()
     assert editor.target_event_id == event_a['id']
     assert 'Workspace Event A' in editor.event_target_button.text
+
+
+# ---------------------------------------------------------------------------
+# Layer list: drag reorder both directions, arrows, hints, drop mapping
+# ---------------------------------------------------------------------------
+
+def _layer_rows(screen):
+    return list(screen.layer_panel.display_rows())
+
+
+def _find_row(screen, layer_id):
+    rows = [row for row in _layer_rows(screen) if row.layer_id == layer_id]
+    assert rows, f'no row for layer {layer_id}'
+    return rows[0]
+
+
+def _attach_editor(screen):
+    """Attach the screen to the real Window so widget transforms are realistic."""
+    Window = _kivy()['Window']
+    Window.add_widget(screen)
+    screen.size = Window.size
+    screen.pos = (0, 0)
+    screen._force_layout()
+    return screen
+
+
+def _detach_editor(screen):
+    Window = _kivy()['Window']
+    if screen.parent is not None:
+        Window.remove_widget(screen)
+
+
+def _layout_widgets(widget):
+    from kivy.uix.boxlayout import BoxLayout
+    if isinstance(widget, BoxLayout):
+        widget.do_layout()
+        for child in widget.children:
+            _layout_widgets(child)
+
+
+def _layout_layer_panel(screen):
+    panel = screen.layer_panel
+    panel.update_from_scroll()
+    panel.grid.do_layout()
+    for row in _layer_rows(screen):
+        row.do_layout()
+        for child in row.children:
+            _layout_widgets(child)
+
+
+def _row_window_center(row):
+    return row.to_window(row.width / 2.0, row.height / 2.0)
+
+
+def _drag_row_to_window(screen, row, window_x, window_y):
+    """Drive the real drag handle with synthetic touches."""
+    handle = row.drag_handle
+    # Start at the handle centre in window coordinates (local -> window).
+    hx, hy = handle.to_window(handle.width / 2.0, handle.height / 2.0,
+                              initial=False)
+    touch = _kivy()['SimpleTouch'](hx, hy)
+    assert handle.on_touch_down(touch) is True
+    assert screen.layer_panel._drag_layer_id == row.layer_id
+    touch.move(window_x, window_y)
+    assert handle.on_touch_move(touch) is True
+    panel = screen.layer_panel
+    assert panel._drag_layer_id == row.layer_id
+    assert panel._drag_row is not None and panel._drag_row.drag_active is True
+    assert len(panel._drop_line.points) == 4, 'drop insertion feedback missing'
+    assert panel._drop_target_row is not None, 'drop target row feedback missing'
+    assert panel._drop_target_row is not row
+    assert handle.on_touch_up(touch) is True
+    assert panel._drag_layer_id is None
+    assert panel._drop_target_row is None
+    assert panel._drop_line.points == []
+
+
+def _make_multi_layer_editor(app, templates, count=3):
+    editor = _make_editor(app, templates)
+    editor._new_layout()
+    for index in range(count):
+        editor.on_add_photo()
+        layer = editor.model.selected_ids[0]
+        editor.model.rename_layer(layer, f'Layer {index + 1}')
+    editor.model.clear_selection()
+    editor._refresh_all()
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    return editor
+
+
+def test_layer_drag_reorder_both_directions_and_gap_mapping(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 3)
+    _attach_editor(editor)
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    bottom_id = editor.model.layers[0].id
+    top_id = editor.model.layers[-1].id
+    rows = _layer_rows(editor)
+    assert [row.layer_id for row in rows] == [layer.id for layer in
+                                              reversed(editor.model.layers)]
+
+    # Drag the back/bottom row above the front row: it becomes the front layer.
+    top_row = rows[0]
+    # Row positions for the panel mapping use parent coordinates (row.x/row.y).
+    drop_x, drop_y_top = top_row.to_window(top_row.x + top_row.width / 2.0,
+                                           top_row.y + top_row.height)
+    drop_y = drop_y_top - 2  # above the front row's centre
+    _drag_row_to_window(editor, rows[-1], drop_x, drop_y)
+    assert editor.model.layers[-1].id == bottom_id
+    assert editor.layer_panel.display_rows()[0].layer_id == bottom_id
+
+    # Drag it back to the bottom: corrected insertion mapping, not inverted.
+    editor._refresh_all()
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    rows = _layer_rows(editor)
+    dragged_row = _find_row(editor, bottom_id)
+    bottom_row = rows[-1]
+    drop_x, drop_y_bottom = bottom_row.to_window(
+        bottom_row.x + bottom_row.width / 2.0, bottom_row.y)
+    drop_y = drop_y_bottom + 4  # below the last row centre
+    _handle_x, handle_y = dragged_row.drag_handle.to_window(
+        dragged_row.drag_handle.width / 2.0,
+        dragged_row.drag_handle.height / 2.0, initial=False)
+    _drag_row_to_window(editor, dragged_row, drop_x, drop_y)
+    assert editor.model.layers[0].id == bottom_id
+    assert editor.layer_panel.display_rows()[-1].layer_id == bottom_id
+    assert editor.model.layers[-1].id == top_id
+
+    # Middle layer inserted between two rows maps to the right document slot.
+    editor._refresh_all()
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    rows = _layer_rows(editor)
+    middle = editor.model.layers[1].id
+    target_row = rows[1]
+    target_x, target_y = target_row.to_window(
+        target_row.x + target_row.width / 2.0,
+        target_row.y + target_row.height / 2.0)
+    target = editor.layer_panel.document_index_at_window(
+        target_x, target_y, dragged_layer_id=middle)
+    assert target is not None
+    assert editor.model.layers[target].id == rows[1].layer_id
+
+
+def test_layer_row_arrow_buttons_reorder(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 3)
+    _attach_editor(editor)
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    bottom_id = editor.model.layers[0].id
+    before = list(editor.model.layers)
+    row = _find_row(editor, bottom_id)
+    row.up_button.dispatch('on_release')
+    assert [layer.id for layer in editor.model.layers] != [layer.id for layer in before]
+    assert editor.model.layers.index(editor.model.get_layer(bottom_id)) == 1
+    # The per-row DOWN button moves it back.
+    editor._refresh_all()
+    row = _find_row(editor, bottom_id)
+    row.down_button.dispatch('on_release')
+    assert editor.model.layers[0].id == bottom_id
+    # Both buttons have readable labels and the handle is large enough to grab.
+    row = _find_row(editor, bottom_id)
+    assert '\u25b2' in row.up_button.text and 'UP' in row.up_button.text
+    assert '\u25bc' in row.down_button.text and 'DN' in row.down_button.text
+    assert row.drag_handle.width >= _kivy()['dp'](38)
+
+
+def test_layer_panel_hints_selected_row_and_inspector_empty_state(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 2)
+    assert 'Top = front' in editor.layer_hint_label.text
+    assert 'reorder' in editor.layer_hint_label.text
+    assert '2 layers' in editor.layer_count_label.text
+    # Selected row is visually distinct (accent background + dark label text).
+    layer_id = editor.model.layers[0].id
+    editor.select_layer(layer_id)
+    row = _find_row(editor, layer_id)
+    assert row.selected is True
+    accent = editor  # readability: selected row differs from an unselected one
+    other = [r for r in _layer_rows(editor) if r.layer_id != layer_id][0]
+    assert row.name_button.background_color != other.name_button.background_color
+    assert row.name_button.color != other.name_button.color
+
+    # Double-clicking a row starts inline rename (cheap, no modal).
+    row._on_name_release()
+    row._on_name_release()
+    assert editor.layer_name_input.focus is True
+    assert editor.layer_name_input.text == editor.model.get_layer(layer_id).name
+
+    # Helpful inspector empty state when nothing is selected.
+    editor.model.clear_selection()
+    editor._refresh_all()
+    labels = [child.text for child in editor.inspector_container.children
+              if hasattr(child, 'text')]
+    joined = ' '.join(labels).lower()
+    assert 'no layer selected' in joined
+    assert 'canvas' in joined and 'layers' in joined
+
+
+def test_layer_panel_auto_scroll_near_edges(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 12)
+    _attach_editor(editor)
+    panel = editor.layer_panel
+    _force_logical_size(editor, 1024, 700)
+    _layout_layer_panel(editor)
+    first_row = _layer_rows(editor)[0]
+    panel.start_drag(first_row.layer_id)
+    panel.scroll_y = 0.5
+    # Pointer at the bottom edge of the viewport: reveal rows below.
+    bottom_point = panel.to_window(panel.width / 2.0, 2, initial=False)
+    panel.update_drag(*bottom_point)
+    panel._auto_scroll_tick(0)
+    assert panel.scroll_y < 0.5
+    panel.scroll_y = 0.5
+    top_point = panel.to_window(panel.width / 2.0, panel.height - 2,
+                                initial=False)
+    panel.update_drag(*top_point)
+    panel._auto_scroll_tick(0)
+    assert panel.scroll_y > 0.5
+    panel.cancel_drag()
+
+
+def test_layer_drag_handle_and_row_buttons_readable_at_both_sizes(monkeypatch):
+    root, templates = _readonly_tmp(monkeypatch)
+    app = FakeApp(root, templates)
+    editor = _make_multi_layer_editor(app, templates, 2)
+    dp = _kivy()['dp']
+    for width, height in ((1024, 700), (1280, 800)):
+        density = _force_logical_size(editor, width, height)
+        _layout_layer_panel(editor)
+        hint = editor.layer_hint_label
+        assert hint.height / density >= 16
+        # Hint text fits the left pane width (no clipped render request).
+        assert hint.texture_size[0] <= hint.width + 1
+        row = _layer_rows(editor)[0]
+        for button in (row.up_button, row.down_button, row.visibility_button,
+                       row.lock_button, row.drag_handle):
+            assert button.width >= dp(38)
+            assert button.height >= dp(30) or button is row.drag_handle

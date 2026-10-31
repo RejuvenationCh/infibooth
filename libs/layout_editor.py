@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import os
+import time
 from pathlib import Path
 
 import cv2
@@ -980,30 +981,31 @@ class EditorCanvas(RelativeLayout):
 
 
 class _LayerDragHandle(Label):
-    """Small drag handle: drag a layer row up/down to reorder the layer stack."""
+    """Large drag grip: drag a layer row up/down to reorder the layer stack."""
 
     def __init__(self, editor, layer_id, **kwargs):
-        super().__init__(text='::', size_hint=(None, 1), width=dp(26),
+        super().__init__(text='≡', size_hint=(None, 1), width=dp(40),
                          color=_tint(ACCENT_COLOR), bold=True, halign='center',
                          valign='middle', **kwargs)
         self.editor = editor
         self.layer_id = layer_id
         self._dragging = False
-        self._moved = False
         self.bind(size=self.setter('text_size'))
 
     def on_touch_down(self, touch):
-        if not self.collide_point(*self.to_widget(touch.x, touch.y)):
+        local_x, local_y = self.to_widget(touch.x, touch.y)
+        if not (0 <= local_x <= self.width and 0 <= local_y <= self.height):
             return super().on_touch_down(touch)
         self._dragging = True
-        self._moved = False
         touch.grab(self)
+        self.editor.layer_panel.start_drag(self.layer_id)
+        self.editor.set_status('Drag the layer up/down and release to reorder')
         return True
 
     def on_touch_move(self, touch):
         if getattr(touch, 'grab_current', None) is not self:
             return super().on_touch_move(touch)
-        self._moved = True
+        self.editor.layer_panel.update_drag(touch.x, touch.y)
         return True
 
     def on_touch_up(self, touch):
@@ -1011,11 +1013,10 @@ class _LayerDragHandle(Label):
             return super().on_touch_up(touch)
         if hasattr(touch, 'ungrab'):
             touch.ungrab(self)
-        if self._moved:
-            target = self.editor.layer_panel.document_index_at_window(touch.x, touch.y)
-            if target is not None:
-                self.editor.move_layer_row(self.layer_id, target)
         self._dragging = False
+        target = self.editor.layer_panel.finish_drag(touch.x, touch.y)
+        if target is not None:
+            self.editor.move_layer_row(self.layer_id, target)
         return True
 
 
@@ -1036,27 +1037,37 @@ class LayerRow(BoxLayout):
                          spacing=dp(4), **kwargs)
         self.editor = editor
         self.layer_id = layer.id
-        selected = layer.id in editor.model.selected_ids
-        color = screens.CONFIRM_COLOR if selected else screens.SHARE_COLOR
+        self.selected = layer.id in editor.model.selected_ids
+        self._drag_active = False
+        self._drop_target = False
+        self._last_click = 0.0
+        accent = _tint(ACCENT_COLOR)
+        with self.canvas.before:
+            Color(accent[0], accent[1], accent[2], 0.22 if self.selected else 0.0)
+            self._selection_rect = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._sync_selection_rect,
+                  size=self._sync_selection_rect)
         kind = {'photo': 'PHOTO', 'image': 'ART',
                 'text': 'TEXT'}.get(layer.type, layer.type.upper())
         detail = f'{kind} {index + 1}'
         if layer.type == 'photo':
             number = [item.id for item in editor.model.document.layers
                       if item.type == 'photo'].index(layer.id) + 1
-            detail = f'PHOTO {number} \u00b7 Capture {int(layer.source) + 1}'
+            detail = f'PHOTO {number} · Capture {int(layer.source) + 1}'
         display = f'{detail}  {_middle_shorten(layer.name, 30)}'
         if not layer.visible:
             display += '  [hidden]'
         if layer.locked:
             display += '  [locked]'
         self.display_text = display
+        text_colour = (0.10, 0.10, 0.10, 1) if self.selected else TEXT_COLOR
         self.name_button = _make_button(
-            display, lambda *_: self.editor.on_layer_row_click(
-                self.layer_id, shift=self.editor.shift_pressed),
-            color=color, width=dp(100), height=dp(32), font_size=FONT_TINY)
+            display, self._on_name_release,
+            color=(_tint(ACCENT_COLOR) if self.selected else screens.SHARE_COLOR),
+            width=dp(100), height=dp(32), font_size=FONT_TINY)
         self.name_button.size_hint_x = 1
         self.name_button.halign = 'left'
+        self.name_button.color = text_colour
         self.add_widget(self.name_button)
         actions = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(2))
         self.visibility_button = _make_button(
@@ -1071,13 +1082,63 @@ class LayerRow(BoxLayout):
             color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
             width=dp(50), height=dp(32), font_size=FONT_TINY)
         actions.add_widget(self.lock_button)
-        actions.add_widget(_label('', size_hint=(1, 1)))
-        actions.add_widget(_LayerDragHandle(editor, layer.id))
+        # Obvious non-drag reorder controls: one step towards front/back.
+        self.up_button = _make_button(
+            '▲ UP', lambda *_: self.editor.move_layer_by_button(self.layer_id, +1),
+            color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
+            font_size=FONT_TINY)
+        actions.add_widget(self.up_button)
+        self.down_button = _make_button(
+            '▼ DN', lambda *_: self.editor.move_layer_by_button(self.layer_id, -1),
+            color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
+            font_size=FONT_TINY)
+        actions.add_widget(self.down_button)
+        self.drag_handle = _LayerDragHandle(editor, layer.id)
+        actions.add_widget(self.drag_handle)
         self.add_widget(actions)
+
+    def _sync_selection_rect(self, *args):
+        self._selection_rect.pos = self.pos
+        self._selection_rect.size = self.size
+
+    @property
+    def drag_active(self):
+        return self._drag_active
+
+    def set_drag_active(self, active):
+        self._drag_active = bool(active)
+        self.opacity = 0.70 if self._drag_active else 1.0
+        self._sync_name_style()
+
+    def set_drop_target(self, active):
+        self._drop_target = bool(active)
+        self._sync_name_style()
+
+    def _sync_name_style(self):
+        accent = _tint(ACCENT_COLOR)
+        if self._drag_active or self._drop_target or self.selected:
+            self.name_button.background_color = accent
+            self.name_button.color = (0.10, 0.10, 0.10, 1)
+        else:
+            self.name_button.background_color = screens.SHARE_COLOR
+            self.name_button.color = TEXT_COLOR
+
+    def _on_name_release(self, *args):
+        now = time.monotonic()
+        if now - self._last_click <= 0.45:
+            self._last_click = 0.0
+            self.editor.begin_layer_rename(self.layer_id)
+            return
+        self._last_click = now
+        self.editor.on_layer_row_click(self.layer_id,
+                                       shift=self.editor.shift_pressed)
 
 
 class LayerListPanel(ScrollView):
-    """Scrollable layer list, top layer first (drag/drop and per-row actions)."""
+    """Scrollable layer list, top layer first (reliable drag/drop + arrows)."""
+
+    AUTO_SCROLL_MARGIN = dp(30)
+    AUTO_SCROLL_STEP = 0.06
 
     def __init__(self, editor, **kwargs):
         kwargs.setdefault('do_scroll_x', False)
@@ -1086,22 +1147,195 @@ class LayerListPanel(ScrollView):
         self.grid = GridLayout(cols=1, spacing=dp(3), size_hint_y=None)
         self.grid.bind(minimum_height=self.grid.setter('height'))
         self.add_widget(self.grid)
+        self._drag_layer_id = None
+        self._drag_row = None
+        self._drop_slot = None
+        self._drop_target_row = None
+        self._pointer = None
+        self._auto_scroll_event = None
+        with self.canvas.after:
+            Color(*_tint(ACCENT_COLOR))
+            self._drop_line = Line(points=[], width=dp(3))
+
+    # -- rebuild / ordering ------------------------------------------------
 
     def rebuild(self):
+        self._clear_drag_state()
         self.grid.clear_widgets()
         layers = self.editor.model.layers
         for index in range(len(layers) - 1, -1, -1):
             self.grid.add_widget(LayerRow(self.editor, layers[index], index))
 
-    def document_index_at_window(self, window_x, window_y):
-        """Target document layer index for a drag/drop position (``None`` outside)."""
-        rows = [child for child in self.grid.children if isinstance(child, LayerRow)]
-        count = len(rows)
-        for row_index, row in enumerate(rows):
-            row_x, row_y = row.to_window(row.x, row.y)
+    def display_rows(self):
+        """Rows in visible order: top (front) first, bottom (back) last."""
+        return [child for child in reversed(self.grid.children)
+                if isinstance(child, LayerRow)]
+
+    def rows_for_layer(self, layer_id):
+        return [row for row in self.display_rows() if row.layer_id == layer_id]
+
+    # -- targets (display top-first <-> document bottom-first) -------------
+
+    def insertion_slot_at_window(self, window_x, window_y):
+        """Display gap slot (0 = above front row, count = below back row)."""
+        rows = self.display_rows()
+        if not rows:
+            return 0
+        slot = 0
+        for row in rows:
+            _row_x, row_y = row.to_window(row.x, row.y)
+            center_y = row_y + row.height / 2.0
+            if center_y > window_y:
+                slot += 1
+            else:
+                break
+        return max(0, min(len(rows), slot))
+
+    def display_slot_for_document_index(self, layer_id):
+        ids = [layer.id for layer in self.editor.model.layers]
+        if layer_id not in ids:
+            return None
+        return len(ids) - 1 - ids.index(layer_id)
+
+    def document_index_for_display_slot(self, layer_id, slot):
+        """Convert a display gap slot into the final document layer index."""
+        ids = [layer.id for layer in self.editor.model.layers]
+        if layer_id not in ids:
+            return None
+        count = len(ids)
+        current_display = count - 1 - ids.index(layer_id)
+        slot = max(0, min(int(slot), count))
+        adjusted = slot - 1 if slot > current_display else slot
+        adjusted = max(0, min(count - 1, adjusted))
+        return count - 1 - adjusted
+
+    def document_index_at_window(self, window_x, window_y, dragged_layer_id=None):
+        """Target document layer index for a pointer position.
+
+        Without a dragged layer this maps the row under the pointer; with a
+        dragged layer it uses the gap/insertion mapping (front = index count-1).
+        """
+        if dragged_layer_id is not None:
+            if self.display_slot_for_document_index(dragged_layer_id) is None:
+                return None
+            return self.document_index_for_display_slot(
+                dragged_layer_id, self.insertion_slot_at_window(window_x, window_y))
+        rows = self.display_rows()
+        for display_index, row in enumerate(rows):
+            _row_x, row_y = row.to_window(row.x, row.y)
             if row_y <= window_y <= row_y + row.height:
-                return max(0, count - 1 - row_index)
+                return len(rows) - 1 - display_index
         return None
+
+    # -- drag lifecycle / feedback / auto-scroll ---------------------------
+
+    def start_drag(self, layer_id):
+        self._drag_layer_id = layer_id
+        self._drag_row = next(iter(self.rows_for_layer(layer_id)), None)
+        if self._drag_row is not None:
+            self._drag_row.set_drag_active(True)
+        self._drop_line.points = []
+
+    def update_drag(self, window_x, window_y):
+        if self._drag_layer_id is None:
+            return
+        self._pointer = (window_x, window_y)
+        slot = self.insertion_slot_at_window(window_x, window_y)
+        self._drop_slot = slot
+        self._draw_drop_indicator(slot)
+        self._schedule_auto_scroll(window_y)
+
+    def finish_drag(self, window_x, window_y):
+        if self._drag_layer_id is None:
+            self._clear_drag_state()
+            return None
+        target = self.document_index_at_window(
+            window_x, window_y, dragged_layer_id=self._drag_layer_id)
+        self._clear_drag_state()
+        return target
+
+    def cancel_drag(self):
+        self._clear_drag_state()
+
+    def _clear_drag_state(self):
+        if self._auto_scroll_event is not None:
+            try:
+                Clock.unschedule(self._auto_scroll_event)
+            except Exception:
+                pass
+            self._auto_scroll_event = None
+        if self._drag_row is not None:
+            try:
+                self._drag_row.set_drag_active(False)
+            except Exception:
+                pass
+        if self._drop_target_row is not None:
+            try:
+                self._drop_target_row.set_drop_target(False)
+            except Exception:
+                pass
+        self._drag_layer_id = None
+        self._drag_row = None
+        self._drop_target_row = None
+        self._drop_slot = None
+        self._pointer = None
+        if hasattr(self, '_drop_line'):
+            self._drop_line.points = []
+
+    def _draw_drop_indicator(self, slot):
+        rows = self.display_rows()
+        if not rows:
+            self._drop_line.points = []
+            return
+        slot = max(0, min(len(rows), int(slot)))
+        if slot < len(rows):
+            row = rows[slot]
+            _row_x, row_y = row.to_window(row.x, row.y)
+            window_y = row_y + row.height
+        else:
+            row = rows[-1]
+            _row_x, row_y = row.to_window(row.x, row.y)
+            window_y = row_y
+        # Secondary feedback: highlight the row that will receive the drop.
+        new_target = rows[slot] if slot < len(rows) else rows[-1]
+        if new_target is not self._drop_target_row:
+            if self._drop_target_row is not None:
+                self._drop_target_row.set_drop_target(False)
+            self._drop_target_row = new_target
+            self._drop_target_row.set_drop_target(True)
+        # Widget canvas uses window coordinates for this ScrollView's own canvas.
+        line_y = max(self.y, min(self.top, window_y))
+        self._drop_line.points = [self.x, line_y, self.right, line_y]
+
+    def _schedule_auto_scroll(self, window_y):
+        local_y = self.to_local(0, window_y)[1]
+        near_edge = (local_y > self.height - self.AUTO_SCROLL_MARGIN
+                     or local_y < self.AUTO_SCROLL_MARGIN)
+        if near_edge and self._auto_scroll_event is None:
+            self._auto_scroll_event = Clock.schedule_interval(
+                self._auto_scroll_tick, 0.05)
+        elif not near_edge and self._auto_scroll_event is not None:
+            try:
+                Clock.unschedule(self._auto_scroll_event)
+            except Exception:
+                pass
+            self._auto_scroll_event = None
+
+    def _auto_scroll_tick(self, _dt):
+        if self._pointer is None:
+            return False
+        window_x, window_y = self._pointer
+        local_y = self.to_local(0, window_y)[1]
+        if local_y > self.height - self.AUTO_SCROLL_MARGIN:
+            # Pointer near the top edge: reveal rows above (scroll_y 1 = top).
+            self.scroll_y = min(1.0, self.scroll_y + self.AUTO_SCROLL_STEP)
+        elif local_y < self.AUTO_SCROLL_MARGIN:
+            # Pointer near the bottom edge: reveal rows below.
+            self.scroll_y = max(0.0, self.scroll_y - self.AUTO_SCROLL_STEP)
+        else:
+            return False
+        self._draw_drop_indicator(self._drop_slot or 0)
+        return True
 
 
 class LayoutEditorScreen(screens.ColorScreen):
@@ -1273,8 +1507,21 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.event_target_button.size_hint_x = 1
         self.event_target_button.halign = 'left'
         pane.add_widget(self.event_target_button)
-        pane.add_widget(_label('LAYERS', height=dp(20), bold=True,
-                               font_size=FONT_SMALL, color=_tint(ACCENT_COLOR)))
+        layers_header = BoxLayout(size_hint_y=None, height=dp(20), spacing=dp(4))
+        layers_header.add_widget(_label('LAYERS', height=dp(20), bold=True,
+                                        font_size=FONT_SMALL,
+                                        color=_tint(ACCENT_COLOR)))
+        self.layer_count_label = _label('0 layers', height=dp(20),
+                                        font_size=FONT_TINY, halign='right',
+                                        color=TEXT_COLOR)
+        layers_header.add_widget(self.layer_count_label)
+        pane.add_widget(layers_header)
+        self.layer_hint_label = _label(
+            'Top = front \u00b7 drag \u2261 or use \u25b2\u25bc to reorder',
+            height=dp(18), font_size=FONT_TINY, color=_tint(ACCENT_COLOR))
+        self.layer_hint_label.shorten = True
+        self.layer_hint_label.max_lines = 1
+        pane.add_widget(self.layer_hint_label)
         self.layer_panel = LayerListPanel(self, size_hint=(1, 1))
         pane.add_widget(self.layer_panel)
         rename_row = self._row(height=dp(36))
@@ -1286,29 +1533,17 @@ class LayoutEditorScreen(screens.ColorScreen):
             width=dp(64), height=dp(32), font_size=FONT_TINY))
         pane.add_widget(rename_row)
         layer_actions = self._row(height=dp(32))
-        for text, callback, color, width in (
-            ('HIDE', self.on_toggle_layer_visible, screens.HOME_COLOR, dp(72)),
-            ('LOCK', self.on_toggle_layer_locked, screens.CANCEL_COLOR, dp(72)),
-            ('DUP', self.on_duplicate_layer, screens.HOME_COLOR, dp(64)),
+        for text, callback, color in (
+            ('SHOW/HIDE', self.on_toggle_layer_visible, screens.HOME_COLOR),
+            ('LOCK', self.on_toggle_layer_locked, screens.CANCEL_COLOR),
+            ('DUP', self.on_duplicate_layer, screens.HOME_COLOR),
+            ('DELETE', self.on_delete_layer, screens.CANCEL_COLOR),
         ):
-            layer_actions.add_widget(_make_button(
-                text, callback, color=color, width=width, height=dp(32),
-                font_size=FONT_TINY))
+            button = _make_button(text, callback, color=color, width=dp(58),
+                                  height=dp(32), font_size=FONT_TINY)
+            button.size_hint_x = 1
+            layer_actions.add_widget(button)
         pane.add_widget(layer_actions)
-        layer_actions2 = self._row(height=dp(32))
-        for text, callback, color, width in (
-            ('DELETE', self.on_delete_layer, screens.CANCEL_COLOR, dp(72)),
-            ('UP', lambda *_: self.reorder_selected_layer(
-                self._primary_layer().id if self._primary_layer() else '', +1),
-             screens.SHARE_COLOR, dp(64)),
-            ('DOWN', lambda *_: self.reorder_selected_layer(
-                self._primary_layer().id if self._primary_layer() else '', -1),
-             screens.SHARE_COLOR, dp(64)),
-        ):
-            layer_actions2.add_widget(_make_button(
-                text, callback, color=color, width=width, height=dp(32),
-                font_size=FONT_TINY))
-        pane.add_widget(layer_actions2)
         file_ops = GridLayout(cols=2, size_hint_y=None, height=dp(72),
                               spacing=dp(3))
         for text, callback, color in (
@@ -2336,7 +2571,29 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.schedule_preview()
         self.set_status('Layer reordered')
 
+    def move_layer_by_button(self, layer_id, delta):
+        """Per-row \u25b2/\u25bc reorder: select then move one step (no drag needed)."""
+        self.select_layer(layer_id)
+        self.reorder_selected_layer(layer_id, delta)
+
+    def begin_layer_rename(self, layer_id):
+        """Double-click a row (or RENAME field) to edit its name inline."""
+        layer = self.model.get_layer(layer_id)
+        if layer is None:
+            return False
+        if layer.locked:
+            self.set_status('Unlock the layer before renaming it', error=True)
+            return False
+        self.select_layer(layer_id, flush=False)
+        self.layer_name_input.text = layer.name or ''
+        self.layer_name_input.focus = True
+        self.set_status('Rename the selected layer, then press Enter/SET')
+        return True
+
     def reorder_selected_layer(self, layer_id, delta):
+        if not layer_id:
+            self.set_status('Select a layer first', error=True)
+            return
         changed = self._guard_errors(self.model.reorder_layer, layer_id, delta)
         if changed is None:
             return
@@ -2434,9 +2691,13 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.inspector_container.clear_widgets()
         self._inspector = {}
         if layer is None:
-            self.inspector_container.add_widget(
-                _label('Select a layer on the canvas or in the layer list to edit it.',
-                       height=dp(40), font_size=FONT_TINY, color=TEXT_COLOR))
+            self.inspector_container.add_widget(_label(
+                'No layer selected', height=dp(24), font_size=FONT_SMALL,
+                bold=True, color=TEXT_COLOR))
+            self.inspector_container.add_widget(_label(
+                'Select a layer on the canvas or in Layers to edit its '
+                'properties (geometry, rotation, artwork/text).',
+                height=dp(56), font_size=FONT_TINY, color=TEXT_COLOR))
             self._inspector_signature = None
             return
         self._inspector_signature = (layer.id, layer.type)
@@ -2986,8 +3247,9 @@ class LayoutEditorScreen(screens.ColorScreen):
             f"{summary['filename'] or 'unsaved'}"
             f"{' *' if summary['dirty'] else ''}")
         self.page_info_label.text = (
-            f"Page {page['width']}\u00d7{page['height']} px \u00b7 "
-            f"{summary['layers']} layers")
+            f"Page {page['width']}\u00d7{page['height']} px")
+        self.layer_count_label.text = (
+            f"{summary['layers']} layer{'s' if summary['layers'] != 1 else ''}")
         self.canvas_info_label.text = (
             f"{summary['name']}  \u00b7  {page['width']}\u00d7{page['height']}")
         self.capture_info_label.text = (
