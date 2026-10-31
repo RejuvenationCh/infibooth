@@ -2,6 +2,8 @@
 
 ## 1.3.9 — visible camera connection status, no blurred preview borders (2026-10-31)
 
+Evidence: `docs/reviews/operator-connection-visibility-1.3.9.md`.
+
 Normal operator launches now connect the camera after the first UI frame instead of
 blocking before the window appears. The Capture workspace and Camera page show
 `Connecting to …` with an amber status line and preview message, then switch to

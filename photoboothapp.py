@@ -2036,6 +2036,10 @@ class PhotoboothApp(App):
                     self._camera_init_state = 'error'
                 finally:
                     self._device_reconnecting = False
+                    if self._camera_init_state == 'connecting':
+                        self._camera_init_state = (
+                            'connected' if getattr(self, 'devices', None) is not None
+                            else 'error')
                     Clock.schedule_once(lambda _dt: self._notify_camera_status_changed(), 0)
 
         threading.Thread(target=reconnect, name='photobooth-camera-reconnect', daemon=True).start()
