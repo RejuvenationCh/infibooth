@@ -157,8 +157,15 @@ class WebServer:
             ),
         },
         {
+            'title': 'Camera Exposure',
+            'description': 'Keep the exposure you set on the camera instead of letting InfiBooth change it.',
+            'fields': (
+                {'section': 'Camera', 'option': 'FOLLOW_CAMERA_EXPOSURE', 'label': 'Follow camera exposure', 'control': 'checkbox', 'default': True, 'help': 'Recommended. InfiBooth leaves shutter speed, aperture and ISO exactly as set on the camera for both preview and capture. Turn off only if you need the DSLR override values below.'},
+            ),
+        },
+        {
             'title': 'DSLR Liveview',
-            'description': 'Parameters applied while preview/liveview is active.',
+            'description': 'Advanced exposure overrides; ignored while Follow camera exposure is on.',
             'fields': (
                 {'section': 'DSLR_Liveview', 'option': 'SHUTTERSPEED', 'label': 'Shutter speed', 'control': 'select', 'choices': DSLR_SHUTTERSPEED_CHOICES},
                 {'section': 'DSLR_Liveview', 'option': 'APERTURE', 'label': 'Aperture', 'control': 'select', 'choices': DSLR_APERTURE_CHOICES},
@@ -168,7 +175,7 @@ class WebServer:
         },
         {
             'title': 'DSLR Capture',
-            'description': 'Parameters applied right before taking a photo.',
+            'description': 'Advanced exposure overrides; ignored while Follow camera exposure is on.',
             'fields': (
                 {'section': 'DSLR_Capture', 'option': 'SHUTTERSPEED', 'label': 'Shutter speed', 'control': 'select', 'choices': DSLR_SHUTTERSPEED_CHOICES},
                 {'section': 'DSLR_Capture', 'option': 'APERTURE', 'label': 'Aperture', 'control': 'select', 'choices': DSLR_APERTURE_CHOICES},

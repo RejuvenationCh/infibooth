@@ -267,13 +267,27 @@ class Config:
     def get_blur_collage(self):
         return self._get_boolean(('Capture', 'Picture'), 'BLUR_COLLAGE', fallback=False)
 
+    _EXPOSURE_KEYS = ('SHUTTERSPEED', 'APERTURE', 'ISO')
+
+    def get_follow_camera_exposure(self):
+        """True (default): leave exposure exactly as configured on the camera.
+
+        InfiBooth must not make its own shutter speed/aperture/ISO decisions. Existing
+        config files without this option get the camera-following behaviour too.
+        """
+        return self._get_boolean(('Camera',), 'FOLLOW_CAMERA_EXPOSURE', fallback=True)
+
     def _get_dslr_params(self, section):
         """Returns a dict param -> value for the given DSLR section. Empty or None value = do not set."""
         keys = ['SHUTTERSPEED', 'APERTURE', 'FOCUSMODE', 'ISO']
         out = {}
         if not self.config.has_section(section):
             return out
+        follow_exposure = self.get_follow_camera_exposure()
         for k in keys:
+            if follow_exposure and k in self._EXPOSURE_KEYS:
+                # The camera is the source of truth for exposure.
+                continue
             if self.config.has_option(section, k):
                 v = self.config.get(section, k).strip()
                 if v and v.upper() != 'NONE':

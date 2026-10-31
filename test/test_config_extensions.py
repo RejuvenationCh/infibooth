@@ -104,3 +104,30 @@ def test_data_root_env_override_for_packaged_app(tmp_path):
     assert result.returncode == 0, result.stderr
     assert str(tmp_path / 'config.ini') in result.stdout
     assert str(tmp_path / 'DCIM') in result.stdout
+
+
+def test_follows_camera_exposure_by_default_while_keeping_focus(tmp_path, monkeypatch):
+    config_file = tmp_path / 'config.ini'
+    config_file.write_text(
+        '[DSLR_Liveview]\nSHUTTERSPEED = 1/125\nAPERTURE = 4\nISO = 800\nFOCUSMODE = AF-C\n'
+        '[DSLR_Capture]\nSHUTTERSPEED = 1/250\nAPERTURE = 2.8\nISO = 400\nFOCUSMODE = One Shot\n',
+        encoding='utf-8')
+    monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
+    config = Config()
+    assert config.get_follow_camera_exposure() is True
+    # Exposure is the camera's decision; focus mode remains an explicit app setting.
+    assert config.get_dslr_liveview_params() == {'FOCUSMODE': 'AF-C'}
+    assert config.get_dslr_capture_params() == {'FOCUSMODE': 'One Shot'}
+
+
+def test_camera_exposure_overrides_require_explicit_opt_in(tmp_path, monkeypatch):
+    config_file = tmp_path / 'config.ini'
+    config_file.write_text(
+        '[Camera]\nFOLLOW_CAMERA_EXPOSURE = False\n'
+        '[DSLR_Capture]\nSHUTTERSPEED = 1/250\nAPERTURE = 2.8\nISO = 400\n',
+        encoding='utf-8')
+    monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
+    config = Config()
+    assert config.get_follow_camera_exposure() is False
+    assert config.get_dslr_capture_params() == {
+        'SHUTTERSPEED': '1/250', 'APERTURE': '2.8', 'ISO': '400'}

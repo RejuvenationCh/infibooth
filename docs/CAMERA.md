@@ -32,8 +32,11 @@ status matrix at the bottom before claiming camera support: **mock-tested** and
    to transfer a JPEG as well). RAW-only transfer is not a supported still
    source; the app raises a specific JPEG-setting error instead of saving a
    preview frame.
-4. Set exposure/focus on the camera, or use `[DSLR_Liveview]` / `[DSLR_Capture]`
-   values. Unsupported/read-only widgets are reported as per-setting
+4. Set exposure and focus on the camera. InfiBooth **follows the camera's current
+   exposure** (shutter speed, aperture and ISO) for both preview and capture and does
+   not change it. `[DSLR_Liveview]` / `[DSLR_Capture]` exposure values are only applied
+   after explicitly setting `[Camera] FOLLOW_CAMERA_EXPOSURE = False`; focus-mode
+   overrides are separate. Unsupported/read-only widgets are reported as per-setting
    diagnostics and never block capture.
 5. Close other software that can hold the camera (Sony Imaging Edge, Photos,
    `PTPCamera`, web-conferencing apps). Do **not** kill OS processes or change
@@ -77,10 +80,12 @@ passes one `CameraSettings` object through startup, reconnect and
 - A still must decode as a camera JPEG. Non-JPEG/RAW-only data raises a
   specific "set the camera to JPEG" error; the live preview frame is never saved
   in its place.
-- Liveview and capture settings are capability-checked against the actual
-  config tree for Sony/Canon/Nikon. Missing, read-only, unknown-choice or
-  unsupported exposure-mode widgets become diagnostics; valid independent
-  settings still apply and are committed once. Settings never block capture.
+- The camera owns exposure. By default no shutter speed, aperture or ISO is written
+  before preview/capture, so the value currently set on the camera body is the one used.
+  An explicit opt-out (`[Camera] FOLLOW_CAMERA_EXPOSURE = False`) restores the advanced
+  per-setting override path; those overrides are capability-checked against the actual
+  config tree for Sony/Canon/Nikon. Missing, read-only, unknown-choice or unsupported
+  widgets become diagnostics, and settings never block capture.
 - A corrupt preview frame is dropped (and logged), not shown or saved.
 
 ## Lifecycle

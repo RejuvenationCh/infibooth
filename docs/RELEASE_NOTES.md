@@ -1,5 +1,15 @@
 # InfiBooth release / installation notes
 
+## 1.3.6 — follow the camera's exposure (2026-10-31)
+
+InfiBooth no longer chooses or overwrites shutter speed, aperture or ISO for the
+preview or the still. Both now use the exposure currently configured on the camera,
+so Auto/Manual and the values set on the body remain authoritative. The previous
+`[DSLR_Liveview]` / `[DSLR_Capture]` overrides are retained only as an explicit
+advanced opt-out: set `[Camera] FOLLOW_CAMERA_EXPOSURE = False` to apply them again;
+existing config files without the option follow the camera by default. The admin
+settings include the toggle. Focus-mode overrides remain independent.
+
 ## 1.3.5 — operator layout repair across all screens (2026-10-31)
 
 Capture, Frames, Events, Sessions and Camera now use predictable desktop spacing
