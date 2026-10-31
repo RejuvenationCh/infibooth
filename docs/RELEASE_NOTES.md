@@ -2,6 +2,8 @@
 
 ## 1.3.7 — camera reconnects after USB re-enumeration (2026-10-31)
 
+Evidence: `docs/reviews/camera-port-recovery-1.3.7.md`.
+
 Saved camera `PORT` values are now treated as hints, not hard requirements. When
 macOS re-enumerates the same USB camera under a new port after a replug, restart,
 crash or PTP reset, InfiBooth resolves the configured `MODEL` against the detected
