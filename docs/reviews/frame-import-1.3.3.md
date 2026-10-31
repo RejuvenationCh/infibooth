@@ -59,3 +59,7 @@ native window zoom restored the full editor. Read-only debugging could not estab
 whether this was SDL drawable sizing, multi-display or capture behavior. No speculative
 FadeTransition/geometry fix was made. A subsequent960x494 zoomed state was below the
 existing1024x700 layout target. These are reported separately from import correctness.
+
+Final1.3.3 code/build e04a661: full safe1248 passed/69 skipped; native89 passed; packaging24 passed; external copied artifact18 checks passed on repeat. The first same-build editor-check failed at the preexisting live-thread count assertion: a completed worker starts its successor before returning, allowing transient overlap of thread lifetimes. Read-only source review supported a timing-sensitive assertion; it did not prove the failed run's exact cause. No render change was made to hide it. One identical-artifact repeat passed22/22 editor checks and all18 artifact checks. Real library45 files unchanged by the isolated harness.
+
+Native picker inspection then found its dark background double-translated by inherited RelativeLayout. This introduced defect is corrected, with a RED/GREEN global-bounds regression, in1.3.4. User reprioritized photo storage; final separate-copy behavior is documented in photo-folders-1.3.4.md. No physical Finder-drop pass is claimed.

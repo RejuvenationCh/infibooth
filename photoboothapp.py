@@ -140,6 +140,7 @@ class PhotoboothApp(App):
         self.CAPTURE_TIMEOUT = config.get_capture_timeout()
         self.PROCESSING_TIMEOUT = config.get_processing_timeout()
         self.DCIM_DIRECTORY = config.get_dcim_directory()
+        self.PHOTO_EXPORT_DIRECTORY = config.get_photo_export_directory()
         self.DISK_MIN_FREE_GB = config.get_disk_min_free_gb()
         self.DISK_MAX_USED_PERCENT = config.get_disk_max_used_percent()
         self.SAVE_TIMEOUT = config.get_save_timeout()
@@ -1347,6 +1348,10 @@ class PhotoboothApp(App):
                 except OSError:
                     pass
             session.add_output('collage', target)
+            from libs.photo_exports import export_session_photos
+            export_root = getattr(self, 'PHOTO_EXPORT_DIRECTORY',
+                                  str(session.directory.parents[2] / 'Photos'))
+            export_session_photos(session, export_root)
             session.complete()
         except Exception:
             try:

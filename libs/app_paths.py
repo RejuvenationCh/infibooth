@@ -48,6 +48,13 @@ def resource_root() -> Path:
     return executable.parent
 
 
+def photo_exports_dir() -> Path:
+    """Visible Mac photo library; explicit test/portable roots remain isolated."""
+    if is_frozen() and not os.environ.get('PHOTOBOOTH_DATA_ROOT', '').strip():
+        return Path.home() / 'Pictures' / 'InfiBooth'
+    return data_root() / 'Photos'
+
+
 def data_root() -> Path:
     """Directory holding writable user data (config, templates, logs, DCIM)."""
     override = os.environ.get('PHOTOBOOTH_DATA_ROOT', '').strip()

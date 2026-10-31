@@ -1,5 +1,30 @@
 # InfiBooth release / installation notes
 
+## 1.3.4 — visible, separate photo folders (2026-10-31)
+
+After **Finish & next**, normal Mac installs copy each event's photos into
+`~/Pictures/InfiBooth/<event name and ID>/Framed photos/` and
+`Camera originals/<date and session>/`. The originals folder includes every
+downloaded camera take, including retakes, with bytes unchanged. These are the
+camera files actually downloaded by the configured backend; no RAW conversion
+or promise of additional camera formats is made.
+
+**Open photos** in the operator header opens this library from Capture, Sessions
+or Camera. Successful saving explicitly names both photo types. Export failure
+keeps the session open for Retry save; existing exported files with different
+contents are preserved and reported. The authoritative session library remains
+in Application Support/PhotoBooth, with its existing originals/outputs structure.
+
+`Storage.PHOTO_EXPORT_DIRECTORY` optionally chooses a different root. Development
+and explicit PHOTOBOOTH_DATA_ROOT launches keep their default photo copies inside
+that data root. Export publication uses atomic hard links on the destination
+filesystem; the default Mac Pictures location supports this. Signing remains
+ad-hoc; Developer ID/notarization are pending. Install by replacing InfiBooth.app.
+
+The frame picker's background coordinates are corrected for its RelativeLayout;
+the dark background now stays inside the chooser rather than obscuring its Path row.
+Evidence and known limits: `docs/reviews/photo-folders-1.3.4.md`.
+
 ## 1.3.3 — frame import and authoring UX (2026-10-31)
 
 Drop PNG/JPEG artwork from Finder into Frames, or use **Import frame...**.

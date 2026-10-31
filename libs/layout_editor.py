@@ -223,9 +223,9 @@ class ArtworkPickerOverlay(_EditorOverlay):
         # Kivy's file-entry text is white; keep it readable inside the light dialog.
         with self.chooser.canvas.before:
             Color(*PANEL_COLOR)
-            chooser_background = Rectangle(pos=self.chooser.pos, size=self.chooser.size)
+            # FileChooserController already translates its canvas to its position.
+            chooser_background = Rectangle(pos=(0, 0), size=self.chooser.size)
         self.chooser.bind(
-            pos=lambda widget, *_: setattr(chooser_background, 'pos', widget.pos),
             size=lambda widget, *_: setattr(chooser_background, 'size', widget.size))
         path_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
         path_row.add_widget(_label('Path', width=dp(36), color=(0, 0, 0, 1)))

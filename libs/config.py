@@ -198,6 +198,15 @@ class Config:
             path = DATA_ROOT / path
         return str(path.resolve())
 
+    def get_photo_export_directory(self):
+        value = self._get_string(('Storage',), 'PHOTO_EXPORT_DIRECTORY', fallback='').strip()
+        if not value:
+            return str(app_paths.photo_exports_dir())
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = DATA_ROOT / path
+        return str(path.resolve())
+
     def get_disk_min_free_gb(self):
         return max(0.0, self._get_float(('Storage', 'Picture'), 'DISK_MIN_FREE_GB', fallback=2.0))
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.window import Window
@@ -542,7 +543,7 @@ class CaptureWorkspaceView(BoxLayout):
         self._refresh_event_locks(snapshot)
         self._refresh_frame_detail()
         if phase == 'idle' and snapshot.get('saved_session_id'):
-            self._set_notice(f'Session saved · {snapshot.get("saved_session_id")[:8]}', error=False)
+            self._set_notice('Saved: framed photo + camera originals.\nUse Open photos above.', error=False)
 
     def _refresh_options_if_needed(self, snapshot):
         if snapshot.get('busy'):
@@ -921,7 +922,11 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self.nav_buttons[key] = button
             header.add_widget(button)
         header.add_widget(_label('', height=dp(42), size=(1, 1)))
-        self.status_label = _label('', height=dp(42), size=(dp(300), 1), color=MUTED,
+        self.photos_button = _button('Open photos', self.open_photo_folder,
+                                     color=SECONDARY, width=dp(104), height=dp(36),
+                                     font_size=sp(12))
+        header.add_widget(self.photos_button)
+        self.status_label = _label('', height=dp(42), size=(dp(190), 1), color=MUTED,
                                    halign='right', font_size=sp(12))
         header.add_widget(self.status_label)
         root.add_widget(header)
@@ -966,6 +971,16 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self._capture_view = None
 
     # -- navigation --------------------------------------------------------
+    def open_photo_folder(self, *args):
+        try:
+            directory = Path(getattr(self.app, 'PHOTO_EXPORT_DIRECTORY',
+                                     app_paths.photo_exports_dir()))
+            directory.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(['open', str(directory)])
+            self.status_label.text = 'Photos: Framed photos + Camera originals, grouped by event.'
+        except Exception as exc:
+            self.status_label.text = f'Could not open photos: {exc}'
+
     def show_page(self, page):
         if page == self._page and self._content is not None:
             return
