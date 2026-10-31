@@ -131,3 +131,14 @@ def test_camera_exposure_overrides_require_explicit_opt_in(tmp_path, monkeypatch
     assert config.get_follow_camera_exposure() is False
     assert config.get_dslr_capture_params() == {
         'SHUTTERSPEED': '1/250', 'APERTURE': '2.8', 'ISO': '400'}
+
+
+def test_camera_port_placeholder_is_normalized_to_automatic(tmp_path, monkeypatch):
+    config_file = tmp_path / 'config.ini'
+    config_file.write_text(
+        '[Camera]\nBACKEND = gphoto2\nMODEL = Sony ZV-E10 (Control)\nPORT = 0\n',
+        encoding='utf-8')
+    monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
+    settings = Config().get_camera_settings()
+    assert settings.model == 'Sony ZV-E10 (Control)'
+    assert settings.port is None

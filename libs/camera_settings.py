@@ -23,11 +23,22 @@ class CameraSettings:
     opencv_index: int = -1
 
 
+_PORT_PLACEHOLDERS = frozenset({'0', 'auto', 'none', 'default', 'null'})
+
+
 def _optional_text(value):
     if value is None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _optional_port(value):
+    """USB port or None; placeholder values such as 0 never act as a real port."""
+    text = _optional_text(value)
+    if text is not None and text.lower() in _PORT_PLACEHOLDERS:
+        return None
+    return text
 
 
 def validate_camera_settings(settings, available_backends=BACKENDS):
@@ -62,6 +73,6 @@ def validate_camera_settings(settings, available_backends=BACKENDS):
     return CameraSettings(
         backend=backend,
         model=_optional_text(settings.model),
-        port=_optional_text(settings.port),
+        port=_optional_port(settings.port),
         opencv_index=opencv_index,
     )

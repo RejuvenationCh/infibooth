@@ -1156,11 +1156,33 @@ class DeviceUtils:
                 and (port is None or candidate_port == port)
             ]
             if not matches:
-                raise CameraBackendError(
-                    f'No tethered camera matches MODEL={model!r} PORT={port!r}. '
-                    f'Detected cameras: {self._describe_candidates(candidates)}. '
-                    'Set [Camera] MODEL/PORT or select backend opencv explicitly; the '
-                    'built-in webcam is not used when a tethered camera is selected.')
+                # A saved USB port is only a hint: macOS can re-enumerate the same
+                # camera under a new port after a replug, restart or PTP reset. Never
+                # substitute a different camera or the built-in webcam, but do resolve
+                # a stale port against the explicitly configured model (or the sole
+                # detected camera when no model is configured).
+                stale_matches = []
+                if model is not None:
+                    stale_matches = [
+                        (candidate_model, candidate_port)
+                        for candidate_model, candidate_port in candidates
+                        if candidate_model == model
+                    ]
+                elif port is not None and len(candidates) == 1:
+                    stale_matches = list(candidates)
+                if stale_matches:
+                    Logger.warning(
+                        'DeviceUtils: configured gPhoto2 PORT=%r is stale; resolving '
+                        'MODEL=%r against detected candidate(s): %s',
+                        port, model, self._describe_candidates(stale_matches))
+                    matches = stale_matches
+                else:
+                    raise CameraBackendError(
+                        f'No tethered camera matches MODEL={model!r} PORT={port!r}. '
+                        f'Detected cameras: {self._describe_candidates(candidates)}. '
+                        'Clear [Camera] PORT (recommended after replugging) or set the '
+                        'current port/model; the built-in webcam is not used when a '
+                        'tethered camera is selected.')
             models = {candidate_model for candidate_model, _ in matches}
             if len(matches) > 1 and len(models) > 1:
                 ports = ', '.join(candidate_port for _, candidate_port in matches)

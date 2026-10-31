@@ -110,7 +110,7 @@ class Config:
 
     def get_camera_settings(self):
         """Explicit camera selection passed to DeviceUtils on every construction path."""
-        from libs.camera_settings import CameraSettings
+        from libs.camera_settings import CameraSettings, validate_camera_settings
         backend = self._get_string(('Camera',), 'BACKEND', fallback='auto').strip().lower() or 'auto'
         if backend not in ('auto', 'gphoto2', 'opencv', 'picamera2'):
             raise ValueError(
@@ -124,7 +124,8 @@ class Config:
             raise ValueError('[Camera] OPENCV_INDEX must be an integer (-1 for automatic)') from exc
         if opencv_index < -1:
             raise ValueError('[Camera] OPENCV_INDEX must be -1 or greater')
-        return CameraSettings(backend=backend, model=model, port=port, opencv_index=opencv_index)
+        return validate_camera_settings(CameraSettings(
+            backend=backend, model=model, port=port, opencv_index=opencv_index))
 
     def get_sharing_mode(self):
         mode = self._get_string(('Sharing',), 'MODE', fallback='auto').strip().lower() or 'auto'

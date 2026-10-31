@@ -442,3 +442,10 @@ def test_corrupt_preview_data_is_skipped_not_published(monkeypatch):
     assert camera._preview_failures > 0
     assert camera.get_preview() is None
     camera._preview_stop = True
+
+
+def test_validate_treats_port_placeholders_as_automatic():
+    for placeholder in ('0', 'auto', 'none', 'default', 'null', ' 0 '):
+        settings = validate_camera_settings(CameraSettings(
+            backend='gphoto2', model='Sony ZV-E10 (Control)', port=placeholder))
+        assert settings.port is None, placeholder

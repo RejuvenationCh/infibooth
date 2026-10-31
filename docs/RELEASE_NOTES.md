@@ -1,5 +1,17 @@
 # InfiBooth release / installation notes
 
+## 1.3.7 — camera reconnects after USB re-enumeration (2026-10-31)
+
+Saved camera `PORT` values are now treated as hints, not hard requirements. When
+macOS re-enumerates the same USB camera under a new port after a replug, restart,
+crash or PTP reset, InfiBooth resolves the configured `MODEL` against the detected
+camera(s) instead of refusing to connect. If `MODEL` is blank it only tries the sole
+detected tethered camera; it never substitutes a different camera or the built-in
+webcam. The same model listed under several macOS USB aliases is tried until one
+opens. Placeholder port values such as `0`, `auto`, `none`, `default` and `null`
+are normalized to automatic matching, so a bad `PORT = 0` cannot block startup
+again. Camera setup still lets you pin a port when needed.
+
 ## 1.3.6 — follow the camera's exposure (2026-10-31)
 
 InfiBooth no longer chooses or overwrites shutter speed, aperture or ISO for the

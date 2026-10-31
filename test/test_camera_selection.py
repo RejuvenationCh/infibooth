@@ -664,3 +664,60 @@ def test_explicit_model_duplicate_ports_tries_same_model_candidates(cameras, mon
         backend='gphoto2', model='Sony ZV-E10 (Control)'))
     assert devices._port == 'usb:001,001'
     assert attempts == ['usb:000,001', 'usb:001,001']
+
+
+def test_stale_explicit_port_resolves_configured_model(cameras):
+    """A saved USB port that no longer exists must not break a replugged camera."""
+    fake_gp, fakes = cameras
+    fake_gp.detected = [('Sony ZV-E10 (Control)', 'usb:000,001')]
+
+    devices = _build(camera_settings=CameraSettings(
+        backend='gphoto2', model='Sony ZV-E10 (Control)', port='usb:001,001'))
+
+    assert devices._preview is devices._capture
+    assert devices._model == 'Sony ZV-E10 (Control)'
+    assert devices._port == 'usb:000,001'
+    assert fakes['cv2'].instances == []
+
+
+def test_stale_explicit_port_checks_all_same_model_ports(cameras, monkeypatch):
+    fake_gp, fakes = cameras
+    fake_gp.detected = [
+        ('Sony ZV-E10 (Control)', 'usb:000,001'),
+        ('Sony ZV-E10 (Control)', 'usb:001,001'),
+    ]
+    attempts = []
+
+    class SecondPortCamera:
+        def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
+                     model=None, port=None):
+            attempts.append(port)
+            if port != 'usb:001,001':
+                raise CameraBackendError('stale port')
+            self.model = model
+            self.port = port
+
+        def is_healthy(self):
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', SecondPortCamera)
+    devices = _build(camera_settings=CameraSettings(
+        backend='gphoto2', model='Sony ZV-E10 (Control)', port='usb:009,009'))
+
+    assert attempts == ['usb:000,001', 'usb:001,001']
+    assert devices._port == 'usb:001,001'
+
+
+def test_stale_port_never_substitutes_a_different_camera(cameras):
+    fake_gp, fakes = cameras
+    fake_gp.detected = [('Canon EOS 2000D', 'usb:000,001')]
+
+    with pytest.raises(CameraBackendError) as error:
+        _build(camera_settings=CameraSettings(
+            backend='gphoto2', model='Sony ZV-E10 (Control)', port='usb:001,001'))
+
+    assert 'Sony ZV-E10 (Control)' in str(error.value)
+    assert fakes['cv2'].instances == []
