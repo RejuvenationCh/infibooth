@@ -20,7 +20,7 @@ import cv2
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
-from kivy.graphics import Color, Ellipse, Line, Rectangle
+from kivy.graphics import Canvas, Color, Ellipse, Line, Rectangle
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView
@@ -28,6 +28,7 @@ from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.image import Image
 from kivy.uix.label import Label
+from kivy.uix.relativelayout import RelativeLayout
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
@@ -430,7 +431,7 @@ class EventTargetOverlay(_EditorOverlay):
         self.editor.save_and_use_for_event(event_id)
 
 
-class EditorCanvas(FloatLayout):
+class EditorCanvas(RelativeLayout):
     """Zoomable layered canvas: rendered composition under interactive overlays."""
 
     def __init__(self, editor, **kwargs):
@@ -439,6 +440,9 @@ class EditorCanvas(FloatLayout):
         self.preview = Image(fit_mode='fill', allow_stretch=True)
         self.preview.size_hint = (None, None)
         self.add_widget(self.preview)
+        # Draw above the preview but inside RelativeLayout's Push/PopMatrix.
+        self._overlay_canvas = Canvas()
+        self.canvas.add(self._overlay_canvas)
         self.transform = None
         self._page_key = None
         self._handles = []
@@ -518,13 +522,13 @@ class EditorCanvas(FloatLayout):
         return self.editor.model.document.page
 
     def _redraw_overlay(self):
-        self.canvas.after.clear()
+        self._overlay_canvas.clear()
         self._handles = []
         if self.transform is None:
             return
         page = self._pages()
         doc_x, doc_y, doc_w, doc_h = self._doc_to_widget(0, 0, page.width, page.height)
-        with self.canvas.after:
+        with self._overlay_canvas:
             Color(1, 1, 1, 0.9)
             Line(rectangle=(doc_x, doc_y, doc_w, doc_h), width=1.1)
         layers = self.editor.model.layers
@@ -537,7 +541,7 @@ class EditorCanvas(FloatLayout):
             for corner_x, corner_y in corners:
                 view_x, view_y = self.transform.doc_to_view(corner_x, corner_y)
                 points.extend([view_x, view_y])
-            with self.canvas.after:
+            with self._overlay_canvas:
                 if is_selected:
                     Color(*_tint(ACCENT_COLOR))
                 elif layer.visible:
@@ -547,7 +551,7 @@ class EditorCanvas(FloatLayout):
                 Line(points=points + points[:2], width=2 if is_selected else 1.1)
         self._draw_selection(selected_ids)
         for guide in self._guides:
-            with self.canvas.after:
+            with self._overlay_canvas:
                 Color(*_tint(ACCENT_COLOR))
                 if guide.axis == 'x':
                     view_x, _ = self.transform.doc_to_view(guide.position, 0)
@@ -578,7 +582,7 @@ class EditorCanvas(FloatLayout):
                 max(inset, min(self.width - inset, rotate_view[0])),
                 max(inset, min(self.height - inset, rotate_view[1])),
             )
-            with self.canvas.after:
+            with self._overlay_canvas:
                 Color(*_tint(ACCENT_COLOR))
                 Line(points=[top_view[0], top_view[1],
                              rotate_view[0], rotate_view[1]], width=1)
@@ -592,7 +596,7 @@ class EditorCanvas(FloatLayout):
             if bounds is None:
                 return
             view_x, view_y, view_w, view_h = self._doc_to_widget(*bounds)
-            with self.canvas.after:
+            with self._overlay_canvas:
                 Color(*_tint(ACCENT_COLOR))
                 Line(rectangle=(view_x, view_y, view_w, view_h), width=2)
             for name, (hx, hy) in geo.handle_positions(
@@ -604,7 +608,7 @@ class EditorCanvas(FloatLayout):
 
     def _draw_handle_marker(self, name, view_pos, round_handle=False):
         handle = HANDLE_SIZE
-        with self.canvas.after:
+        with self._overlay_canvas:
             Color(1, 1, 1, 1)
             if round_handle:
                 Ellipse(pos=(view_pos[0] - handle / 2, view_pos[1] - handle / 2),
@@ -1282,7 +1286,8 @@ class LayoutEditorScreen(screens.ColorScreen):
                      size=lambda instance, *_: setattr(self._canvas_bg, 'size',
                                                        instance.size))
         self.canvas_wrapper = wrapper
-        self.canvas_widget = EditorCanvas(self, size_hint=(1, 1))
+        self.canvas_widget = EditorCanvas(
+            self, size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         wrapper.add_widget(self.canvas_widget)
         pane.add_widget(wrapper)
         tools = BoxLayout(orientation='horizontal', size_hint=(1, None),

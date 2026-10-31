@@ -55,6 +55,29 @@ larger windows across re-entry. A density2 regression was observed RED (1280
 points grew to5120 after two entries) before the fix. The intermediate build
 f1072ad is superseded; only the corrected build is delivered.
 
+## Camera repeat with UI fixes (build 0d422f8)
+
+Real mouse input passed: normal startup 1024x700 native points, Edit frame opens
+without crashing, editor return does not grow the Retina window; auto sequence
+three shots, select second thumbnail, Retake button, selection [0,3,2], save;
+manual three separately triggered shots and save. All original hashes unchanged.
+Live preview remains visible during countdown, including Photo3 while count is2/3.
+Cancel button opens confirmation and returns to idle. One shot settled while the
+confirmation was visible; the abandoned session preserves it and has no collage.
+Camera Retry connection released/reopened the same Sony; logs reported reconnected
+and Capture showed live Sony preview afterward. The Camera page retry banner
+remains until leaving/reopening that page (minor status refresh limitation).
+Total shutter count at this point:16, all downloaded originals preserved.
+
+Real editor entry then exposed an inherited displacement: the fitted preview drew
+over the left pane. EditorCanvas had no anchor in its FloatLayout wrapper and
+used local graphics coordinates without translation. The scoped fix anchors it,
+uses RelativeLayout and a dedicated overlay Canvas so redraw does not delete
+RelativeLayout's matrix restoration. Scripted local-to-window conversions now
+explicitly include the canvas transform. Four offset-pane/real-touch regressions
+were observed RED then GREEN. Independent review and root native suite passed
+79 tests; final packaged visual/pointer verification is below once performed.
+
 ## Final 1.3.2 artifact evidence
 
 Pending clean build, copied-artifact checks and repeat real-mouse/physical-camera

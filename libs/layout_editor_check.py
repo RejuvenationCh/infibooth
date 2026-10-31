@@ -243,7 +243,8 @@ def run_editor_check(app, screen, output_dir):
         assert target, 'could not find a rotated-only hit point'
         screen._force_layout()
         wx, wy = screen.canvas_widget.to_window(
-            *screen.canvas_widget._doc_to_widget(target[0], target[1])[:2])
+            *screen.canvas_widget._doc_to_widget(target[0], target[1])[:2],
+            initial=False)
         touch = _touch(screen.canvas_widget, wx, wy)
         assert screen.canvas_widget.on_touch_down(touch) is True
         screen.canvas_widget.on_touch_up(touch)
@@ -262,7 +263,8 @@ def run_editor_check(app, screen, output_dir):
         screen.canvas_widget._redraw_overlay()
         handle = next((item for item in screen.canvas_widget._handles if item[0] == 'e'), None)
         assert handle is not None
-        hx, hy = screen.canvas_widget.to_window(handle[1], handle[2])
+        hx, hy = screen.canvas_widget.to_window(
+            handle[1], handle[2], initial=False)
         resize_touch = _touch(screen.canvas_widget, hx, hy)
         screen.canvas_widget.on_touch_down(resize_touch)
         resize_touch.move(hx + 40, hy)
@@ -286,7 +288,8 @@ def run_editor_check(app, screen, output_dir):
         crop_before = dict(layer(photos[1].id).crop)
         sx, sy, sw, sh = screen.canvas_widget._doc_to_widget(
             photos[1].x, photos[1].y, photos[1].width, photos[1].height)
-        cx, cy = screen.canvas_widget.to_window(sx + sw / 2, sy + sh / 2)
+        cx, cy = screen.canvas_widget.to_window(
+            sx + sw / 2, sy + sh / 2, initial=False)
         drag = _touch(screen.canvas_widget, cx, cy)
         screen.canvas_widget.on_touch_down(drag)
         drag.move(cx + 35, cy + 20)
@@ -362,7 +365,7 @@ def run_editor_check(app, screen, output_dir):
         # Grab an interior point away from resize handles.
         ax, ay, aw, ah = screen.canvas_widget._doc_to_widget(
             anchor.x + anchor.width * 0.5, anchor.y + anchor.height * 0.5, 0, 0)
-        scx, scy = screen.canvas_widget.to_window(ax, ay)
+        scx, scy = screen.canvas_widget.to_window(ax, ay, initial=False)
         scale = float(screen.canvas_widget.transform.scale)
         unsnapped_target = target_x + 2
         snap_touch = _touch(screen.canvas_widget, scx, scy)

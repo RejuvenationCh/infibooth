@@ -12,6 +12,9 @@ exposed button callbacks that scripted direct-method checks had missed.
 - Countdown retains the live preview and labels the upcoming photo correctly.
 - Operator startup expands undersized windows and enforces the previously verified
   minimum 1024x700 size, preventing controls from overlapping the setup row.
+- Frame preview and handles stay inside the centre editor pane. Canvas drawing and
+  pointer coordinates now share a relative origin; overlay redraw preserves the
+  graphics transform, so selection, drag, resize, zoom/pan and crop agree.
 
 The supplied Halloween artwork was embedded unchanged in a 1080x1920 three-photo
 test layout. It is RGB with opaque white windows: background placement works, but
