@@ -1304,6 +1304,18 @@ class PhotoboothApp(App):
         from libs.operator_preferences import write_capture_mode
         return write_capture_mode(app_paths.config_path(), mode)
 
+    def get_operator_frame_selection(self, event_id=None):
+        from libs.operator_preferences import read_frame_selection
+        if event_id is None:
+            event_id = self.get_operator_selected_event_id()
+        return read_frame_selection(app_paths.config_path(), event_id)
+
+    def set_operator_frame_selection(self, filename, event_id=None):
+        from libs.operator_preferences import write_frame_selection
+        if event_id is None:
+            event_id = self.get_operator_selected_event_id()
+        return write_frame_selection(app_paths.config_path(), event_id, filename)
+
     def operator_select_event(self, event_id):
         """Intentionally activate the event chosen in the operator workspace."""
         if self.has_active_session():

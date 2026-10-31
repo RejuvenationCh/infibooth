@@ -984,7 +984,7 @@ class _LayerDragHandle(Label):
     """Large drag grip: drag a layer row up/down to reorder the layer stack."""
 
     def __init__(self, editor, layer_id, **kwargs):
-        super().__init__(text='≡', size_hint=(None, 1), width=dp(40),
+        super().__init__(text='::', size_hint=(None, 1), width=dp(40),
                          color=_tint(ACCENT_COLOR), bold=True, halign='center',
                          valign='middle', **kwargs)
         self.editor = editor
@@ -1084,12 +1084,12 @@ class LayerRow(BoxLayout):
         actions.add_widget(self.lock_button)
         # Obvious non-drag reorder controls: one step towards front/back.
         self.up_button = _make_button(
-            '▲ UP', lambda *_: self.editor.move_layer_by_button(self.layer_id, +1),
+            'UP', lambda *_: self.editor.move_layer_by_button(self.layer_id, +1),
             color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
             font_size=FONT_TINY)
         actions.add_widget(self.up_button)
         self.down_button = _make_button(
-            '▼ DN', lambda *_: self.editor.move_layer_by_button(self.layer_id, -1),
+            'DN', lambda *_: self.editor.move_layer_by_button(self.layer_id, -1),
             color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
             font_size=FONT_TINY)
         actions.add_widget(self.down_button)
@@ -1543,7 +1543,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         layers_header.add_widget(self.layer_count_label)
         pane.add_widget(layers_header)
         self.layer_hint_label = _label(
-            'Top = front \u00b7 drag \u2261 or use \u25b2\u25bc to reorder',
+            'Top = front \u00b7 drag :: or use UP/DN to reorder',
             height=dp(18), font_size=FONT_TINY, color=_tint(ACCENT_COLOR))
         self.layer_hint_label.shorten = True
         self.layer_hint_label.max_lines = 1

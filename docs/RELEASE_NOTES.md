@@ -1,5 +1,21 @@
 # InfiBooth release / installation notes
 
+## 1.4.1 — frame selection memory + frame editor overflow repair (2026-11-01)
+
+The Capture **Frame** selector now remembers the last frame chosen for each event
+and restores it across Finish & next, leaving/re-entering the workspace and app
+restarts. When an event has no remembered frame yet, it uses that event's first
+assigned frame; if the event has no assigned layouts, it falls back to the first
+available frame. Choices are stored per event in `[Operator] FRAME_<event id>`
+and are ignored if that frame is no longer available.
+
+The frame editor's remaining overflow/geometry defects are repaired at
+1024×700 and 1280×800: the left pane is split into scrollable header / fixed
+LAYERS section with a ≥200dp layer list / scrollable footer, so every layer and
+control is reachable; the right inspector and status are fully scrollable; the
+missing-glyph `▲/▼/≡` labels were replaced with readable `UP`, `DN`, `::`.
+Long capture labels now truncate instead of overflowing.
+
 ## 1.4.0 — frame editor layer reorder + UX clarity (2026-10-31)
 
 The Frames editor's layer list now reorders reliably in both directions:

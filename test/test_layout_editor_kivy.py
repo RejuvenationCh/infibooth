@@ -694,8 +694,8 @@ def test_layer_row_arrow_buttons_reorder(monkeypatch):
     assert editor.model.layers[0].id == bottom_id
     # Both buttons have readable labels and the handle is large enough to grab.
     row = _find_row(editor, bottom_id)
-    assert '\u25b2' in row.up_button.text and 'UP' in row.up_button.text
-    assert '\u25bc' in row.down_button.text and 'DN' in row.down_button.text
+    assert row.up_button.text == 'UP'
+    assert row.down_button.text == 'DN'
     assert row.drag_handle.width >= _kivy()['dp'](38)
 
 

@@ -362,3 +362,36 @@ def test_operator_reentry_preserves_retina_window_points(workspace, monkeypatch)
     screen.on_entry()
     screen.on_entry()
     assert window.system_size == (1280, 800)
+
+
+def test_frame_selection_is_remembered_per_event(workspace):
+    app, clock, screen = workspace
+    import json
+    from test_operator_capture import v3_layout
+    from libs.template_collage import TemplateCollage
+    second = app.templates / 'remembered.json'
+    second.write_text(json.dumps(v3_layout([0], name='Remembered frame')))
+    app.print_formats.append(TemplateCollage(str(second)))
+    app.active_event['settings']['templates'] = [app.template_name, 'remembered.json']
+    app.event_store.save_event(app.active_event)
+    preferences = {}
+    app.get_operator_frame_selection = lambda event_id=None: preferences.get(event_id, '')
+    app.set_operator_frame_selection = lambda filename, event_id=None: preferences.__setitem__(event_id, filename)
+    view = screen._capture_view
+    view._refresh_options()
+    assert len(view.frame_spinner.values) == 2
+    first_event_name = app.active_event['name']
+    view.frame_spinner.text = view._frame_name(app.print_formats[1])
+    assert view._current_frame_index() == 1
+    assert preferences.get(app.active_event['id']) == 'remembered.json'
+    # A refresh (returning from the editor / next session) restores the choice.
+    view._refresh_options()
+    assert view._current_frame_index() == 1
+    # Another event with no saved choice uses its own first assigned frame.
+    other = app.event_store.create_event('Other event', settings={'templates': [app.template_name]})
+    view._refresh_options()
+    view.event_spinner.text = other['name']
+    assert view._current_frame_index() == 0
+    # Returning to the first event restores its remembered frame.
+    view.event_spinner.text = first_event_name
+    assert view._current_frame_index() == 1

@@ -24,3 +24,16 @@ def test_invalid_mode_rejected_without_changing_file(tmp_path):
     else:
         raise AssertionError('invalid mode accepted')
     assert path.read_bytes() == before
+
+
+def test_frame_selection_is_persisted_per_event(tmp_path):
+    from libs.operator_preferences import read_frame_selection, write_frame_selection
+    config = tmp_path / 'config.ini'
+    config.write_text('[Operator]\nCAPTURE_MODE = auto\n', encoding='utf-8')
+    write_frame_selection(config, 'event-a', 'frame-one.json')
+    write_frame_selection(config, 'event-b', 'frame-two.json')
+    assert read_frame_selection(config, 'event-a') == 'frame-one.json'
+    assert read_frame_selection(config, 'event-b') == 'frame-two.json'
+    assert read_frame_selection(config, 'event-c') == ''
+    write_frame_selection(config, 'event-a', 'replacement.json')
+    assert read_frame_selection(config, 'event-a') == 'replacement.json'

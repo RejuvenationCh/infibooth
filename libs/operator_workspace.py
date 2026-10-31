@@ -78,6 +78,9 @@ class ShotTile(ButtonBehavior, BoxLayout):
         self.image = Image(fit_mode='contain', size_hint=(1, 1))
         self.caption = _label(f'Photo {index + 1}', height=dp(20), size=(1, None),
                               color=MUTED, halign='center', font_size=sp(11))
+        self.caption.shorten = True
+        self.caption.shorten_from = 'right'
+        self.caption.max_lines = 1
         self.add_widget(self.image)
         self.add_widget(self.caption)
 
@@ -201,6 +204,9 @@ class CaptureWorkspaceView(BoxLayout):
                                padding=(dp(6), 0))
         self.camera_status = _label('Camera status unknown', height=dp(30), size=(1, 1),
                                     color=MUTED, font_size=sp(12))
+        self.camera_status.shorten = True
+        self.camera_status.shorten_from = 'right'
+        self.camera_status.max_lines = 1
         status_row.add_widget(self.camera_status)
         status_row.add_widget(_button('Camera setup', lambda *_: self.workspace.show_page('camera'),
                                       color=SECONDARY, width=dp(120), height=dp(30),
@@ -312,8 +318,14 @@ class CaptureWorkspaceView(BoxLayout):
         info = BoxLayout(orientation='vertical', size_hint=(1, 1))
         self.proof_title = _label('Frame', height=dp(22), size=(1, 1), bold=True,
                                   font_size=sp(13))
+        self.proof_title.shorten = True
+        self.proof_title.shorten_from = 'right'
+        self.proof_title.max_lines = 1
         self.proof_detail = _label('', height=dp(22), size=(1, 1), color=MUTED,
                                    font_size=sp(11))
+        self.proof_detail.shorten = True
+        self.proof_detail.shorten_from = 'right'
+        self.proof_detail.max_lines = 1
         info.add_widget(self.proof_title)
         info.add_widget(self.proof_detail)
         info.add_widget(_button('Edit frame', self._edit_frame, color=SECONDARY,
@@ -353,14 +365,18 @@ class CaptureWorkspaceView(BoxLayout):
             active = getattr(self.app, 'active_event', None) or {}
             active_id = active.get('id')
             selected = next((event for event in events if event.get('id') == active_id), None)
+            selected_event_id = None
             if selected is not None:
                 self.event_spinner.text = selected.get('name') or selected.get('id')
                 self.app._operator_selected_event_id = selected.get('id')
+                selected_event_id = selected.get('id')
             elif events:
                 self.event_spinner.text = events[0].get('name') or events[0].get('id')
                 self.app._operator_selected_event_id = events[0].get('id')
+                selected_event_id = events[0].get('id')
             else:
                 self.event_spinner.text = 'No events'
+            self._selected_event_id = selected_event_id
             previous = self._current_frame_index()
             previous_filename = (self._frames[previous].get_filename()
                                  if 0 <= previous < len(self._frames) else None)
@@ -376,8 +392,23 @@ class CaptureWorkspaceView(BoxLayout):
             names = labels
             self.frame_spinner.values = names
             if names:
-                restored = next((label for label, i in self._frame_indices.items()
-                                 if self._frames[i].get_filename() == previous_filename), None)
+                saved_filename = None
+                loader = getattr(self.app, 'get_operator_frame_selection', None)
+                if callable(loader):
+                    try:
+                        saved_filename = loader(selected_event_id)
+                    except Exception:
+                        saved_filename = None
+                # 1) Remembered frame for this event, 2) the frame already shown,
+                # 3) the event's first assigned frame (names[0]).
+                restored = None
+                for filename in (saved_filename, previous_filename):
+                    if not filename:
+                        continue
+                    restored = next((label for label, i in self._frame_indices.items()
+                                     if self._frames[i].get_filename() == filename), None)
+                    if restored:
+                        break
                 self.frame_spinner.text = restored or names[0]
             else:
                 self.frame_spinner.text = 'No frames'
@@ -457,6 +488,15 @@ class CaptureWorkspaceView(BoxLayout):
             self._revert_selection()
             return
         self._refresh_frame_detail()
+        index = self._current_frame_index()
+        if 0 <= index < len(self._frames):
+            saver = getattr(self.app, 'set_operator_frame_selection', None)
+            if callable(saver):
+                try:
+                    saver(self._frames[index].get_filename(),
+                          getattr(self, '_selected_event_id', None))
+                except Exception:
+                    pass
 
     def _on_mode_changed(self, spinner, text):
         if self._syncing:
