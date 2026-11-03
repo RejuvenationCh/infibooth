@@ -1,0 +1,268 @@
+# InfiBooth — full project + UI/UX handoff
+
+**Snapshot:** 2026-11-03  
+**Repo:** `/Users/rejuvenation/py-photobooth-simple-macos`  
+**Branch:** `macos-photobooth`  
+**HEAD:** `03b1d93` (mockup docs only)  
+**Working tree:** clean  
+**Installed app:** `/Applications/InfiBooth.app`, version **1.4.1**, build **`6fa011a`**  
+**Product:** InfiBooth, a native macOS Kivy photo-booth operator app for a Sony ZV-E10.
+
+The app is functional and tested. The **new UI/UX redesign has not been implemented**. A first mockup was rejected by the user as **“looking too AI slop.”** The next agent should redesign before writing product code.
+
+---
+
+## 1. What the app is
+
+InfiBooth runs a photobooth at events:
+
+- Operator selects an **event**, a **frame/layout**, and a capture mode.
+- Camera live view is shown in the Capture workspace.
+- A session captures **3 photos** (3 frame placements from 3 sources), with automatic countdowns or manual trigger.
+- The operator reviews thumbnails, can retake an individual photo while preserving originals, then finishes.
+- Finishing renders the frozen frame + selected photos into the event's photo library, creates the session manifest, and shares/saves.
+- A three-pane frame editor edits layout-v3 and legacy frames.
+- Events, Sessions and Camera pages support the operator.
+
+### Hard invariants (must survive any redesign)
+
+- Same Sony camera for live preview and still capture; **no webcam fallback**.
+- Persistent `flock` single-instance ownership through shutdown.
+- Originals, sessions, events, layouts and recovery data are never destroyed by UI actions.
+- Retakes preserve every physical original; only source selection changes.
+- Event and layout are frozen for a session; stale-generation guards prevent cross-event saves.
+- Finish failure keeps the session, selections and originals, and offers retry without camera.
+- Existing v3/legacy frame-editor capabilities must remain, not be replaced by a simplified editor.
+- `1024×700` and `1280×800` are required operator sizes.
+- Product name, bundle ID `local.photobooth.app`, data root `~/Library/Application Support/PhotoBooth`, and `PHOTOBOOTH_DATA_ROOT` must not change.
+
+---
+
+## 2. Architecture and key files
+
+Native Python/Kivy application, packaged with PyInstaller. No web frontend; do not replace it with React/Electron.
+
+| Area | Files / notes |
+|---|---|
+| App entry, config, camera, capture, save | `photoboothapp.py` |
+| Screen manager / routing / keyboard | `libs/screens.py` |
+| Operator Capture shell | `libs/operator_workspace.py` |
+| Capture state machine | `libs/operator_capture.py` |
+| Sessions / Camera views | `libs/operator_views.py` |
+| Session domain, source selection | `libs/sessions.py` |
+| Frozen layout load/render | `libs/operator_session.py` |
+| Per-event frame preference | `libs/operator_preferences.py` |
+| Frame editor | `libs/layout_editor.py` |
+| Event editor | `libs/event_editor.py`, `libs/event_editor_model.py` |
+| Binding operator contract | `docs/contracts/OPERATOR-WORKSPACE.md` |
+| Version | `libs/version.py` |
+| Packaging | `packaging/` scripts, PyInstaller spec |
+
+Runtime environment (verified):
+
+- Python **3.12 arm64** in `.venv`
+- Kivy **2.3.1**
+- OpenCV **5.0.0.93**, numpy **2.5.4**, Pillow **13**
+- gphoto2 **2.6.4** / libgphoto2 **2.5.34**
+- Flask **3.1.3** (sharing/web surface)
+- pytest **9**, PyInstaller **6.22.3**
+
+### Data and domain model
+
+Production data root:
+
+`~/Library/Application Support/PhotoBooth`
+
+Contents include event folders, session manifests, layout templates, `config.ini`, logs, recovery data, and rendered photo outputs. Tests must use an isolated `PHOTOBOOTH_DATA_ROOT`; never point destructive tests at the production library.
+
+Sessions preserve:
+
+- event snapshot and generation guard (stale saves rejected)
+- frozen frame/layout contents and file
+- per-capture original and working image
+- source selection for frame placements (3 placements / 3 sources)
+- capture `source` and `take` metadata
+- output manifest and share state
+
+Frame editor supports layout-v3 and legacy templates, including layers, photo areas, text, artwork, visibility/lock, reorder, crop/snap/ratio, history, recovery, Save / Save copy / Save & use.
+
+---
+
+## 3. Current functional state (1.4.1)
+
+Implemented and tested:
+
+- Operator Capture workspace with event/frame/mode selectors, live camera preview, thumbnails/review, individual retake, frame proof, Finish & next, cancel confirmation, save retry.
+- Automatic and manual capture modes, configured countdowns.
+- Per-event frame selection memory: `[Operator] FRAME_<eventid>` in `config.ini`; restore order = remembered frame → current → event's first assigned frame → first available.
+- Camera exposure follows the camera (`[Camera] FOLLOW_CAMERA_EXPOSURE=True`), instead of forcing config shutter/aperture/ISO.
+- Camera connection hardening: saved `[Camera] PORT` is a hint; automatic PTP daemon recovery releases `/usr/libexec/ptpcamerad`, waits for USB re-enumeration and retries up to 10s.
+- Async camera connecting state, visible status, no decorative blurred preview bars.
+- Three-pane frame editor with drag reorder, scrollable/reachable panes at 1024×700 and 1280×800, readable `UP`/`DN`/`::` labels.
+- Native PyInstaller `.app`, DMG and ZIP packaging, checksums, metadata, ad-hoc signing.
+
+### Release history relevant to the UI
+
+- 1.3.6 — camera exposure follows camera.
+- 1.3.7 — stale `[Camera] PORT` treated as a hint; safe camera resolution.
+- 1.3.8 — automatic PTP claim recovery on macOS.
+- 1.3.9 — asynchronous “connecting” state; removed blurred preview side bars.
+- 1.4.0 — frame editor drag/reorder/UX.
+- 1.4.1 — per-event frame memory; scrollable/reachable editor panes; readable `UP`/`DN`/`::` labels; current installed build.
+
+**Installed 1.4.1 artifact:**
+
+- `dist/InfiBooth-1.4.1-arm64.dmg` — SHA-256 `3d81f4033092b55a38b63e47948d7431d4d9d79ff424fe79faaff52838a3c98e`
+- `dist/InfiBooth-1.4.1-arm64.zip` — SHA-256 `5d952f088bccfab2f5a394bba981687e546d6c25a39ab61aa0ef2cc2e575083f`
+- Build metadata records version 1.4.1, build `6fa011a`, commit `6fa011a8cac663d25d71227b568d9579b3b429e0`, clean tree at build time.
+- DMG read-only self-test passes. Signing is **ad-hoc only**; Gatekeeper/notarization is not claimed.
+- Full test suite at this HEAD: **1263 passed, 98 skipped** (`.venv/bin/python -m pytest`, exit 0).
+
+The app currently has the **old UI**. None of the redesign is in the product.
+
+---
+
+## 4. The current UI/UX task
+
+The user wants a broad UI/UX improvement — the whole app may be overhauled — but explicitly asked for a **mockup first**.
+
+A first mockup was produced in:
+
+`docs/design/ui-overhaul-2026-11-03/`
+
+- `README.md` — design rationale, tokens, flow
+- `capture.html` — Capture ready/review states (`?state=review`)
+- `editor.html` — frame editor
+- `screens/` — rendered screenshots at 1280×800 and 1024×700
+- `assets/` — Manrope/Fraunces fonts and preview image `preview-bokeh.jpg`
+
+**User feedback after seeing it:** *“looking too AI slop.”*
+
+That is the central design problem to solve. Do **not** simply polish v1. Treat its visual language as rejected.
+
+### Why v1 reads as AI slop
+
+Honest diagnosis:
+
+- generic “premium dark dashboard” palette (near-black + amber + cream)
+- a left icon rail with tiny labels plus card-grid layout — the default AI dashboard shell
+- a decorative serif display headline (“Ready when you are.”) doing branding work in an operational screen
+- uniformly rounded cards, pills and faint borders everywhere
+- tiny uppercase eyebrow labels over every section
+- a large bokeh image standing in for the actual product (a photobooth frame/print)
+- the layout could belong to any SaaS admin tool; it does not feel derived from **this** product
+
+The new direction should feel specifically like a **photo booth and its physical output**, not a themed dashboard.
+
+### Design brief for v2
+
+Required thinking:
+
+1. **Start from the artifact.** The product produces a vertical framed print strip. Use that as the visual organising idea: contact sheet, print strip, frame proof, crop marks, registration marks, film edge numbering, paper stock, camera monitor — but use them as *functional* elements, not decoration.
+2. **Start from the operator's job.** At a party the operator needs: is the camera live, what event/frame is loaded, how many shots remain, what do I press next, and is the last session safe. Hierarchy should answer those before showing settings.
+3. **Avoid the AI-dashboard defaults.** No default dark SaaS palette; no generic left icon rail as the whole navigation idea; no serif marketing headline in an operator rail; no uniform card grid; no decorative bokeh hero.
+4. **Use real UI content.** Frame artwork, real event names, actual frame geometry, actual capture counts, real camera status. Placeholders should be honest (empty slot, not fake stock photo).
+5. **Keep it operable.** Touch targets, keyboard shortcuts, focus rings, failure states, disabled states, 1024×700 support, no hidden controls.
+6. **Make it feel built for macOS and a photobooth.** Consider light/warm paper surfaces, industrial typography, a camera top-plate or control-surface metaphor, a physical shutter affordance, a print-strip progress rail. One strong idea is better than five.
+
+The user is design-sensitive and has rejected generic “premium dark” work. A second mockup should be **deliberately different in concept**, not just colour/type changes.
+
+---
+
+## 5. Constraints for implementation (after mockup approval)
+
+- Native **Kivy** app. No web/React rewrite.
+- Bundle fonts with OFL licenses if new fonts are used; bundle new icons or build an atlas.
+- Preserve all existing controller/app-adapter contracts from `docs/contracts/OPERATOR-WORKSPACE.md`.
+- Keep check modes working: `--editor-check`, `--desktop-check`, `--camera-check`, `--recovery-check-*`, `--live-session-check`, `--self-test`.
+- Tests use isolated temp data roots; never run destructive tests against the production library.
+- Path-scoped commits only. Do not reset/clean a shared tree.
+- Current camera state: **Sony ZV-E10 was not detected at the last launch**. Older live-camera verification exists on builds `54185e9` / `bbc5f1e`, but it does **not** cover any newer 1.4.1 or redesign build. Do not claim physical-camera acceptance for a new build unless it is rerun and tied to the exact artifact.
+- Signing remains ad-hoc unless a Developer ID/notarization path is explicitly added; do not claim Gatekeeper success.
+
+---
+
+## 6. Testing, verification and packaging
+
+### Tests
+
+```bash
+cd /Users/rejuvenation/py-photobooth-simple-macos
+.venv/bin/python -m pytest
+```
+
+At this handoff: **1263 passed, 98 skipped**, exit 0.
+
+Opt-in real-widget editor tests:
+
+```bash
+PHOTOBOOTH_KIVY_WIDGET_TESTS=1 KIVY_NO_FILELOG=1 \
+  .venv/bin/python -m pytest test/test_layout_editor_kivy.py -q
+```
+
+### Packaging
+
+```bash
+bash packaging/build_app.sh
+bash packaging/sign_app.sh
+bash packaging/build_dmg.sh
+```
+
+Build from a clean committed HEAD. Record version, build id, commit, dirty flag, DMG/ZIP checksums, and signing status. The build scripts include a DMG read-only self-test.
+
+### Installed app inspection
+
+```bash
+plutil -p /Applications/InfiBooth.app/Contents/Info.plist \
+  | grep -E 'CFBundleShortVersionString|InfiBoothBuildID'
+```
+
+### Acceptance areas that need re-verification after any redesign build
+
+- Full suite and opt-in widget tests.
+- Real Kivy launch at 1280×800 and 1024×700; screenshots of every main screen and failure state.
+- Fresh data root and existing production-style data root (copy; never modify originals).
+- Finish/save success and forced save failure with retry; retake with originals preserved.
+- Frozen event/frame + stale-generation rejection.
+- Single-instance/lock, close/Cmd+Q safeguards, crash/recovery.
+- Read-only DMG run and bundle/data-root separation.
+- Physical Sony capture if connected; otherwise explicitly “not rerun.”
+- Ad-hoc signing only unless a Developer ID/notarization path is added.
+
+---
+
+## 7. Suggested next steps
+
+1. **Design v2 mockups** for Capture (ready, countdown/capturing, review, save error) and the frame editor, plus enough Events/Sessions/Camera to show the shell.
+2. Present the new concept(s) and get explicit approval. Expect the user to react strongly to generic patterns.
+3. Implement the approved design in Kivy, preserving behaviour and controller contracts.
+4. Run full tests and opt-in widget tests; capture 1024×700 and 1280×800 screenshots.
+5. Rebuild 1.4.x artifact from clean HEAD; install; verify fresh/existing data, recovery, single-instance, DMG read-only, checksums.
+6. Verify physical camera if connected; otherwise state explicitly that it was not rerun.
+
+---
+
+## 8. Key source areas
+
+- `libs/operator_workspace.py` — Capture workspace shell
+- `libs/operator_capture.py` — capture state machine
+- `libs/operator_views.py` — Sessions/Camera views
+- `libs/layout_editor.py` / `libs/event_editor.py` — editors
+- `photoboothapp.py` — app adapters, camera, capture, save
+- `libs/sessions.py`, `libs/operator_session.py` — session/frozen layout domain
+- `libs/operator_preferences.py` — per-event frame memory
+- `docs/contracts/OPERATOR-WORKSPACE.md` — binding adapter contract
+- `docs/design/ui-overhaul-2026-11-03/` — rejected v1 mockup (reference only)
+
+---
+
+## 9. Decisions needed from the user
+
+Before implementation:
+
+1. Which v2 visual direction is approved?
+2. Should all five screens be restyled before the first build, or Capture + editor first?
+3. Any brand assets/labels/colour cues that must be preserved?
+4. Is the mockup’s navigation model accepted, or should navigation stay closer to the current top tabs?
+
+The copy-ready prompt for a fresh chat is in `docs/design/UI-UX-NEW-CHAT-PROMPT.md`.
