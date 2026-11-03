@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Rectangle
+from kivy.graphics import Color, InstructionGroup, Line, Rectangle
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
@@ -22,40 +24,62 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
 
 import libs.screens as screens
-from libs import app_paths
+from libs import app_paths, ui_v2
 from libs.kivywidgets import KivyCamera, RoundedButton
 
-BG = screens.BACKGROUND_COLOR
-PANEL = (0.10, 0.16, 0.22, 1)
-PANEL_ALT = (0.13, 0.20, 0.27, 1)
-TEXT = (0.93, 0.93, 0.93, 1)
-MUTED = (0.66, 0.72, 0.77, 1)
-ACCENT = screens.hex_to_rgba('#f0b84b')
-GOOD = screens.hex_to_rgba('#63c174')
-BAD = screens.hex_to_rgba('#ff7676')
-PRIMARY = screens.CONFIRM_COLOR
-SECONDARY = screens.HOME_COLOR
-DANGER = screens.CANCEL_COLOR
+BG = ui_v2.PAPER
+PANEL = ui_v2.PAPER_2
+PANEL_ALT = ui_v2.PAPER_3
+TEXT = ui_v2.INK
+MUTED = ui_v2.INK_2
+ACCENT = ui_v2.RED
+GOOD = ui_v2.GREEN
+BAD = ui_v2.RED
+PRIMARY = ui_v2.INK
+SECONDARY = ui_v2.PAPER_2
+DANGER = ui_v2.RED
+
+
+def _contrast_text(fill):
+    try:
+        r, g, b = fill[0], fill[1], fill[2]
+        return ui_v2.PAPER if (0.299 * r + 0.587 * g + 0.114 * b) < 0.48 else ui_v2.INK
+    except Exception:
+        return ui_v2.INK
 
 
 def _label(text='', height=dp(22), size=(1, None), color=TEXT, bold=False, halign='left',
-           font_size=None, markup=False):
-    label = Label(text=text, size_hint=size, height=height, color=color, bold=bold,
-                  font_size=font_size or sp(13), halign=halign, valign='middle',
-                  markup=markup)
+           font_size=None, markup=False, font=None, **kwargs):
+    label = Label(
+        text=text, size_hint=size, color=color,
+        font_name=font or (ui_v2.FONT_STRONG if bold else ui_v2.FONT_BODY),
+        font_size=font_size or sp(13), halign=halign, valign='middle',
+        markup=markup, **kwargs)
+    if size[0] is not None and size[0] > 1:
+        label.size_hint_x = None
+        label.width = size[0]
+    if size[1] is not None and size[1] > 1:
+        label.size_hint_y = None
+    label.height = height
     label.bind(size=label.setter('text_size'))
     return label
 
 
 def _button(text, callback, color=SECONDARY, width=None, height=dp(34), size_hint=(None, None),
-            font_size=None):
-    button = RoundedButton(
+            font_size=None, font=None, outline=False):
+    fill = ui_v2.TRANSPARENT if outline else color
+    line = ui_v2.RULE_STRONG if outline else ui_v2.TRANSPARENT
+    text_color = ui_v2.INK if outline else _contrast_text(color)
+    button = ui_v2.PaperButton(
         text=text, size_hint=size_hint, size=(width or dp(120), height),
-        background_color=color, font_size=font_size or sp(13), bold=True,
-        halign='center', valign='middle', corner_radius=dp(6))
-    button.bind(size=button.setter('text_size'))
+        fill=fill, line=line, color=text_color,
+        font=font or ui_v2.FONT_DISPLAY_STRONG,
+        font_size=(font_size or sp(13)) / sp(1),  # already in px-like units below
+        halign='center', valign='middle')
+    button.font_size = font_size or sp(13)
     button.bind(on_release=callback)
     return button
 
@@ -65,37 +89,171 @@ def _input(text=''):
                      height=dp(32), font_size=sp(13), padding=(dp(6), dp(6)))
 
 
+class FillCamera(KivyCamera):
+    """Camera preview that fills its box and crops instead of letterboxing."""
+
+    def _get_display_size(self, frame_width, frame_height):
+        parent = self.parent
+        if parent is not None and parent.width > 1 and parent.height > 1:
+            return (int(parent.width), int(parent.height))
+        return (int(frame_width), int(frame_height))
+
+
 class ShotTile(ButtonBehavior, BoxLayout):
+    """One take in the filmstrip: image, take number, state label."""
+
     def __init__(self, index, on_select, **kwargs):
-        super().__init__(orientation='vertical', spacing=dp(2), padding=dp(3), **kwargs)
+        super().__init__(orientation='vertical', spacing=0, padding=0, **kwargs)
         self.index = index
         self.on_select = on_select
         self.background_normal = ''
         with self.canvas.before:
-            self._bg_color = Color(*PANEL_ALT)
+            self._bg_color = Color(*ui_v2.PAPER_3)
             self._bg = Rectangle(pos=self.pos, size=self.size)
+            self._border_color = Color(*ui_v2.TRANSPARENT)
+            self._border = Line(rectangle=(self.x, self.y, self.width, self.height),
+                                width=dp(1.5))
         self.bind(pos=self._sync_bg, size=self._sync_bg)
-        self.image = Image(fit_mode='contain', size_hint=(1, 1))
-        self.caption = _label(f'Photo {index + 1}', height=dp(20), size=(1, None),
-                              color=MUTED, halign='center', font_size=sp(11))
-        self.caption.shorten = True
-        self.caption.shorten_from = 'right'
-        self.caption.max_lines = 1
-        self.add_widget(self.image)
-        self.add_widget(self.caption)
+        media = FloatLayout(size_hint=(1, 1))
+        self.image = Image(fit_mode='cover', size_hint=(1, 1), opacity=0)
+        self.ghost = Label(
+            text=f'0{index + 1}', size_hint=(None, None),
+            size=(dp(90), dp(72)), pos_hint={'center_x': 0.5, 'center_y': 0.5},
+            color=ui_v2.INK_3, font_name=ui_v2.FONT_DISPLAY_BOLD,
+            font_size=sp(32), halign='center', valign='middle', opacity=0.26)
+        self.ghost.bind(size=lambda w, val: setattr(w, 'text_size', val))
+        media.add_widget(self.image)
+        media.add_widget(self.ghost)
+        self.caption = _label(f'TAKE {index + 1}', height=dp(17), size=(1, None),
+                              color=ui_v2.INK_2, font=ui_v2.FONT_MONO,
+                              font_size=sp(6.5), halign='left')
+        self.caption.padding = (dp(4), 0)
+        self.status = _label('READY', height=dp(13), size=(1, None),
+                             color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                             font_size=sp(5.4), halign='right')
+        self.status.padding = (0, 0)
+        self.add_widget(media)
+        foot = BoxLayout(size_hint=(1, None), height=dp(17), padding=(dp(4), 0),
+                         spacing=dp(3))
+        foot.add_widget(self.caption)
+        foot.add_widget(self.status)
+        self.add_widget(foot)
 
     def _sync_bg(self, *args):
         self._bg.pos = self.pos
         self._bg.size = self.size
+        self._border.rectangle = (self.x, self.y, self.width, self.height)
 
     def set_state(self, path=None, selected=False, taken=False):
-        self.image.source = path or ''
-        self.caption.text = f'Photo {self.index + 1}'
-        self.caption.color = GOOD if taken else MUTED
-        self._bg_color.rgba = ACCENT if selected else PANEL_ALT
+        target = path or ''
+        if self.image.source != target:
+            self.image.source = target
+        self.image.opacity = 1 if path else 0
+        self.ghost.opacity = 0 if path else 0.26
+        self.caption.text = f'TAKE {self.index + 1}'
+        self.caption.color = ui_v2.RED if selected else ui_v2.INK_2
+        self.status.color = ui_v2.RED if selected else (
+            ui_v2.GREEN if taken else ui_v2.INK_3)
+        self._bg_color.rgba = ui_v2.PAPER_2 if selected else ui_v2.PAPER_3
+        self._border_color.rgba = ui_v2.RED if selected else ui_v2.TRANSPARENT
+        if not taken:
+            self.status.text = 'READY'
+
+    def set_status(self, text, color=None):
+        self.status.text = text
+        if color is not None:
+            self.status.color = color
 
     def on_release(self):
         self.on_select(self.index)
+
+
+class ProofOverlay(Widget):
+    """Red chinagraph selection around the active photo window."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._slots = []
+        self._selected = None
+        self._outline_group = InstructionGroup()
+        self.canvas.add(self._outline_group)
+        with self.canvas:
+            self._color = Color(*ui_v2.RED)
+            self._line = Line(width=dp(2.2))
+            self._tag_bg = Color(*ui_v2.RED)
+            self._tag = Rectangle()
+            self._tag_text = Label(text='', font_name=ui_v2.FONT_MONO,
+                                   font_size=sp(7), color=ui_v2.PAPER,
+                                   halign='center', valign='middle',
+                                   size_hint=(None, None), size=(dp(14), dp(14)))
+        self.bind(pos=self._sync, size=self._sync)
+
+    def set_slots(self, slots, selected):
+        self._slots = list(slots or [])
+        self._selected = selected
+        self._sync()
+
+    def _sync(self, *args):
+        self._outline_group.clear()
+        self._line.points = []
+        self._tag.size = (0, 0)
+        self._tag_text.size = (0, 0)
+        if not self._slots or self.width <= 1:
+            return
+        for x, y, w, h, source in self._slots:
+            self._outline_group.add(Color(*ui_v2.INK_3[:3], 0.55))
+            self._outline_group.add(Line(rectangle=(self.x + x * self.width,
+                                                    self.y + y * self.height,
+                                                    w * self.width,
+                                                    h * self.height),
+                                         width=dp(0.9)))
+        if self._selected is None:
+            return
+        for x, y, w, h, source in self._slots:
+            if source != self._selected:
+                continue
+            px = self.x + x * self.width
+            py = self.y + y * self.height
+            pw = w * self.width
+            ph = h * self.height
+            self._line.rectangle = (px, py, pw, ph)
+            size = dp(15)
+            self._tag.pos = (px, py + ph - size)
+            self._tag.size = (size, size)
+            self._tag_bg.rgba = ui_v2.RED
+            self._tag_text.text = str(source + 1)
+            self._tag_text.size = (size, size)
+            self._tag_text.pos = (px, py + ph - size)
+            self._tag_text.texture_update()
+
+
+class CameraGlyph(Widget):
+    """A quiet line-drawn camera body for the honest no-signal state."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        with self.canvas:
+            Color(*ui_v2.MONITOR_MUTED[:3], 0.34)
+            Line(width=dp(1.1))
+            self._body = Line(rounded_rectangle=(0, 0, 0, 0, dp(4)))
+            self._hump = Line(rounded_rectangle=(0, 0, 0, 0, dp(2)))
+            self._lens_color = Color(*ui_v2.MONITOR_MUTED[:3], 0.42)
+            self._lens = Line(circle=(0, 0, 1))
+            self._lens2 = Line(circle=(0, 0, 1))
+            self._grip = Line(points=[])
+        self.bind(pos=self._sync, size=self._sync)
+
+    def _sync(self, *args):
+        w, h = self.width, self.height
+        if w <= 2 or h <= 2:
+            return
+        cw, ch = w * 0.56, h * 0.40
+        cx, cy = self.center_x, self.center_y + h * 0.02
+        self._body.rounded_rectangle = (cx - cw / 2, cy - ch / 2, cw, ch, dp(5))
+        self._hump.rounded_rectangle = (cx - cw * 0.18, cy + ch / 2 - dp(2),
+                                        cw * 0.36, ch * 0.13, dp(2))
+        self._lens.circle = (cx, cy, min(cw, ch) * 0.29)
+        self._lens2.circle = (cx, cy, min(cw, ch) * 0.18)
 
 
 class WorkspaceOverlay(FloatLayout):
@@ -161,185 +319,361 @@ class CaptureWorkspaceView(BoxLayout):
         self._frames = []
         self._syncing = False
         self._build()
+        self.bind(size=self._layout_proof)
+        self._layout_proof()
         self._clock = Clock.schedule_interval(self._refresh, 0.12)
 
     # -- construction ------------------------------------------------------
     def _build(self):
-        setup = GridLayout(cols=3, size_hint=(1, None), height=dp(54), spacing=dp(10))
-        self.event_spinner = Spinner(text='No events', values=[], size_hint=(1, 1),
-                                     font_size=sp(13))
+        self.padding = dp(12)
+        self.spacing = dp(10)
+        self._build_job_strip()
+        body = BoxLayout(orientation='horizontal', spacing=dp(12), size_hint=(1, 1))
+        self.add_widget(body)
+        self._build_monitor(body)
+        self._build_rail(body)
+
+    def _build_job_strip(self):
+        job = BoxLayout(size_hint=(1, None), height=dp(58), spacing=dp(16),
+                        padding=(dp(14), 0))
+        with job.canvas.before:
+            Color(*ui_v2.PAPER_2)
+            self._job_bg = Rectangle(pos=job.pos, size=job.size)
+            Color(*ui_v2.RULE)
+            self._job_rule = Rectangle(pos=job.pos, size=(job.width, dp(1)))
+        job.bind(pos=self._sync_rect(self._job_bg), size=self._sync_rect(self._job_bg))
+        job.bind(pos=self._sync_rect(self._job_rule), size=self._sync_rect(self._job_rule))
+
+        self.event_spinner = Spinner(text='No events', values=[], size_hint=(1, None))
         self.event_spinner.bind(text=self._on_event_changed)
-        self.frame_spinner = Spinner(text='No frames', values=[], size_hint=(1, 1),
-                                     font_size=sp(13))
+        self.frame_spinner = Spinner(text='No frames', values=[], size_hint=(1, None))
         self.frame_spinner.bind(text=self._on_frame_changed)
         self.mode_spinner = Spinner(text='Automatic sequence', values=[
-            'Automatic sequence', 'One photo at a time'], size_hint=(1, 1), font_size=sp(13))
+            'Automatic sequence', 'One photo at a time'], size_hint=(1, None))
         self.mode_spinner.bind(text=self._on_mode_changed)
-        for caption, widget in (('Event', self.event_spinner),
-                                ('Frame', self.frame_spinner),
-                                ('Capture mode', self.mode_spinner)):
+        fields = (('EVENT', self.event_spinner, 1.25),
+                  ('FRAME', self.frame_spinner, 1.05),
+                  ('CAPTURE MODE', self.mode_spinner, 0.9))
+        for caption, widget, weight in fields:
+            column = BoxLayout(orientation='vertical', spacing=dp(2),
+                               size_hint=(weight, 1))
+            column.add_widget(_label(caption, height=dp(13), size=(1, None),
+                                     color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                     font_size=sp(6.2)))
+            ui_v2.style_spinner(widget, height=24, font_size=9.5)
             widget.shorten = True
             widget.shorten_from = 'right'
             widget.max_lines = 1
             widget.bind(size=lambda field, size: setattr(
-                field, 'text_size', (max(dp(1), size[0] - dp(16)), size[1])))
-            column = BoxLayout(orientation='vertical', spacing=dp(2))
-            column.add_widget(_label(caption, height=dp(18), size=(1, None), color=MUTED,
-                                     font_size=sp(11)))
+                field, 'text_size', (max(dp(1), size[0] - dp(18)), size[1])))
             column.add_widget(widget)
-            setup.add_widget(column)
-        self.add_widget(setup)
+            job.add_widget(column)
 
-        body = BoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, 1))
-        self.add_widget(body)
+        session = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(132),
+                            spacing=dp(1))
+        session.add_widget(_label('SESSION', height=dp(13), size=(1, None),
+                                  color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                  font_size=sp(6.2), halign='right'))
+        self.session_marker = _label('NEW', height=dp(27), size=(1, None),
+                                     color=ui_v2.INK, font=ui_v2.FONT_DISPLAY_BOLD,
+                                     font_size=sp(20), halign='right')
+        session.add_widget(self.session_marker)
+        job.add_widget(session)
+        self.add_widget(job)
 
-        # Preview column.
-        preview_panel = BoxLayout(orientation='vertical', size_hint=(1, 1), spacing=dp(4))
-        with preview_panel.canvas.before:
-            Color(*PANEL)
-            self._preview_bg = Rectangle(pos=preview_panel.pos, size=preview_panel.size)
-        preview_panel.bind(pos=self._sync_rect(self._preview_bg),
-                           size=self._sync_rect(self._preview_bg))
-        status_row = BoxLayout(size_hint=(1, None), height=dp(34), spacing=dp(8),
-                               padding=(dp(6), 0))
-        self.camera_status = _label('Camera status unknown', height=dp(30), size=(1, 1),
-                                    color=MUTED, font_size=sp(12))
-        self.camera_status.shorten = True
-        self.camera_status.shorten_from = 'right'
-        self.camera_status.max_lines = 1
-        status_row.add_widget(self.camera_status)
-        status_row.add_widget(_button('Camera setup', lambda *_: self.workspace.show_page('camera'),
-                                      color=SECONDARY, width=dp(120), height=dp(30),
-                                      font_size=sp(12)))
-        preview_panel.add_widget(status_row)
+    def _build_monitor(self, body):
+        column = BoxLayout(orientation='vertical', spacing=dp(7), size_hint=(1, 1))
+        monitor = BoxLayout(orientation='vertical', size_hint=(1, 1), spacing=0)
+        with monitor.canvas.before:
+            Color(*ui_v2.MONITOR)
+            self._monitor_bg = Rectangle(pos=monitor.pos, size=monitor.size)
+        monitor.bind(pos=self._sync_rect(self._monitor_bg),
+                     size=self._sync_rect(self._monitor_bg))
         self.preview_area = FloatLayout(size_hint=(1, 1))
-        self.camera = KivyCamera(
+        self.camera = FillCamera(
             app=self.app,
             fps=getattr(getattr(self.app, 'devices', None), 'get_preview_fps',
                         lambda: 30)() if getattr(self.app, 'devices', None) else 30,
             blur=getattr(self.app, 'BLUR_CAMERA', False),
             blur_refresh_frames=getattr(self.app, 'PREVIEW_BLUR_REFRESH_FRAMES', 1),
-            fit_mode='contain', pos_hint={'center_x': 0.5, 'center_y': 0.5})
+            fit_mode='cover', pos_hint={'center_x': 0.5, 'center_y': 0.5})
         self.preview_area.add_widget(self.camera)
         try:
             self.camera.start()
         except Exception:
             pass
-        self.review_image = Image(fit_mode='contain', opacity=0,
+        self.camera_glyph = CameraGlyph(opacity=0.85,
+                                        size_hint=(0.62, 0.62),
+                                        pos_hint={'center_x': 0.5, 'center_y': 0.5})
+        self.preview_area.add_widget(self.camera_glyph)
+        self.review_image = Image(fit_mode='cover', opacity=0,
                                   pos_hint={'x': 0, 'y': 0})
         self.preview_area.add_widget(self.review_image)
         self.preview_placeholder = _label(
             'Camera unavailable\nOpen Camera setup to connect your camera.',
-            height=dp(90), size=(1, 1), color=MUTED, halign='center',
-            font_size=sp(14))
+            height=dp(64), size=(1, 1), color=ui_v2.MONITOR_MUTED, halign='center',
+            font=ui_v2.FONT_BODY, font_size=sp(12))
         self.preview_placeholder.pos_hint = {'x': 0, 'y': 0}
         self.preview_area.add_widget(self.preview_placeholder)
-        self.overlay_label = _label('', height=dp(90), size=(1, None), color=(1, 1, 1, 1),
-                                    bold=True, halign='center', font_size=sp(36),
+        self.dim = Widget(size_hint=(1, 1), opacity=0,
+                          pos_hint={'x': 0, 'y': 0})
+        with self.dim.canvas.before:
+            Color(0, 0, 0, 0.42)
+            self._dim_rect = Rectangle(pos=self.dim.pos, size=self.dim.size)
+        self.dim.bind(pos=self._sync_rect(self._dim_rect),
+                      size=self._sync_rect(self._dim_rect))
+        self.preview_area.add_widget(self.dim)
+        self.overlay_label = _label('', height=dp(170), size=(1, None),
+                                    color=ui_v2.MONITOR_INK, halign='center',
+                                    font=ui_v2.FONT_DISPLAY_BOLD, font_size=sp(42),
                                     markup=True)
         self.overlay_label.pos_hint = {'center_x': 0.5, 'center_y': 0.5}
         self.overlay_label.opacity = 0
         self.preview_area.add_widget(self.overlay_label)
-        preview_panel.add_widget(self.preview_area)
-        bottom = BoxLayout(size_hint=(1, None), height=dp(32), padding=(dp(6), 0))
-        self.preview_caption = _label('Live camera preview', height=dp(30), size=(1, 1),
-                                      color=MUTED, font_size=sp(12))
-        bottom.add_widget(self.preview_caption)
-        self.live_button = _button('Show live preview', lambda *_: self._show_live(),
-                                   color=SECONDARY, width=dp(140), height=dp(28),
-                                   font_size=sp(12))
-        bottom.add_widget(self.live_button)
-        preview_panel.add_widget(bottom)
-        body.add_widget(preview_panel)
 
-        # Session column.
-        side = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(320),
-                         spacing=dp(8))
-        session_box = BoxLayout(orientation='vertical', spacing=dp(6), padding=dp(12))
-        with session_box.canvas.before:
-            Color(*PANEL)
-            self._session_bg = Rectangle(pos=session_box.pos, size=session_box.size)
-        session_box.bind(pos=self._sync_rect(self._session_bg),
-                         size=self._sync_rect(self._session_bg))
-        header = BoxLayout(size_hint=(1, None), height=dp(26))
-        header.add_widget(_label('Current session', height=dp(24), size=(1, 1), bold=True,
-                                 font_size=sp(15)))
-        self.count_label = _label('0 / 0', height=dp(24), size=(None, 1), color=MUTED,
-                                  halign='right', font_size=sp(12))
-        self.count_label.width = dp(44)
-        header.add_widget(self.count_label)
-        session_box.add_widget(header)
-        self.thumbs_scroll = ScrollView(size_hint=(1, None), height=dp(104),
-                                         do_scroll_x=False, bar_width=dp(4))
-        self.thumbs_grid = GridLayout(cols=3, size_hint=(1, None), height=dp(104),
-                                      spacing=dp(6), row_default_height=dp(104),
+        top = BoxLayout(size_hint=(1, None), height=dp(28), padding=(dp(10), 0),
+                        spacing=dp(8), pos_hint={'x': 0, 'top': 1})
+        with top.canvas.before:
+            Color(0.04, 0.04, 0.035, 0.86)
+            self._top_bg = Rectangle(pos=top.pos, size=top.size)
+        top.bind(pos=self._sync_rect(self._top_bg), size=self._sync_rect(self._top_bg))
+        self.monitor_state = _label('LIVE', height=dp(24), size=(1, 1),
+                                    color=ui_v2.GREEN, font=ui_v2.FONT_MONO,
+                                    font_size=sp(7.2))
+        self.monitor_camera = _label('', height=dp(24), size=(1, 1),
+                                     color=ui_v2.MONITOR_MUTED, font=ui_v2.FONT_MONO,
+                                     font_size=sp(6.8))
+        self.monitor_camera.shorten = True
+        self.monitor_camera.shorten_from = 'right'
+        self.monitor_camera.max_lines = 1
+        top.add_widget(self.monitor_state)
+        top.add_widget(self.monitor_camera)
+        self.monitor_count = _label('', height=dp(24), size=(dp(48), 1),
+                                    color=ui_v2.MONITOR_INK, font=ui_v2.FONT_MONO,
+                                    font_size=sp(7.2), halign='right')
+        top.add_widget(self.monitor_count)
+        self.preview_area.add_widget(top)
+        monitor.add_widget(self.preview_area)
+
+        self.monitor_banner = BoxLayout(size_hint=(1, None), height=0,
+                                        padding=(dp(10), 0), spacing=dp(8))
+        with self.monitor_banner.canvas.before:
+            Color(*ui_v2.RED)
+            self._banner_bg = Rectangle(pos=self.monitor_banner.pos,
+                                        size=self.monitor_banner.size)
+        self.monitor_banner.bind(pos=self._sync_rect(self._banner_bg),
+                                 size=self._sync_rect(self._banner_bg))
+        self.banner_label = _label('', height=dp(28), size=(1, 1),
+                                   color=ui_v2.PAPER, font=ui_v2.FONT_MONO,
+                                   font_size=sp(7))
+        self.banner_label.shorten = True
+        self.banner_label.shorten_from = 'right'
+        self.monitor_banner.add_widget(self.banner_label)
+        monitor.add_widget(self.monitor_banner)
+
+        bar = BoxLayout(size_hint=(1, None), height=dp(30), padding=(dp(10), 0),
+                        spacing=dp(8))
+        with bar.canvas.before:
+            Color(*ui_v2.MONITOR)
+            self._bar_bg = Rectangle(pos=bar.pos, size=bar.size)
+        bar.bind(pos=self._sync_rect(self._bar_bg), size=self._sync_rect(self._bar_bg))
+        self.preview_caption = _label('Live camera preview', height=dp(26), size=(1, 1),
+                                      color=ui_v2.MONITOR_MUTED, font=ui_v2.FONT_MONO,
+                                      font_size=sp(6.8))
+        self.preview_caption.shorten = True
+        self.preview_caption.shorten_from = 'right'
+        bar.add_widget(self.preview_caption)
+        self.live_button = ui_v2.PaperButton(
+            'Show live preview', size_hint=(None, None), size=(dp(118), dp(22)),
+            fill=ui_v2.TRANSPARENT, line=ui_v2.MONITOR_MUTED,
+            color=ui_v2.MONITOR_INK, font=ui_v2.FONT_MONO, font_size=sp(6.8))
+        self.live_button.bind(on_release=lambda *_: self._show_live())
+        bar.add_widget(self.live_button)
+        camera_button = ui_v2.PaperButton(
+            'Camera setup', size_hint=(None, None), size=(dp(88), dp(22)),
+            fill=ui_v2.TRANSPARENT, line=ui_v2.MONITOR_MUTED,
+            color=ui_v2.MONITOR_INK, font=ui_v2.FONT_MONO, font_size=sp(6.8))
+        camera_button.bind(on_release=lambda *_: self.workspace.show_page('camera'))
+        bar.add_widget(camera_button)
+        monitor.add_widget(bar)
+        column.add_widget(monitor)
+
+        takes = BoxLayout(orientation='vertical', size_hint=(1, None), height=dp(160),
+                          spacing=dp(3))
+        head = BoxLayout(size_hint=(1, None), height=dp(18), spacing=dp(6))
+        takes_kicker = _label('TAKES', height=dp(16), size=(dp(44), 1),
+                              color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                              font_size=sp(6.2))
+        head.add_widget(takes_kicker)
+        self.takes_count = _label('0 / 3', height=dp(16), size=(dp(38), 1),
+                                  color=ui_v2.INK, font=ui_v2.FONT_MONO_STRONG,
+                                  font_size=sp(7.2))
+        head.add_widget(self.takes_count)
+        takes_hint = _label('Click a take to review · R retake', height=dp(16),
+                            size=(1, 1), color=ui_v2.INK_3,
+                            font=ui_v2.FONT_MONO, font_size=sp(5.8),
+                            halign='right')
+        head.add_widget(takes_hint)
+        takes.add_widget(head)
+        self.thumbs_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
+                                        do_scroll_y=True, bar_width=dp(3))
+        self.thumbs_grid = GridLayout(cols=3, size_hint=(1, None), height=dp(118),
+                                      spacing=dp(6), row_default_height=dp(118),
                                       row_force_default=True)
+        self.thumbs_grid.bind(minimum_height=self.thumbs_grid.setter('height'))
+        self.thumbs_scroll.bind(width=lambda inst, width: setattr(
+            self.thumbs_grid, 'width', max(dp(1), width)))
         self.thumb_tiles = []
         self._thumb_selected = None
         self.thumbs_scroll.add_widget(self.thumbs_grid)
-        session_box.add_widget(self.thumbs_scroll)
-        self.retake_button = _button('Retake selected photo', self._retake, color=SECONDARY,
-                                     width=dp(200), height=dp(32), size_hint=(1, None),
-                                     font_size=sp(13))
-        session_box.add_widget(self.retake_button)
-        self.note_label = _label('', height=dp(48), size=(1, None), color=MUTED,
-                                 font_size=sp(12))
-        session_box.add_widget(self.note_label)
-        self.notice_scroll = ScrollView(size_hint=(1, None), height=0,
-                                         do_scroll_x=False, bar_width=dp(4))
-        self.notice_label = Label(text='', size_hint=(1, None), color=ACCENT,
-                                   font_size=sp(12), markup=True, halign='left',
-                                   valign='top', padding=(0, dp(2)))
-        self.notice_label.bind(
-            width=lambda label, width: setattr(label, 'text_size', (max(1, width), None)),
-            texture_size=lambda label, size: setattr(label, 'height', max(1, size[1])),
-            text=lambda label, value: setattr(self.notice_scroll, 'height', dp(56) if value else 0))
-        self.notice_scroll.add_widget(self.notice_label)
-        session_box.add_widget(self.notice_scroll)
-        session_box.add_widget(BoxLayout(size_hint=(1, 1)))
-        self.primary_button = _button('Start sequence', self._primary, color=PRIMARY,
-                                      width=dp(240), height=dp(42), size_hint=(1, None),
-                                      font_size=sp(16))
-        session_box.add_widget(self.primary_button)
-        self.cancel_button = _button('Cancel session', self._cancel, color=DANGER,
-                                     width=dp(200), height=dp(30), size_hint=(1, None),
-                                     font_size=sp(12))
-        session_box.add_widget(self.cancel_button)
-        side.add_widget(session_box)
-        proof = BoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(106),
-                          spacing=dp(8), padding=dp(8))
-        with proof.canvas.before:
-            Color(*PANEL)
-            self._proof_bg = Rectangle(pos=proof.pos, size=proof.size)
-        proof.bind(pos=self._sync_rect(self._proof_bg),
-                   size=self._sync_rect(self._proof_bg))
-        self.proof_image = Image(size_hint=(None, 1), width=dp(52), fit_mode='contain')
-        proof.add_widget(self.proof_image)
-        info = BoxLayout(orientation='vertical', size_hint=(1, 1))
-        self.proof_title = _label('Frame', height=dp(22), size=(1, 1), bold=True,
-                                  font_size=sp(13))
+        takes.add_widget(self.thumbs_scroll)
+        takes.add_widget(_label('Originals are kept for every take.', height=dp(13),
+                                size=(1, None), color=ui_v2.INK_3,
+                                font=ui_v2.FONT_MONO, font_size=sp(5.8)))
+        column.add_widget(takes)
+        body.add_widget(column)
+
+    def _build_rail(self, body):
+        side = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(340),
+                         spacing=dp(0))
+        session_box = BoxLayout(orientation='vertical', spacing=dp(5), padding=dp(12))
+        with session_box.canvas.before:
+            Color(*ui_v2.PAPER_2)
+            self._session_bg = Rectangle(pos=session_box.pos, size=session_box.size)
+            Color(*ui_v2.RULE)
+            self._session_rule = Rectangle(pos=session_box.pos, size=(session_box.width, dp(1)))
+        session_box.bind(pos=self._sync_rect(self._session_bg),
+                         size=self._sync_rect(self._session_bg))
+        session_box.bind(pos=self._sync_rect(self._session_rule),
+                         size=self._sync_rect(self._session_rule))
+
+        header = BoxLayout(size_hint=(1, None), height=dp(22), spacing=dp(6))
+        heading = _label('Current session', height=dp(20), size=(1, 1),
+                         color=ui_v2.INK, font=ui_v2.FONT_DISPLAY_STRONG,
+                         font_size=sp(15))
+        heading.shorten = True
+        header.add_widget(heading)
+        self.count_label = _label('0 / 0', height=dp(20), size=(None, 1),
+                                  color=ui_v2.INK_2, font=ui_v2.FONT_MONO,
+                                  font_size=sp(8), halign='right')
+        self.count_label.width = dp(46)
+        header.add_widget(self.count_label)
+        session_box.add_widget(header)
+
+        counter = BoxLayout(size_hint=(1, None), height=dp(38), spacing=dp(6))
+        self.count_big = _label('0', height=dp(38), size=(None, 1),
+                                color=ui_v2.INK, font=ui_v2.FONT_DISPLAY_BOLD,
+                                font_size=sp(34))
+        self.count_big.width = dp(25)
+        counter.add_widget(self.count_big)
+        self.count_meta = _label('/ 3 taken', height=dp(38), size=(1, 1),
+                                 color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                 font_size=sp(7))
+        self.count_meta.valign = 'bottom'
+        counter.add_widget(self.count_meta)
+        session_box.add_widget(counter)
+
+        self.proof_wrap = FloatLayout(size_hint=(1, None), height=dp(205))
+        self.proof_image = Image(size_hint=(None, None), fit_mode='contain',
+                                 allow_stretch=True, keep_ratio=True,
+                                 pos_hint={'center_x': 0.5, 'center_y': 0.5})
+        self.proof_overlay = ProofOverlay(size_hint=(None, None))
+        self.proof_wrap.add_widget(self.proof_image)
+        self.proof_wrap.add_widget(self.proof_overlay)
+        self.proof_wrap.bind(pos=self._position_proof, size=self._position_proof)
+        session_box.add_widget(self.proof_wrap)
+
+        self.proof_title = _label('Frame', height=dp(16), size=(1, None),
+                                  color=ui_v2.INK, font=ui_v2.FONT_STRONG,
+                                  font_size=sp(9))
         self.proof_title.shorten = True
         self.proof_title.shorten_from = 'right'
         self.proof_title.max_lines = 1
-        self.proof_detail = _label('', height=dp(22), size=(1, 1), color=MUTED,
-                                   font_size=sp(11))
-        self.proof_detail.shorten = True
-        self.proof_detail.shorten_from = 'right'
-        self.proof_detail.max_lines = 1
-        info.add_widget(self.proof_title)
-        info.add_widget(self.proof_detail)
-        info.add_widget(_button('Edit frame', self._edit_frame, color=SECONDARY,
-                                width=dp(90), height=dp(24), font_size=sp(11)))
-        proof.add_widget(info)
-        side.add_widget(proof)
-        body.add_widget(side)
+        session_box.add_widget(self.proof_title)
+        self.proof_detail = _label('', height=dp(12), size=(1, None),
+                                   color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                   font_size=sp(6.2))
+        session_box.add_widget(self.proof_detail)
+        self.edit_frame_button = ui_v2.PaperButton(
+            'Edit frame', size_hint=(1, None), height=dp(17),
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            color=ui_v2.INK_2, font=ui_v2.FONT_MONO, font_size=sp(6.6),
+            halign='left')
+        self.edit_frame_button.bind(on_release=self._edit_frame)
+        session_box.add_widget(self.edit_frame_button)
 
+        self.primary_button = _button('Start sequence', self._primary,
+                                      color=ui_v2.RED, width=dp(280),
+                                      height=dp(46), size_hint=(1, None),
+                                      font_size=sp(14))
+        session_box.add_widget(self.primary_button)
+        self.retake_button = _button('Retake selected photo', self._retake,
+                                     color=ui_v2.PAPER_2, width=dp(280),
+                                     height=dp(30), size_hint=(1, None),
+                                     font_size=sp(9.5), outline=True)
+        session_box.add_widget(self.retake_button)
+        self.note_label = _label('', height=dp(34), size=(1, None),
+                                 color=ui_v2.INK_2, font=ui_v2.FONT_BODY,
+                                 font_size=sp(9.3))
+        self.note_label.valign = 'top'
+        session_box.add_widget(self.note_label)
+        self.notice_scroll = ScrollView(size_hint=(1, None), height=0,
+                                        do_scroll_x=False, bar_width=dp(3))
+        self.notice_label = Label(text='', size_hint=(1, None), color=ui_v2.RED,
+                                  font_name=ui_v2.FONT_MONO, font_size=sp(7),
+                                  markup=True, halign='left', valign='top',
+                                  padding=(0, dp(2)))
+        self.notice_label.bind(
+            width=lambda label, width: setattr(label, 'text_size', (max(1, width), None)),
+            texture_size=lambda label, size: setattr(label, 'height', max(1, size[1])),
+            text=lambda label, value: setattr(self.notice_scroll, 'height',
+                                              dp(56) if value else 0))
+        self.notice_scroll.add_widget(self.notice_label)
+        session_box.add_widget(self.notice_scroll)
+        self.cancel_button = ui_v2.PaperButton(
+            'CANCEL SESSION  ·  Esc', size_hint=(1, None), height=dp(24),
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            color=ui_v2.RED, font=ui_v2.FONT_MONO, font_size=sp(7.2))
+        self.cancel_button.bind(on_release=self._cancel)
+        session_box.add_widget(self.cancel_button)
+        # BoxLayout anchors fixed children at the bottom; this spacer keeps the
+        # session content top-aligned while absorbing spare height.
+        session_box.add_widget(Widget(size_hint=(1, 1)))
+        side.add_widget(session_box)
+        self._session_box = session_box
+        self._side = side
+        body.add_widget(side)
     @staticmethod
     def _sync_rect(rect):
         def sync(instance, *args):
             rect.pos = instance.pos
             rect.size = instance.size
         return sync
+
+    def _layout_proof(self, *args):
+        compact = bool(self.width and self.width < dp(1120))
+        side_width = dp(310 if compact else 340)
+        if getattr(self, '_side', None) is not None:
+            self._side.width = side_width
+        if getattr(self, '_session_box', None) is not None:
+            self._session_box.spacing = dp(3 if compact else 6)
+        proof_height = dp(248 if compact else 300)
+        if getattr(self, '_notice_open', False):
+            proof_height -= dp(56)
+        if getattr(self, 'proof_wrap', None) is not None:
+            self.proof_wrap.height = proof_height
+            width = proof_height * 1080.0 / 1920.0
+            self.proof_image.size = (width, proof_height)
+            self._position_proof(width, proof_height)
+
+    def _position_proof(self, *args):
+        if getattr(self, 'proof_wrap', None) is None:
+            return
+        width = self.proof_image.width
+        height = self.proof_image.height
+        self.proof_overlay.size = (width, height)
+        self.proof_overlay.pos = (self.proof_wrap.center_x - width / 2.0,
+                                  self.proof_wrap.y)
 
     # -- lifecycle/options -------------------------------------------------
     def on_entry(self):
@@ -456,11 +790,6 @@ class CaptureWorkspaceView(BoxLayout):
             name = name[:23] + '…'
         self.proof_title.text = name
         self.proof_detail.text = f'{captures} photos · {placements} placements'
-        try:
-            preview = template.get_preview()
-            self.proof_image.source = preview or ''
-        except Exception:
-            self.proof_image.source = ''
 
     def _on_event_changed(self, spinner, text):
         if self._syncing or not text or text == 'No events':
@@ -547,75 +876,140 @@ class CaptureWorkspaceView(BoxLayout):
         model = camera.get('model') or camera.get('name') or 'Selected camera'
         backend = camera.get('backend') or ''
         if connecting:
-            self.camera_status.text = f'{model} · connecting…'
-            self.camera_status.color = ACCENT
             self.preview_placeholder.text = f'Connecting to\n{model}…'
-            self.preview_placeholder.color = ACCENT
+            self.preview_placeholder.color = ui_v2.AMBER
             self.preview_placeholder.opacity = 1
             self.preview_caption.text = 'Connecting to the selected camera…'
         elif camera_ready:
-            self.camera_status.text = f'{model} · connected' + (f' · {backend}' if backend else '')
-            self.camera_status.color = GOOD
             self.preview_placeholder.opacity = 0
             self.preview_caption.text = 'Live camera preview'
         else:
-            self.camera_status.text = f'{model} · unavailable'
-            self.camera_status.color = BAD
             detail = str(camera.get('message') or '').strip()
-            if len(detail) > 140:
-                detail = detail[:137] + '…'
+            if len(detail) > 120:
+                detail = detail[:117] + '…'
             self.preview_placeholder.text = ('Camera unavailable\nOpen Camera setup to connect your camera.'
                                              + (f'\n{detail}' if detail else ''))
-            self.preview_placeholder.color = BAD
+            self.preview_placeholder.color = ui_v2.MONITOR_MUTED
             self.preview_placeholder.opacity = 1
             self.preview_caption.text = 'Camera unavailable'
+        self.monitor_camera.text = f'{model} (Control)' if model else 'Camera'
+        try:
+            self.workspace._refresh_shell_camera()
+        except Exception:
+            pass
 
         required = int(snapshot.get('required_captures') or 0)
         if required <= 0 and not snapshot.get('saved_session_id'):
             required = self._frame_required_captures()
         taken = list(snapshot.get('taken') or [])
         selection = list(snapshot.get('source_selection') or [])
-        selected = snapshot.get('selected_source')
+        raw_selected = snapshot.get('selected_source')
+        selected = raw_selected
         if selected is None or selected < 0:
             selected = 0
-        self.count_label.text = f'{sum(1 for flag in taken if flag)} / {required}'
-        self._sync_tiles(required, taken, selection, selected)
+        taken_count = sum(1 for flag in taken if flag)
+        self.count_label.text = f'{taken_count} / {required}'
+        self.count_big.text = str(taken_count)
+        self.count_meta.text = f'/ {required} taken'
+        self.takes_count.text = f'{taken_count} / {required}'
+        saved_id = str(snapshot.get('saved_session_id') or '')
+        active = getattr(self.workspace.controller, 'session', None)
+        active_id = str(getattr(active, 'id', '') or '') if active is not None else ''
+        marker = saved_id or active_id
+        self.session_marker.text = marker[-4:].upper() if marker else 'NEW'
+        self._sync_tiles(required, taken, selection, raw_selected)
         self.retake_button.disabled = not (camera_ready and taken and selected < len(taken)
                                            and taken[selected] and not snapshot.get('busy'))
         self.primary_button.disabled = not self._primary_enabled(snapshot, camera_ready)
         self.cancel_button.disabled = not snapshot.get('can_cancel')
         self.primary_button.text = self._primary_text(snapshot)
-        self.cancel_button.disabled = not snapshot.get('can_cancel')
         phase = snapshot.get('phase')
         busy = phase in ('countdown', 'capturing', 'saving')
         countdown = snapshot.get('countdown')
+        if phase == 'save_error':
+            self.monitor_state.text = 'SAVE FAILED'
+            self.monitor_state.color = ui_v2.RED
+        elif phase == 'countdown':
+            self.monitor_state.text = 'CAPTURING'
+            self.monitor_state.color = ui_v2.RED
+        elif phase == 'saving':
+            self.monitor_state.text = 'SAVING'
+            self.monitor_state.color = ui_v2.RED
+        elif camera_ready:
+            self.monitor_state.text = 'LIVE'
+            self.monitor_state.color = ui_v2.GREEN
+        else:
+            self.monitor_state.text = 'NO SIGNAL'
+            self.monitor_state.color = ui_v2.RED
+        self.monitor_count.text = f'{taken_count} / {required}'
+        error_text = ''
+        if phase == 'save_error':
+            error_text = str(snapshot.get('save_error') or snapshot.get('error') or
+                             'The framed collage could not be written. Your photos are intact.')
+        elif snapshot.get('error'):
+            error_text = str(snapshot.get('error'))
+        if phase == 'save_error':
+            self.banner_label.text = 'SAVE FAILED  ·  The framed collage could not be written. Your three photos are intact.'
+            self.monitor_banner.height = dp(30)
+        elif error_text:
+            self.banner_label.text = f'SAVE FAILED  ·  {error_text}'
+            self.monitor_banner.height = dp(30)
+        else:
+            self.monitor_banner.height = 0
+
         if phase == 'countdown' and countdown is not None:
-            self.overlay_label.text = f'{snapshot.get("retaking") and "Retaking" or "Photo"} {selected + 1}\n{countdown}'
+            self.overlay_label.text = (f'Retaking\n[size=92]{countdown}[/size]' if snapshot.get('retaking')
+                                       else f'Photo {selected + 1}\n[size=92]{countdown}[/size]')
             self.overlay_label.opacity = 1
+            self.dim.opacity = 1
             self.review_image.opacity = 0
-            self.camera.opacity = 1
+            self.camera.opacity = 1 if camera_ready else 0
+            self.camera_glyph.opacity = 0 if camera_ready else 0.85
+            self.preview_caption.text = f'Capturing · Photo {selected + 1}'
+            self.live_button.opacity = 0
         elif busy:
-            self.overlay_label.text = 'Saving…' if phase == 'saving' else 'Capturing…'
+            self.overlay_label.text = 'Saving…' if phase == 'saving' else 'Hold still'
             self.overlay_label.opacity = 1
+            self.dim.opacity = 1
             self.review_image.opacity = 0
             self.camera.opacity = 0
+            self.camera_glyph.opacity = 0
+            self.preview_caption.text = 'Saving the framed collage…' if phase == 'saving' else f'Capturing · Photo {selected + 1}'
+            self.live_button.opacity = 0
         else:
             self.overlay_label.opacity = 0
-            self.camera.opacity = 1
+            self.dim.opacity = 0
             selected_path = snapshot.get('selected_path')
             if selected_path and os.path.isfile(selected_path):
                 self.review_image.source = selected_path
                 self.review_image.opacity = 1
                 self.camera.opacity = 0
+                self.camera_glyph.opacity = 0
+                self.preview_placeholder.opacity = 0
+                self.monitor_state.text = 'REVIEW'
+                self.monitor_state.color = ui_v2.MONITOR_INK
                 self.preview_caption.text = f'Review · Photo {selected + 1}'
                 self.live_button.opacity = 1
             else:
                 self.review_image.opacity = 0
                 self.camera.opacity = 1 if camera_ready else 0
+                self.camera_glyph.opacity = 0 if camera_ready else 0.85
                 self.preview_placeholder.opacity = 0 if camera_ready else 1
-                self.preview_caption.text = 'Live camera preview' if camera_ready else 'No camera preview'
+                self.preview_caption.text = 'Live camera preview' if camera_ready else 'Camera unavailable'
                 self.live_button.opacity = 0
 
+        for index, tile in enumerate(self.thumb_tiles):
+            if index == selected and index < len(taken) and taken[index]:
+                tile.set_status('SELECTED', ui_v2.RED)
+            elif index < len(taken) and taken[index]:
+                tile.set_status('SHOT', ui_v2.GREEN)
+            elif phase in ('countdown', 'capturing') and index == selected:
+                tile.set_status('CAPTURING', ui_v2.RED)
+            else:
+                tile.set_status('READY', ui_v2.INK_3)
+            if phase == 'save_error' and index < len(taken) and taken[index]:
+                tile.set_status('SAVE FAILED', ui_v2.RED)
+        self._refresh_proof(snapshot)
         note = self._note_text(snapshot, camera_ready)
         self.note_label.text = note
         error = snapshot.get('error') or snapshot.get('save_error')
@@ -629,6 +1023,22 @@ class CaptureWorkspaceView(BoxLayout):
         self._refresh_frame_detail()
         if phase == 'idle' and snapshot.get('saved_session_id'):
             self._set_notice('Saved: framed photo + camera originals.\nUse Open photos above.', error=False)
+        try:
+            if phase == 'save_error':
+                status = 'Save failed · photos intact · retry preserves every take'
+            elif phase in ('countdown', 'capturing'):
+                status = 'Capturing · hold still · Space or Enter repeats the primary action'
+            elif phase == 'saving':
+                status = 'Saving the framed collage · keep this session open'
+            elif taken_count and selected < len(taken) and taken[selected]:
+                status = 'Review · select a take to retake, or finish the session'
+            elif camera_ready:
+                status = 'Ready · 3 windows · frame locked for this session'
+            else:
+                status = 'Camera unavailable · previously captured photos stay available'
+            self.workspace.status_label.text = status
+        except Exception:
+            pass
 
     def _refresh_options_if_needed(self, snapshot):
         if snapshot.get('busy'):
@@ -650,13 +1060,15 @@ class CaptureWorkspaceView(BoxLayout):
             tile = self.thumb_tiles.pop()
             self.thumbs_grid.remove_widget(tile)
         rows = max(1, (required + 2) // 3)
-        self.thumbs_grid.height = dp(104) * rows + dp(6) * (rows - 1)
+        self.thumbs_grid.height = dp(118) * rows + dp(6) * (rows - 1)
         paths = self._selection_paths()
         for index, tile in enumerate(self.thumb_tiles):
             path = paths[index] if index < len(paths) else None
-            tile.set_state(path=path, selected=(index == selected),
+            tile.set_state(path=path,
+                           selected=(selected is not None and index == selected),
                            taken=bool(index < len(taken) and taken[index]))
-        if selected != self._thumb_selected and 0 <= selected < len(self.thumb_tiles):
+        if (selected is not None and selected != self._thumb_selected
+                and 0 <= selected < len(self.thumb_tiles)):
             tile = self.thumb_tiles[selected]
             Clock.schedule_once(lambda _dt: self.thumbs_scroll.scroll_to(
                 tile, padding=dp(4), animate=False) if tile.parent is self.thumbs_grid else None, 0)
@@ -679,6 +1091,84 @@ class CaptureWorkspaceView(BoxLayout):
             return [str(path) for path in session.selection_paths()]
         except Exception:
             return []
+
+    def _proof_placeholder(self):
+        directory = Path(tempfile.gettempdir()) / 'infibooth-v2-proof'
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / 'empty-slot.png'
+        if not path.is_file():
+            from PIL import Image as PILImage
+            PILImage.new('RGB', (900, 600), (244, 239, 227)).save(path)
+        return str(path)
+
+    @staticmethod
+    def _proof_slots(template):
+        document = getattr(template, '_document', None)
+        if document is None:
+            return []
+        page = getattr(document, 'page', None)
+        pw = float(getattr(page, 'width', 0) or 0)
+        ph = float(getattr(page, 'height', 0) or 0)
+        if pw <= 0 or ph <= 0:
+            return []
+        slots = []
+        for layer in getattr(document, 'layers', []) or []:
+            if getattr(layer, 'type', '') != 'photo':
+                continue
+            try:
+                x = float(layer.x) / pw
+                y = float(layer.y) / ph
+                w = float(layer.width) / pw
+                h = float(layer.height) / ph
+                source = int(layer.source if layer.source is not None else 0)
+            except (TypeError, ValueError, ZeroDivisionError):
+                continue
+            slots.append((x, 1.0 - y - h, w, h, source))
+        slots.sort(key=lambda item: item[4])
+        return slots
+
+    def _refresh_proof(self, snapshot):
+        index = self._current_frame_index()
+        if index < 0 or index >= len(self._frames):
+            self.proof_image.source = ''
+            self.proof_overlay.set_slots([], None)
+            return
+        template = self._frames[index]
+        captures = self._frame_required_captures() or 0
+        paths = self._selection_paths()
+        key = (template.get_filename(), tuple(paths[:captures]))
+        if getattr(self, '_proof_key', None) == key and self.proof_image.source:
+            selected = snapshot.get('selected_source')
+            self.proof_overlay.set_slots(self._proof_slot_cache, selected)
+            return
+        self._proof_key = key
+        placeholder = self._proof_placeholder()
+        images = []
+        for i in range(captures):
+            candidate = paths[i] if i < len(paths) else ''
+            images.append(candidate if candidate and os.path.isfile(candidate) else placeholder)
+        try:
+            from PIL import Image as PILImage
+            directory = Path(tempfile.gettempdir()) / 'infibooth-v2-proof'
+            directory.mkdir(parents=True, exist_ok=True)
+            self._proof_seq = getattr(self, '_proof_seq', 0) + 1
+            output = template.assemble(images)
+            path = directory / f'proof-{os.getpid()}-{self._proof_seq}.png'
+            PILImage.fromarray(output[:, :, ::-1]).save(path)
+            self.proof_image.source = str(path)
+            self.proof_image.reload()
+            self._proof_slot_cache = self._proof_slots(template)
+        except Exception:
+            self._proof_key = None
+            try:
+                preview = template.get_preview() or ''
+                self.proof_image.source = preview
+                self.proof_image.reload()
+            except Exception:
+                self.proof_image.source = ''
+            self._proof_slot_cache = self._proof_slots(template)
+        self.proof_overlay.set_slots(self._proof_slot_cache,
+                                     snapshot.get('selected_source'))
 
     @staticmethod
     def _all_taken(snapshot):
@@ -844,6 +1334,8 @@ class CaptureWorkspaceView(BoxLayout):
     def _set_notice(self, text, error=False):
         self.notice_label.text = text or ''
         self.notice_label.color = BAD if error else ACCENT
+        self._notice_open = bool(text)
+        self._layout_proof()
 
     def on_exit(self):
         Clock.unschedule(self._clock)
@@ -989,6 +1481,8 @@ class CameraWorkspaceView(BoxLayout):
 class OperatorWorkspaceScreen(screens.ColorScreen):
     """Default operator shell. One controller/view instance per app."""
 
+    background_color = ui_v2.PAPER
+
     def __init__(self, app, **kwargs):
         super().__init__(**kwargs)
         self.app = app
@@ -1001,41 +1495,162 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self._guard_overlay = None
         self._pending_action = None
         self._guard_clock = None
+        self._header = None
+        self._brand_box = None
         root = BoxLayout(orientation='vertical', size_hint=(1, 1), pos=(0, 0),
-                         size=(Window.width, Window.height), padding=dp(8), spacing=dp(6))
+                         size=(Window.width, Window.height), padding=0, spacing=0)
         self.root_layout = root
         self.add_widget(root)
-        header = BoxLayout(size_hint=(1, None), height=dp(44), spacing=dp(6),
-                           padding=(dp(6), 0))
-        header.add_widget(_label('InfiBooth', height=dp(40), size=(dp(132), 1), bold=True,
-                                 color=ACCENT, font_size=sp(20)))
+
+        header = BoxLayout(size_hint=(1, None), height=dp(52), spacing=dp(12),
+                           padding=(dp(16), dp(4), dp(16), dp(8)))
+        self._header = header
+        with header.canvas.after:
+            self._header_rule_color = Color(*ui_v2.RULE)
+            self._header_rule = Rectangle(pos=header.pos, size=(header.width, dp(1)))
+        header.bind(pos=self._sync_header_rule, size=self._sync_header_rule)
+
+        brand = FloatLayout(size_hint=(None, 1), width=dp(168))
+        self._brand_box = brand
+        self._brand_mark = ui_v2.Panel(fill=ui_v2.RED, line=ui_v2.RED,
+                                       size_hint=(None, None), size=(dp(9), dp(9)),
+                                       pos_hint={'x': 0, 'center_y': 0.5})
+        brand.add_widget(self._brand_mark)
+        brand.add_widget(_label('INFIBOOTH', height=dp(34),
+                                size=(dp(150), dp(34)),
+                                pos_hint={'x': 0, 'center_y': 0.5},
+                                color=ui_v2.INK,
+                                font=ui_v2.FONT_DISPLAY_BOLD, font_size=sp(21)))
+        header.add_widget(brand)
+
+        nav = BoxLayout(size_hint=(None, None), width=dp(390), height=dp(30),
+                        spacing=dp(2))
         self.nav_buttons = {}
-        for key, label in (('capture', 'Capture'), ('frames', 'Frames'),
-                           ('events', 'Events'), ('sessions', 'Sessions'),
-                           ('camera', 'Camera')):
-            button = _button(label, lambda _b, p=key: self.show_page(p), color=SECONDARY,
-                             width=dp(86), height=dp(34), font_size=sp(13))
+        for key, text in (('capture', 'Capture'), ('frames', 'Frames'),
+                          ('events', 'Events'), ('sessions', 'Sessions'),
+                          ('camera', 'Camera')):
+            button = ui_v2.TabButton(text, size_hint=(1, 1), active=False)
+            button.bind(on_release=lambda _b, p=key: self.show_page(p))
             self.nav_buttons[key] = button
-            header.add_widget(button)
-        header.add_widget(_label('', height=dp(42), size=(1, 1)))
+            nav.add_widget(button)
+        self._nav = nav
+        header.add_widget(nav)
+        header.add_widget(Widget(size_hint=(1, 1)))
+
+        camera_box = BoxLayout(size_hint=(None, 1), width=dp(250), spacing=dp(7))
+        self._camera_dot = ui_v2.Panel(fill=ui_v2.INK_3, line=ui_v2.INK_3,
+                                        size_hint=(None, None), size=(dp(6), dp(6)),
+                                        pos_hint={'center_y': 0.5})
+        camera_box.add_widget(self._camera_dot)
+        self.camera_badge = _label('', height=dp(30), size=(1, 1), color=ui_v2.INK_2,
+                                   font=ui_v2.FONT_MONO, font_size=sp(8.2))
+        self.camera_badge.shorten = True
+        self.camera_badge.shorten_from = 'right'
+        self.camera_badge.max_lines = 1
+        camera_box.add_widget(self.camera_badge)
+        self._camera_box = camera_box
+        header.add_widget(camera_box)
+
+        self.clock_label = _label('', height=dp(30), size=(dp(56), 1),
+                                  color=ui_v2.INK_2, font=ui_v2.FONT_MONO,
+                                  font_size=sp(8.2), halign='right')
+        header.add_widget(self.clock_label)
+
         self.photos_button = _button('Open photos', self.open_photo_folder,
-                                     color=SECONDARY, width=dp(104), height=dp(36),
-                                     font_size=sp(12))
+                                     width=dp(108), height=dp(32), font_size=sp(9),
+                                     outline=True)
         header.add_widget(self.photos_button)
         root.add_widget(header)
-        self.status_label = _label('', height=0, size=(1, None), color=MUTED,
-                                   font_size=sp(12))
-        self.status_label.bind(text=lambda label, value: setattr(
-            label, 'height', dp(22) if value else 0))
-        root.add_widget(self.status_label)
+
         self.content = BoxLayout(orientation='vertical', size_hint=(1, 1))
         root.add_widget(self.content)
+
+        status_wrap = BoxLayout(size_hint=(1, None), height=dp(26), padding=(dp(16), 0))
+        with status_wrap.canvas.before:
+            self._status_rule_color = Color(*ui_v2.RULE)
+            self._status_rule = Rectangle(pos=status_wrap.pos, size=(status_wrap.width, dp(1)))
+        status_wrap.bind(pos=self._sync_status_rule, size=self._sync_status_rule)
+        self.status_label = _label('', height=dp(24), size=(1, 1), color=ui_v2.INK_2,
+                                   font=ui_v2.FONT_MONO, font_size=sp(7.5))
+        self.status_label.shorten = True
+        self.status_label.shorten_from = 'right'
+        self.status_label.max_lines = 1
+        status_wrap.add_widget(self.status_label)
+        root.add_widget(status_wrap)
+        self._status_wrap = status_wrap
+        self._clock_event = Clock.schedule_interval(self._tick_clock, 1.0)
+        self._tick_clock(0)
+        self._refresh_shell_camera()
+        self._on_window_resize(Window, Window.size)
         Window.bind(size=self._on_window_resize)
+
+    def _sync_header_rule(self, instance, *args):
+        self._header_rule.pos = (instance.x, instance.y)
+        self._header_rule.size = (instance.width, dp(1))
+
+    def _sync_status_rule(self, instance, *args):
+        self._status_rule.pos = (instance.x, instance.top - dp(1))
+        self._status_rule.size = (instance.width, dp(1))
+
+    def _tick_clock(self, *args):
+        self.clock_label.text = time.strftime('%H:%M:%S')
+
+    def _refresh_shell_camera(self):
+        try:
+            camera = self.app.get_camera_status() or {}
+        except Exception:
+            camera = {}
+        model = camera.get('model') or camera.get('name') or 'Camera'
+        backend = camera.get('backend') or ''
+        if camera.get('available'):
+            self._camera_dot._fill_color.rgba = ui_v2.GREEN
+            self._camera_dot._line_color.rgba = ui_v2.GREEN
+            text = f'{model} · connected' + (f' · {backend}' if backend else '')
+            self.camera_badge.color = ui_v2.INK_2
+        elif camera.get('connecting'):
+            self._camera_dot._fill_color.rgba = ui_v2.AMBER
+            self._camera_dot._line_color.rgba = ui_v2.AMBER
+            text = f'{model} · connecting…'
+            self.camera_badge.color = ui_v2.AMBER
+        else:
+            self._camera_dot._fill_color.rgba = ui_v2.RED
+            self._camera_dot._line_color.rgba = ui_v2.RED
+            text = f'{model} · unavailable'
+            self.camera_badge.color = ui_v2.RED
+        self.camera_badge.text = text
+        if self._header.width < dp(1120):
+            self._camera_box.width = dp(172)
+            self.camera_badge.font_size = sp(7.2)
+        else:
+            self._camera_box.width = dp(250)
+            self.camera_badge.font_size = sp(8.2)
 
     # -- layout ------------------------------------------------------------
     def _on_window_resize(self, _window, size):
         if getattr(self, 'root_layout', None) is not None:
             self.root_layout.size = size
+        width = size[0]
+        compact = width < dp(1120)
+        if getattr(self, '_header', None) is not None:
+            self._header.height = dp(44 if compact else 52)
+            self._header.padding = (dp(12 if compact else 16), dp(4),
+                                    dp(12 if compact else 16), dp(8))
+            self._header.spacing = dp(8 if compact else 12)
+        if getattr(self, '_brand_box', None) is not None:
+            self._brand_box.width = dp(150 if compact else 168)
+        if getattr(self, '_nav', None) is not None:
+            self._nav.width = dp(340 if compact else 390)
+            for button in self.nav_buttons.values():
+                button.font_size = sp(13 if compact else 15)
+        if getattr(self, '_camera_box', None) is not None:
+            self._camera_box.width = dp(172 if compact else 250)
+            self.camera_badge.font_size = sp(7.2 if compact else 8.2)
+        if getattr(self, 'clock_label', None) is not None:
+            self.clock_label.width = dp(48 if compact else 56)
+            self.clock_label.font_size = sp(7.2 if compact else 8.2)
+        if getattr(self, 'photos_button', None) is not None:
+            self.photos_button.width = dp(96 if compact else 108)
+            self.photos_button.font_size = sp(8.2 if compact else 9)
 
     # -- lifecycle ---------------------------------------------------------
     def on_entry(self, kwargs={}):
@@ -1114,6 +1729,10 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self._content = view
             self.content.add_widget(view)
         self._update_nav()
+        if page == 'sessions' and not self.status_label.text.startswith('Session history unavailable'):
+            self.status_label.text = 'Session history is read-only.'
+        elif page == 'camera' and not self.status_label.text.startswith('Camera view unavailable'):
+            self.status_label.text = 'Camera health and configuration.'
 
     def _show_capture(self):
         self._teardown_view()
@@ -1127,7 +1746,10 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
 
     def _update_nav(self):
         for key, button in self.nav_buttons.items():
-            button.background_color = PRIMARY if key == self._page else SECONDARY
+            active = key == self._page
+            button.active = active
+            button.text_color = ui_v2.INK if active else ui_v2.INK_2
+            button._sync()
 
     def open_editor(self, page):
         return self._guard_action(lambda: self._open_editor(page))

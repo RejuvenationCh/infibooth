@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InfiBooth v2 — proofing table screens</title>
+<style>
+  @font-face { font-family:"Barlow"; src:url("../assets/fonts/Barlow-Regular.ttf") format("truetype"); font-weight:400; }
+  @font-face { font-family:"Barlow"; src:url("../assets/fonts/Barlow-Medium.ttf") format("truetype"); font-weight:500; }
+  @font-face { font-family:"Barlow"; src:url("../assets/fonts/Barlow-SemiBold.ttf") format("truetype"); font-weight:600; }
+  @font-face { font-family:"Barlow Condensed"; src:url("../assets/fonts/BarlowCondensed-Regular.ttf") format("truetype"); font-weight:400; }
+  @font-face { font-family:"Barlow Condensed"; src:url("../assets/fonts/BarlowCondensed-SemiBold.ttf") format("truetype"); font-weight:600; }
+  @font-face { font-family:"Barlow Condensed"; src:url("../assets/fonts/BarlowCondensed-Bold.ttf") format("truetype"); font-weight:700; }
+  @font-face { font-family:"IBM Plex Mono"; src:url("../assets/fonts/IBMPlexMono-Regular.ttf") format("truetype"); font-weight:400; }
+  @font-face { font-family:"IBM Plex Mono"; src:url("../assets/fonts/IBMPlexMono-Medium.ttf") format("truetype"); font-weight:500; }
+
+  :root{
+    --paper:#eae4d7; --panel:#f4efe3; --ink:#1a1814; --ink2:#5c5548; --ink3:#8e8574;
+    --rule:#c6bcaa; --red:#c23c22; --red-dark:#8e2a17; --mono:"IBM Plex Mono",monospace;
+    --cond:"Barlow Condensed","Helvetica Neue",sans-serif; --sans:"Barlow","Helvetica Neue",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);}
+  a{color:inherit}
+  .wrap{max-width:1500px;margin:0 auto;padding:0 28px 64px}
+  header.top{display:flex;align-items:flex-start;gap:28px;padding:34px 0 22px;border-bottom:1px solid var(--ink);position:sticky;top:0;background:var(--paper);z-index:5}
+  .brand{display:flex;align-items:center;gap:11px;font:600 21px/1 var(--cond);letter-spacing:.16em;white-space:nowrap}
+  .brand i{width:19px;height:19px;background:var(--red);display:inline-block;position:relative}
+  .brand i:after{content:"";position:absolute;inset:4px;border:1px solid #eae4d7}
+  .head-main{flex:1}
+  .head-main h1{margin:0;font:700 44px/.9 var(--cond);letter-spacing:.01em}
+  .head-main p{margin:7px 0 0;font:12px/1.5 var(--sans);color:var(--ink2);max-width:780px}
+  .head-meta{text-align:right;font:9px/1.7 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink2)}
+  .head-meta b{display:block;font-weight:500;color:var(--ink)}
+  .head-meta a{display:inline-block;margin-top:6px;border-bottom:1px solid var(--red);color:var(--red-dark);text-decoration:none}
+
+  .intro{display:grid;grid-template-columns:1.1fr .9fr;gap:38px;padding:24px 0 8px;border-bottom:1px solid var(--rule)}
+  .intro p{margin:0 0 10px;font-size:13px;line-height:1.52;color:var(--ink2);max-width:680px}
+  .intro b{color:var(--ink);font-weight:500}
+  .rules{display:grid;grid-template-columns:1fr 1fr;gap:0 22px;align-content:start}
+  .rule{border-top:1px solid var(--rule);padding:7px 0 8px;font-size:11px;line-height:1.35;color:var(--ink2)}
+  .rule b{display:block;font:500 8px/1.4 var(--mono);letter-spacing:.11em;text-transform:uppercase;color:var(--ink);margin-bottom:3px}
+
+  section.stage{padding:27px 0 0;border-bottom:1px solid var(--rule)}
+  .stage-head{display:flex;align-items:flex-end;gap:16px;margin-bottom:11px}
+  .num{font:500 10px/1 var(--mono);color:var(--red);padding-bottom:4px}
+  .stage-head h2{margin:0;font:600 25px/1 var(--cond);letter-spacing:.015em;white-space:nowrap}
+  .stage-head .desc{font-size:11.5px;line-height:1.4;color:var(--ink2);padding-bottom:1px;max-width:700px}
+  .stage-head .tag{margin-left:auto;font:8px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink2);border:1px solid var(--rule);padding:4px 6px;white-space:nowrap}
+  .pair{display:grid;grid-template-columns:1fr 1fr;gap:15px;padding-bottom:18px}
+  figure{margin:0;background:var(--panel);border:1px solid var(--rule);padding:9px}
+  figure a{display:block;background:#0b0c0b}
+  figure img{display:block;width:100%;height:auto}
+  figcaption{display:flex;align-items:baseline;gap:8px;padding:7px 2px 1px;font:8px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink2)}
+  figcaption b{font-weight:500;color:var(--ink);font-size:9px}
+  figcaption span:last-child{margin-left:auto;color:var(--ink3)}
+
+  footer{padding:22px 0 0;display:flex;gap:20px;align-items:flex-start;font-size:11px;line-height:1.5;color:var(--ink2)}
+  footer .note{max-width:860px}
+  footer .stamp{margin-left:auto;text-align:right;font:8px/1.7 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink3);white-space:nowrap}
+  @media (max-width:900px){
+    .intro{grid-template-columns:1fr}
+    .head-main h1{font-size:34px}
+    .pair{grid-template-columns:1fr}
+    .stage-head{flex-wrap:wrap}
+    .stage-head .desc{order:3;flex-basis:100%}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand"><i></i>INFIBOOTH</div>
+    <div class="head-main">
+      <h1>Proofing table</h1>
+      <p>A working-tool direction for InfiBooth: warm proofing paper, ink rules, a dark camera monitor, and one chinagraph red. The framed strip is the session object; the contact sheet is the archive.</p>
+    </div>
+    <div class="head-meta">
+      <b>UI direction · v2</b>
+      3 November 2026<br>
+      10 screens × 2 sizes<br>
+      Mockups only
+      <a href="../README.md">Open rationale</a>
+    </div>
+  </header>
+
+  <div class="intro">
+    <div>
+      <p><b>Why this is different from v1.</b> v1 was a dark dashboard with an icon rail, rounded cards and a serif marketing headline. This version starts from the booth’s physical artefacts: the framed print on the table, the contact sheet, the camera monitor and the job docket. The proof in the Capture rail is the actual 1080 × 1920 frame with its three windows filling as takes arrive.</p>
+      <p><b>What is real.</b> Both production events, the real frame artwork, the real four-layer stack and photo-window geometry, real timings, counts and session IDs. Photographic content is a labelled empty-backdrop placeholder; no people or production photos were copied.</p>
+    </div>
+    <div class="rules">
+      <div class="rule"><b>Paper</b>#EAE4D7 · ink #1A1814 · rules #C6BCAA</div>
+      <div class="rule"><b>Signal</b>Red #C23C22 for shutter / selection / error; green only for live or completed</div>
+      <div class="rule"><b>Type</b>Barlow Condensed · Barlow · IBM Plex Mono</div>
+      <div class="rule"><b>Monitor</b>The only dark surface on the working screens</div>
+      <div class="rule"><b>Shell</b>Top workbench + job ticket strip + status line</div>
+      <div class="rule"><b>Sizes</b>1024 × 700 and 1280 × 800, both at 2×</div>
+    </div>
+  </div>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">01</span><h2>Capture — ready</h2><div class="desc">New session, empty proof windows, one primary action. The take strip and frame proof both show what is still missing.</div><span class="tag">Start sequence</span></div>
+    <div class="pair">
+      <figure><a href="capture-ready-1024.png" target="_blank"><img src="capture-ready-1024.png" alt="Capture ready at 1024 by 700"></a><figcaption><b>1024 × 700</b><span>capture-ready-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="capture-ready-1280.png" target="_blank"><img src="capture-ready-1280.png" alt="Capture ready at 1280 by 800"></a><figcaption><b>1280 × 800</b><span>capture-ready-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">02</span><h2>Capture — countdown</h2><div class="desc">The live feed recedes, the next photo number takes over. Captured takes and the in-progress window are readable at a glance.</div><span class="tag">Photo 2 of 3</span></div>
+    <div class="pair">
+      <figure><a href="capture-countdown-1024.png" target="_blank"><img src="capture-countdown-1024.png" alt="Capture countdown at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>capture-countdown-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="capture-countdown-1280.png" target="_blank"><img src="capture-countdown-1280.png" alt="Capture countdown at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>capture-countdown-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">03</span><h2>Capture — review</h2><div class="desc">Three takes in, take 2 selected. The proof marks the selected window in red; retake and finish are both available.</div><span class="tag">Finish &amp; next</span></div>
+    <div class="pair">
+      <figure><a href="capture-review-1024.png" target="_blank"><img src="capture-review-1024.png" alt="Capture review at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>capture-review-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="capture-review-1280.png" target="_blank"><img src="capture-review-1280.png" alt="Capture review at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>capture-review-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">04</span><h2>Capture — save error</h2><div class="desc">Saving failed, not capturing. The banner says the photos are intact; the only primary action is retry, and retake is disabled.</div><span class="tag">Retry save</span></div>
+    <div class="pair">
+      <figure><a href="capture-save-error-1024.png" target="_blank"><img src="capture-save-error-1024.png" alt="Capture save error at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>capture-save-error-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="capture-save-error-1280.png" target="_blank"><img src="capture-save-error-1280.png" alt="Capture save error at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>capture-save-error-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">05</span><h2>Frame editor — photo area</h2><div class="desc">The existing three-pane editor, re-skinned as a light table. Real frame v3, real layer stack, Photo 2 selected with real window geometry. Two further states show the contextual text and artwork inspectors.</div><span class="tag">1080 × 1920 · 300 dpi</span></div>
+    <div class="pair">
+      <figure><a href="frame-editor-1024.png" target="_blank"><img src="frame-editor-1024.png" alt="Frame editor at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>frame-editor-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="frame-editor-1280.png" target="_blank"><img src="frame-editor-1280.png" alt="Frame editor at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>frame-editor-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">06</span><h2>Frame editor — text layer</h2><div class="desc">A fifth text layer selected on the page and in the stack. The inspector swaps to content, font, size, colour, leading, alignment, bold/italic and apply, with placement and rotation below.</div><span class="tag">Apply text</span></div>
+    <div class="pair">
+      <figure><a href="frame-editor-text-1024.png" target="_blank"><img src="frame-editor-text-1024.png" alt="Frame editor with a text layer selected at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>frame-editor-text-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="frame-editor-text-1280.png" target="_blank"><img src="frame-editor-text-1280.png" alt="Frame editor with a text layer selected at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>frame-editor-text-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">07</span><h2>Frame editor — artwork</h2><div class="desc">The locked background artwork selected. Fit contain/cover/stretch, replace artwork, read-only full-page geometry and background-only arrange.</div><span class="tag">Locked layer</span></div>
+    <div class="pair">
+      <figure><a href="frame-editor-artwork-1024.png" target="_blank"><img src="frame-editor-artwork-1024.png" alt="Frame editor with the artwork layer selected at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>frame-editor-artwork-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="frame-editor-artwork-1280.png" target="_blank"><img src="frame-editor-artwork-1280.png" alt="Frame editor with the artwork layer selected at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>frame-editor-artwork-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">08</span><h2>Events</h2><div class="desc">A job docket: identity, timing, filters, branding, run sheet and output on the left; assigned layouts, preflight, start screen and delivery on the right.</div><span class="tag">Event docket</span></div>
+    <div class="pair">
+      <figure><a href="events-1024.png" target="_blank"><img src="events-1024.png" alt="Event editor at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>events-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="events-1280.png" target="_blank"><img src="events-1280.png" alt="Event editor at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>events-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">09</span><h2>Sessions</h2><div class="desc">The archive as a contact sheet of vertical proofs, with a read-only inspector for the selected session. 101 real sessions; 93 completed, 8 abandoned.</div><span class="tag">Read-only</span></div>
+    <div class="pair">
+      <figure><a href="sessions-1024.png" target="_blank"><img src="sessions-1024.png" alt="Sessions contact sheet at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>sessions-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="sessions-1280.png" target="_blank"><img src="sessions-1280.png" alt="Sessions contact sheet at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>sessions-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stage">
+    <div class="stage-head"><span class="num">10</span><h2>Camera</h2><div class="desc">The honest current state: no tethered camera detected. The same Sony camera must provide preview and stills; there is no webcam fallback.</div><span class="tag">Unavailable</span></div>
+    <div class="pair">
+      <figure><a href="camera-1024.png" target="_blank"><img src="camera-1024.png" alt="Camera setup at 1024 by 700" loading="lazy"></a><figcaption><b>1024 × 700</b><span>camera-1024.png</span><span>2048 × 1400</span></figcaption></figure>
+      <figure><a href="camera-1280.png" target="_blank"><img src="camera-1280.png" alt="Camera setup at 1280 by 800" loading="lazy"></a><figcaption><b>1280 × 800</b><span>camera-1280.png</span><span>2560 × 1600</span></figcaption></figure>
+    </div>
+  </section>
+
+  <footer>
+    <div class="note"><b>Mockup, not implementation.</b> Capture shows a simulated connected camera for workflow review; the Camera screen shows the real unavailable state. All photographic content is a labelled empty-backdrop placeholder. Production data was read only. Full rationale, capability map and the decisions to validate are in <a href="../README.md" style="border-bottom:1px solid var(--red);text-decoration:none">README.md</a>.</div>
+    <div class="stamp">InfiBooth<br>proofing table<br>2026-11-03</div>
+  </footer>
+
+</div>
+</body>
+</html>

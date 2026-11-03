@@ -223,6 +223,10 @@ class BackgroundScreen(Screen):
         pass
 
 class ColorScreen(Screen):
+    # Optional per-screen canvas colour. Guest screens keep the historical
+    # teal background; operator surfaces override this with warm paper.
+    background_color = None
+
     def __init__(self, **kwargs):
         super(ColorScreen, self).__init__(**kwargs)
         with self.canvas.before:
@@ -234,7 +238,7 @@ class ColorScreen(Screen):
                 self.border_rect = None
 
             # Background
-            Color(*BACKGROUND_COLOR)
+            Color(*(self.background_color or BACKGROUND_COLOR))
             self.background_rect = Rectangle(pos=(self.x + BORDER_THINKNESS, self.y + BORDER_THINKNESS), size=(self.width - BORDER_THINKNESS*2, self.height - BORDER_THINKNESS*2))
 
     def on_pos(self, *args):

@@ -1,5 +1,27 @@
 # InfiBooth release / installation notes
 
+## 1.5.0 — operator workspace v2: proofing-table redesign (2026-11-04)
+
+The operator workspace now uses the approved “proofing table” visual system:
+warm paper surfaces, ink rules, Barlow Condensed / Barlow / IBM Plex Mono
+typography, one chinagraph-red accent, and a black capture monitor. The Capture
+screen leads with the live camera and puts the real framed-strip proof, take
+filmstrip, session count, primary action, retake, error/notice copy and cancel
+control in one operator rail. Overlays, save failures, camera loss and review
+selection were rebuilt without changing the controller/state contract.
+
+Frames, Events, Sessions and Camera are reskinned in the same language. The
+frame editor keeps its three-pane structure and every existing control; Events
+keeps its docket fields, layout assignment, preflight and launch path; Sessions
+is a read-only contact sheet; Camera shows a truthful no-signal state and the
+existing connection form. All operator labels and behaviours are preserved.
+
+This release also bundles the OFL Barlow and IBM Plex Mono fonts and adds
+screenshot-mode coverage for the installed app. Full test suite: 1263 passed,
+98 skipped; widget-enabled suite: 1360 passed, 1 skipped. Physical Sony ZV-E10
+verification was not repeated because the camera was not detected; screenshots
+use a clearly labelled synthetic operator camera.
+
 ## 1.4.1 — frame selection memory + frame editor overflow repair (2026-11-01)
 
 The Capture **Frame** selector now remembers the last frame chosen for each event

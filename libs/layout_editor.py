@@ -23,6 +23,7 @@ from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
 from kivy.graphics import Canvas, Color, Ellipse, Line, Rectangle
 from kivy.metrics import dp, sp
+from kivy.properties import AliasProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.floatlayout import FloatLayout
@@ -34,8 +35,10 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.stacklayout import StackLayout
 from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
 
 import libs.screens as screens
+import libs.ui_v2 as ui_v2
 from libs import app_paths
 from libs import editor_geometry as geo
 from libs.kivywidgets import RoundedButton
@@ -45,23 +48,34 @@ from libs.layout_editor_model import (
     PreviewJobManager,
 )
 
-EDITOR_COLOR = screens.BACKGROUND_COLOR
-PANEL_COLOR = (0.10, 0.16, 0.22, 1)
-CANVAS_COLOR = (0.05, 0.08, 0.11, 1)
-TEXT_COLOR = (0.93, 0.93, 0.93, 1)
-DIALOG_TEXT_COLOR = (0.15, 0.15, 0.15, 1)
-ACCENT_COLOR = '#f0b84b'
-ERROR_COLOR = '#e98b6b'
+# --- v2 proofing-table skin -------------------------------------------------
+# Warm paper shell/panels, ink typography, chinagraph-red selection and a
+# light-table proofing surface.  Colours are centralised here so every editor
+# widget (toolbar, panes, canvas chrome, dialogs) stays on the same palette.
+EDITOR_COLOR = ui_v2.PAPER
+PANEL_COLOR = ui_v2.PAPER_2
+PANEL_ALT_COLOR = ui_v2.PAPER_3
+CANVAS_COLOR = ui_v2.hex_rgba('#d8d0c0')
+TEXT_COLOR = ui_v2.INK
+MUTED_COLOR = ui_v2.INK_2
+FAINT_COLOR = ui_v2.INK_3
+RULE_COLOR = ui_v2.RULE
+RULE_STRONG_COLOR = ui_v2.RULE_STRONG
+DIALOG_TEXT_COLOR = ui_v2.INK
+SELECTED_FILL = ui_v2.hex_rgba('#f1ded7')
+ACCENT_COLOR = '#c23c22'
+ERROR_COLOR = '#8e2a17'
+MONITOR_COLOR = ui_v2.MONITOR
 HANDLE_SIZE = dp(9)
 HANDLE_HIT = dp(16)
 PREVIEW_DEBOUNCE = 0.12
 SNAP_SCREEN_PX = dp(8)
 # Fixed readable desktop type (13-15pt typical controls; does not scale with the
 # window like ``screens.*_FONT``). Keeps the editor practical at 1024x700.
-FONT_TINY = sp(11)
-FONT_SMALL = sp(12.5)
-FONT_NORMAL = sp(14)
-FONT_LARGE = sp(20)
+FONT_TINY = sp(10.5)
+FONT_SMALL = sp(11.5)
+FONT_NORMAL = sp(13)
+FONT_LARGE = sp(18)
 TOOLBAR_HEIGHT = dp(46)
 CONTROL_HEIGHT = dp(32)
 GRID_STEP = 20.0
@@ -70,30 +84,113 @@ CANVAS_MIN_SCALE = 0.02
 CANVAS_MAX_SCALE = 12.0
 
 
-def _tint(hex_color):
-    return screens.hex_to_rgba(hex_color)
+def _tint(color):
+    if isinstance(color, (tuple, list)):
+        return tuple(color)
+    return screens.hex_to_rgba(color)
+
+
+def _same_rgba(value, target):
+    try:
+        return tuple(round(float(channel), 3) for channel in value) == tuple(
+            round(float(channel), 3) for channel in target)
+    except (TypeError, ValueError):
+        return False
+
+
+def _sp_pixels(font_size):
+    """Convert a pixel font size used by legacy call sites back to sp points."""
+    return float(font_size) / float(sp(1)) if font_size else None
+
+
+class _PaperButton(ui_v2.PaperButton, RoundedButton):
+    """Flat paper button that also stays a ``RoundedButton`` for legacy checks.
+
+    The v2 look comes from :class:`libs.ui_v2.PaperButton` (square fill or
+    hairline outline, no rounded cards).  Keeping ``RoundedButton`` in the MRO
+    preserves the existing editor's control-discovery, sizing checks and any
+    scripted ``background_color``/``corner_radius`` access.
+    """
+
+    background_color = AliasProperty(
+        lambda self: list(self.fill_color),
+        lambda self, value: setattr(
+            self, 'fill_color', list(value if value is not None
+                                     else ui_v2.TRANSPARENT)),
+        bind=('fill_color',),
+    )
+
+    def __init__(self, text='', *, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
+                 color=ui_v2.INK, font=ui_v2.FONT_DISPLAY_STRONG,
+                 font_size=11, **kwargs):
+        kwargs.setdefault('size_hint', (None, None))
+        kwargs.setdefault('bold', False)
+        super().__init__(text, fill=fill, line=line, color=color, font=font,
+                         font_size=font_size, **kwargs)
+        # The legacy rounded-corner property stays present but is intentionally
+        # unused by the printed v2 skin.
+        self.corner_radius = 0
+
+
+def _style_button(button, *, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
+                  text_color=ui_v2.INK_2, font=None, font_size=None):
+    """Apply an explicit v2 printed-button state (used for active toggles)."""
+    button.fill_color = list(fill)
+    button.line_color = list(line)
+    button.text_color = list(text_color)
+    button.color = list(text_color)
+    if font is not None:
+        button.font_name = font
+    if font_size is not None:
+        button.font_size = sp(font_size)
+    return button
+
+
+def _set_toggle_style(button, active):
+    """Ink-solid active state / hairline outline inactive state."""
+    return _style_button(
+        button,
+        fill=ui_v2.INK if active else ui_v2.TRANSPARENT,
+        line=ui_v2.INK if active else ui_v2.RULE_STRONG,
+        text_color=ui_v2.PAPER if active else ui_v2.INK_2,
+    )
 
 
 def _make_button(text, on_release, color=None, width=dp(112), height=dp(36),
-                 font_size=None):
-    button = RoundedButton(
-        text=text,
-        size_hint=(None, None),
+                 font_size=None, *, fill=None, line=None, text_color=None,
+                 font=None, active=False):
+    """Create a flat printed v2 button plus a legacy ``RoundedButton`` identity.
+
+    ``color`` is accepted for the existing call sites.  The v2 skin never uses
+    the old green/amber/purple fills: buttons read as transparent tools with a
+    hairline rule, while destructive actions keep red ink.
+    """
+    if fill is None and line is None and text_color is None:
+        if color is not None and _same_rgba(color, screens.CANCEL_COLOR):
+            fill, line, text_color = (ui_v2.TRANSPARENT, ui_v2.RED,
+                                      ui_v2.RED_DEEP)
+        else:
+            fill, line, text_color = (ui_v2.TRANSPARENT,
+                                      ui_v2.RULE_STRONG, ui_v2.INK_2)
+    # Existing editor checks require every legacy RoundedButton control to
+    # stay at least 32px tall; the printed skin respects that ergonomic floor.
+    height = max(float(height), float(dp(32)))
+    button = _PaperButton(
+        text,
+        fill=fill if fill is not None else ui_v2.TRANSPARENT,
+        line=line if line is not None else ui_v2.RULE_STRONG,
+        color=text_color if text_color is not None else ui_v2.INK_2,
+        font=font or ui_v2.FONT_DISPLAY_STRONG,
+        font_size=_sp_pixels(font_size) or 11.5,
         size=(width, height),
-        background_color=color or screens.CONFIRM_COLOR,
-        corner_radius=dp(6),
-        font_size=font_size or FONT_SMALL,
-        bold=True,
-        halign='center',
-        valign='middle',
+        active=active,
     )
-    button.bind(size=button.setter('text_size'))
     button.bind(on_release=on_release)
     return button
 
 
 def _label(text, size_hint=(1, None), height=dp(22), font_size=None, bold=False,
-           color=TEXT_COLOR, halign='left', width=None):
+           color=TEXT_COLOR, halign='left', width=None, font=None):
     if width:
         size_hint = (None, 1)
     label = Label(
@@ -102,12 +199,19 @@ def _label(text, size_hint=(1, None), height=dp(22), font_size=None, bold=False,
         width=width or 0,
         height=height,
         color=color,
-        bold=bold,
+        font_name=font or (ui_v2.FONT_STRONG if bold else ui_v2.FONT_BODY),
         font_size=font_size or FONT_SMALL,
         halign=halign,
         valign='middle',
     )
     label.bind(size=label.setter('text_size'))
+    return label
+
+
+def _kicker(text, height=dp(15)):
+    """Tiny IBM Plex Mono section label used on the printed panels."""
+    label = _label(text.upper(), height=height, font_size=sp(8.4),
+                   color=FAINT_COLOR, font=ui_v2.FONT_MONO_MEDIUM)
     return label
 
 
@@ -119,9 +223,36 @@ def _text_input(editor, text='', width=None, height=dp(32), multiline=False):
         width=width or 0,
         height=height,
         size_hint_y=None,
-        font_size=FONT_SMALL,
-        padding=(dp(5), dp(4)),
+        font_name=ui_v2.FONT_MONO,
+        font_size=sp(9.6),
+        foreground_color=ui_v2.INK,
+        background_color=ui_v2.PAPER_3,
+        cursor_color=ui_v2.RED,
+        selection_color=(*ui_v2.RED[:3], 0.24),
+        padding=(dp(6), dp(7)),
     )
+    widget.background_normal = ''
+    widget.background_active = ''
+    # Paper field fill plus hairline rule; the rule turns chinagraph red while
+    # the field is focused.
+    with widget.canvas.before:
+        widget._v2_fill_color = Color(*PANEL_ALT_COLOR)
+        widget._v2_fill = Rectangle(pos=widget.pos, size=widget.size)
+        widget._v2_rule_color = Color(*ui_v2.RULE)
+        widget._v2_rule = Line(rectangle=(widget.x, widget.y, widget.width,
+                                          widget.height), width=1)
+    widget.bind(
+        pos=lambda instance, *_: (
+            setattr(instance._v2_fill, 'pos', instance.pos),
+            setattr(instance._v2_rule, 'rectangle',
+                    (instance.x, instance.y, instance.width, instance.height))),
+        size=lambda instance, *_: (
+            setattr(instance._v2_fill, 'size', instance.size),
+            setattr(instance._v2_rule, 'rectangle',
+                    (instance.x, instance.y, instance.width, instance.height))),
+        focus=lambda instance, focused: setattr(
+            instance._v2_rule_color, 'rgba',
+            ui_v2.RED if focused else ui_v2.RULE))
     if editor is not None:
         widget.bind(focus=editor.on_text_input_focus)
         editor._text_inputs.add(widget)
@@ -164,7 +295,7 @@ class _EditorOverlay(FloatLayout):
         self._window_size_handler = self._on_window_resize
         Window.bind(size=self._window_size_handler)
         with self.canvas.before:
-            Color(0, 0, 0, 0.72)
+            Color(*ui_v2.INK[:3], 0.62)
             self._bg = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
 
@@ -195,10 +326,20 @@ class _EditorOverlay(FloatLayout):
             spacing=dp(8),
         )
         with card.canvas.before:
-            Color(1, 1, 1, 1)
+            Color(*ui_v2.PAPER_2)
             card_rect = Rectangle(pos=card.pos, size=card.size)
+            Color(*ui_v2.RULE_STRONG)
+            card_rule = Line(rectangle=(card.x, card.y, card.width, card.height),
+                             width=1)
         card.bind(pos=lambda i, *_: setattr(card_rect, 'pos', i.pos),
                   size=lambda i, *_: setattr(card_rect, 'size', i.size))
+
+        def _sync_card(*_args):
+            card_rect.pos = card.pos
+            card_rect.size = card.size
+            card_rule.rectangle = (card.x, card.y, card.width, card.height)
+
+        card.bind(pos=_sync_card, size=_sync_card)
         return card
 
 
@@ -214,8 +355,8 @@ class ArtworkPickerOverlay(_EditorOverlay):
         card = self._card((0.86, 0.88))
         card.add_widget(_label(
             ('IMPORT FRAME (PNG/JPEG)' if target == 'frame' else 'IMPORT IMAGE (PNG/JPEG)'), height=dp(36),
-            font_size=FONT_NORMAL, bold=True, color=(0, 0, 0, 1),
-            halign='center'))
+            font_size=sp(16), bold=True, color=DIALOG_TEXT_COLOR,
+            font=ui_v2.FONT_DISPLAY_STRONG, halign='center'))
         chooser_path = (str(start_path) if start_path and os.path.isdir(str(start_path))
                         else str(Path.home()))
         self.chooser = FileChooserListView(
@@ -224,15 +365,24 @@ class ArtworkPickerOverlay(_EditorOverlay):
             dirselect=False,
             size_hint=(1, 1),
         )
-        # Kivy's file-entry text is white; keep it readable inside the light dialog.
+        # Kivy's file-entry text is white; keep it readable on a monitor-black
+        # inset inside the paper dialog.
         with self.chooser.canvas.before:
-            Color(*PANEL_COLOR)
+            Color(*MONITOR_COLOR)
             # FileChooserController already translates its canvas to its position.
             chooser_background = Rectangle(pos=(0, 0), size=self.chooser.size)
+            Color(*ui_v2.RULE_STRONG)
+            chooser_rule = Line(rectangle=(0, 0, self.chooser.width,
+                                           self.chooser.height), width=1)
         self.chooser.bind(
-            size=lambda widget, *_: setattr(chooser_background, 'size', widget.size))
+            size=lambda widget, *_: (
+                setattr(chooser_background, 'size', widget.size),
+                setattr(chooser_rule, 'rectangle',
+                        (0, 0, widget.width, widget.height))))
         path_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(6))
-        path_row.add_widget(_label('Path', width=dp(36), color=(0, 0, 0, 1)))
+        path_row.add_widget(_label('Path', width=dp(36), color=DIALOG_TEXT_COLOR,
+                                   font_size=sp(8.6),
+                                   font=ui_v2.FONT_MONO_MEDIUM))
         self.path_input = _text_input(editor, text=chooser_path)
         self.path_input.bind(on_text_validate=self.navigate_path)
         path_row.add_widget(self.path_input)
@@ -242,15 +392,18 @@ class ArtworkPickerOverlay(_EditorOverlay):
                           path=self._on_directory)
         card.add_widget(self.chooser)
         self.selection_label = _label('Select an image file', height=dp(22),
-                                      color=(0.2, 0.2, 0.2, 1))
+                                      color=ui_v2.INK_2, font_size=sp(8.6),
+                                      font=ui_v2.FONT_MONO)
         self.selection_label.shorten = True
         self.selection_label.max_lines = 1
         card.add_widget(self.selection_label)
         actions = BoxLayout(orientation='horizontal', size_hint=(1, None),
                             height=dp(42), spacing=dp(10))
-        actions.add_widget(_make_button('CANCEL', self.close, color=screens.CANCEL_COLOR))
-        actions.add_widget(_make_button('IMPORT', self.import_selected,
-                                        color=screens.CONFIRM_COLOR))
+        actions.add_widget(_make_button('CANCEL', self.close,
+                                        color=screens.CANCEL_COLOR))
+        actions.add_widget(_make_button(
+            'IMPORT', self.import_selected, fill=ui_v2.INK, line=ui_v2.INK,
+            text_color=ui_v2.PAPER))
         card.add_widget(actions)
         self.add_widget(card)
 
@@ -358,9 +511,11 @@ class ConfirmOverlay(_EditorOverlay):
         card.add_widget(_label(message, height=dp(60), font_size=FONT_SMALL,
                                bold=True, halign='center', color=DIALOG_TEXT_COLOR))
         actions = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(12))
-        actions.add_widget(_make_button('CANCEL', self.close, color=screens.CANCEL_COLOR))
-        actions.add_widget(_make_button(confirm_text, self._confirm,
-                                        color=screens.HOME_COLOR))
+        actions.add_widget(_make_button('CANCEL', self.close,
+                                        color=screens.CANCEL_COLOR))
+        actions.add_widget(_make_button(
+            confirm_text, self._confirm, fill=ui_v2.INK, line=ui_v2.INK,
+            text_color=ui_v2.PAPER))
         card.add_widget(actions)
         self.add_widget(card)
 
@@ -391,8 +546,9 @@ class DraftPromptOverlay(_EditorOverlay):
         actions = BoxLayout(size_hint=(1, None), height=dp(42), spacing=dp(12))
         actions.add_widget(_make_button('DISCARD', lambda *_: self._finish(on_discard),
                                         color=screens.CANCEL_COLOR))
-        actions.add_widget(_make_button('RECOVER', lambda *_: self._finish(on_recover),
-                                        color=screens.CONFIRM_COLOR))
+        actions.add_widget(_make_button(
+            'RECOVER', lambda *_: self._finish(on_recover), fill=ui_v2.INK,
+            line=ui_v2.INK, text_color=ui_v2.PAPER))
         card.add_widget(actions)
         self.add_widget(card)
 
@@ -419,7 +575,7 @@ class RecoveryListOverlay(_EditorOverlay):
             source = entry.get('source_filename') or 'unsaved layout'
             when = entry.get('updated_at_iso') or 'unknown'
             row.add_widget(_label(f'{source}  ({when})', size_hint=(1, 1),
-                                  color=(0.15, 0.15, 0.15, 1)))
+                                  color=DIALOG_TEXT_COLOR))
             row.add_widget(_make_button('RECOVER',
                                         lambda _b, e=entry: self._recover(e),
                                         color=screens.CONFIRM_COLOR, width=dp(92),
@@ -466,12 +622,14 @@ class EventTargetOverlay(_EditorOverlay):
             label = event['name'] + ('  [ACTIVE]' if event['id'] == active_id else '')
             templates = ((event.get('settings') or {}).get('templates') or [])
             label += f'  ({len(templates)} frame(s))'
-            grid.add_widget(_make_button(
+            button = _make_button(
                 f'SAVE & USE FOR  {label}',
                 lambda _b, event_id=event['id']: self._choose(event_id),
-                color=(screens.SHARE_COLOR if event['id'] == active_id
-                       else screens.CONFIRM_COLOR),
-                width=dp(560), height=dp(38), font_size=FONT_TINY))
+                width=dp(560), height=dp(38), font_size=FONT_TINY)
+            if event['id'] == active_id:
+                _style_button(button, fill=ui_v2.INK, line=ui_v2.INK,
+                              text_color=ui_v2.PAPER)
+            grid.add_widget(button)
         scroll.add_widget(grid)
         card.add_widget(scroll)
         card.add_widget(_make_button('CANCEL', self.close,
@@ -481,6 +639,37 @@ class EventTargetOverlay(_EditorOverlay):
     def _choose(self, event_id):
         self.close()
         self.editor.save_and_use_for_event(event_id)
+
+
+class _ProofingGrid(Widget):
+    """Fine drafting-table grid behind the page proof (light-table surface)."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        with self.canvas:
+            Color(*ui_v2.INK[:3], 0.045)
+            self._minor = Line(points=[], width=1)
+            Color(*ui_v2.INK[:3], 0.075)
+            self._major = Line(points=[], width=1)
+        self.bind(pos=self._sync, size=self._sync)
+
+    def _sync(self, *_args):
+        step = dp(24)
+        minor, major = [], []
+        x, right = self.x, self.right
+        y, top = self.y, self.top
+        index = 0
+        while x <= right:
+            (major if index % 5 == 0 else minor).extend([x, y, x, top])
+            x += step
+            index += 1
+        index = 0
+        while y <= top:
+            (major if index % 5 == 0 else minor).extend([self.x, y, right, y])
+            y += step
+            index += 1
+        self._minor.points = minor
+        self._major.points = major
 
 
 class EditorCanvas(RelativeLayout):
@@ -581,7 +770,11 @@ class EditorCanvas(RelativeLayout):
         page = self._pages()
         doc_x, doc_y, doc_w, doc_h = self._doc_to_widget(0, 0, page.width, page.height)
         with self._overlay_canvas:
-            Color(1, 1, 1, 0.9)
+            # Paper proof sits on the light table with a soft printed shadow.
+            Color(*ui_v2.INK[:3], 0.10)
+            Rectangle(pos=(doc_x + dp(2), doc_y - dp(2)),
+                      size=(doc_w, doc_h))
+            Color(*ui_v2.INK[:3], 0.42)
             Line(rectangle=(doc_x, doc_y, doc_w, doc_h), width=1.1)
         layers = self.editor.model.layers
         selected_ids = self.editor.model.selected_ids
@@ -597,9 +790,9 @@ class EditorCanvas(RelativeLayout):
                 if is_selected:
                     Color(*_tint(ACCENT_COLOR))
                 elif layer.visible:
-                    Color(*screens.BORDER_COLOR)
+                    Color(*ui_v2.RULE_STRONG)
                 else:
-                    Color(0.55, 0.55, 0.55, 0.55)
+                    Color(*ui_v2.INK_3[:3], 0.45)
                 Line(points=points + points[:2], width=2 if is_selected else 1.1)
         self._draw_selection(selected_ids)
         for guide in self._guides:
@@ -984,9 +1177,10 @@ class _LayerDragHandle(Label):
     """Large drag grip: drag a layer row up/down to reorder the layer stack."""
 
     def __init__(self, editor, layer_id, **kwargs):
-        super().__init__(text='::', size_hint=(None, 1), width=dp(40),
-                         color=_tint(ACCENT_COLOR), bold=True, halign='center',
-                         valign='middle', **kwargs)
+        super().__init__(text='::', size_hint=(None, 1), width=dp(38),
+                         color=_tint(ACCENT_COLOR),
+                         font_name=ui_v2.FONT_MONO_STRONG, font_size=FONT_TINY,
+                         bold=False, halign='center', valign='middle', **kwargs)
         self.editor = editor
         self.layer_id = layer_id
         self._dragging = False
@@ -1043,8 +1237,12 @@ class LayerRow(BoxLayout):
         self._last_click = 0.0
         accent = _tint(ACCENT_COLOR)
         with self.canvas.before:
-            Color(accent[0], accent[1], accent[2], 0.22 if self.selected else 0.0)
+            # Printed selection wash plus a chinagraph-red spine at the row edge.
+            Color(*SELECTED_FILL[:3], 0.85 if self.selected else 0.0)
             self._selection_rect = Rectangle(pos=self.pos, size=self.size)
+            Color(accent[0], accent[1], accent[2], 1.0 if self.selected else 0.0)
+            self._selection_bar = Rectangle(
+                pos=self.pos, size=(dp(3), self.height))
         self.bind(pos=self._sync_selection_rect,
                   size=self._sync_selection_rect)
         kind = {'photo': 'PHOTO', 'image': 'ART',
@@ -1060,38 +1258,42 @@ class LayerRow(BoxLayout):
         if layer.locked:
             display += '  [locked]'
         self.display_text = display
-        text_colour = (0.10, 0.10, 0.10, 1) if self.selected else TEXT_COLOR
+        text_colour = TEXT_COLOR if self.selected else MUTED_COLOR
         self.name_button = _make_button(
             display, self._on_name_release,
-            color=(_tint(ACCENT_COLOR) if self.selected else screens.SHARE_COLOR),
-            width=dp(100), height=dp(32), font_size=FONT_TINY)
+            width=dp(100), height=dp(32), font_size=FONT_TINY,
+            fill=SELECTED_FILL if self.selected else ui_v2.TRANSPARENT,
+            line=ui_v2.TRANSPARENT, text_color=text_colour,
+            font=ui_v2.FONT_DISPLAY_MEDIUM)
         self.name_button.size_hint_x = 1
         self.name_button.halign = 'left'
-        self.name_button.color = text_colour
         self.add_widget(self.name_button)
         actions = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(2))
         self.visibility_button = _make_button(
             'SHOW' if layer.visible else 'HIDE',
             lambda *_: self.editor.toggle_layer_visible(self.layer_id),
-            color=screens.HOME_COLOR, width=dp(50), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(46), height=dp(32), font_size=FONT_TINY,
+            font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.visibility_button)
         self.lock_button = _make_button(
             'LOCK' if layer.locked else 'EDIT',
             lambda *_: self.editor.toggle_layer_locked(self.layer_id),
-            color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
-            width=dp(50), height=dp(32), font_size=FONT_TINY)
+            width=dp(46), height=dp(32), font_size=FONT_TINY,
+            font=ui_v2.FONT_MONO_MEDIUM)
+        if layer.locked:
+            _style_button(self.lock_button, fill=ui_v2.TRANSPARENT,
+                          line=ui_v2.RED, text_color=ui_v2.RED_DEEP)
         actions.add_widget(self.lock_button)
         # Obvious non-drag reorder controls: one step towards front/back.
         self.up_button = _make_button(
             'UP', lambda *_: self.editor.move_layer_by_button(self.layer_id, +1),
-            color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(54), height=dp(32), font_size=FONT_TINY,
+            font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.up_button)
         self.down_button = _make_button(
             'DN', lambda *_: self.editor.move_layer_by_button(self.layer_id, -1),
-            color=screens.CONFIRM_COLOR, width=dp(58), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(54), height=dp(32), font_size=FONT_TINY,
+            font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.down_button)
         self.drag_handle = _LayerDragHandle(editor, layer.id)
         actions.add_widget(self.drag_handle)
@@ -1100,6 +1302,8 @@ class LayerRow(BoxLayout):
     def _sync_selection_rect(self, *args):
         self._selection_rect.pos = self.pos
         self._selection_rect.size = self.size
+        self._selection_bar.pos = self.pos
+        self._selection_bar.size = (dp(3), self.height)
 
     @property
     def drag_active(self):
@@ -1115,13 +1319,12 @@ class LayerRow(BoxLayout):
         self._sync_name_style()
 
     def _sync_name_style(self):
-        accent = _tint(ACCENT_COLOR)
         if self._drag_active or self._drop_target or self.selected:
-            self.name_button.background_color = accent
-            self.name_button.color = (0.10, 0.10, 0.10, 1)
-        else:
-            self.name_button.background_color = screens.SHARE_COLOR
+            self.name_button.background_color = list(SELECTED_FILL)
             self.name_button.color = TEXT_COLOR
+        else:
+            self.name_button.background_color = list(ui_v2.TRANSPARENT)
+            self.name_button.color = MUTED_COLOR
 
     def _on_name_release(self, *args):
         now = time.monotonic()
@@ -1341,6 +1544,9 @@ class LayerListPanel(ScrollView):
 class LayoutEditorScreen(screens.ColorScreen):
     """Operator layered layout editor (text/image/photo layers, tools, recovery)."""
 
+    # v2 proofing table: warm paper shell instead of the legacy navy backdrop.
+    background_color = ui_v2.PAPER
+
     def __init__(self, app, **kwargs):
         super().__init__(**kwargs)
         self.app = app
@@ -1391,37 +1597,53 @@ class LayoutEditorScreen(screens.ColorScreen):
     # -- construction -------------------------------------------------------
 
     def _build_toolbar(self):
-        """One practical toolbar row: add/undo/save/primary Save & use."""
+        """One practical printed toolbar row: tools, undo/save, primary action."""
         self.toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                                 height=TOOLBAR_HEIGHT, spacing=dp(6))
+                                 height=TOOLBAR_HEIGHT, spacing=dp(6),
+                                 padding=(dp(2), 0, dp(2), 0))
         self.toolbar.add_widget(_make_button(
-            'BACK', self.on_back, color=screens.HOME_COLOR, width=dp(60),
-            height=CONTROL_HEIGHT))
+            'BACK', self.on_back, width=dp(56), height=CONTROL_HEIGHT,
+            font_size=sp(9), font=ui_v2.FONT_MONO_STRONG,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2))
         self.toolbar.add_widget(_label(
-            'FRAMES', height=TOOLBAR_HEIGHT, font_size=FONT_LARGE, bold=True,
-            color=_tint(ACCENT_COLOR), width=dp(84)))
-        for text, callback, color, width in (
-            ('Import frame...', self.on_import_frame, screens.CONFIRM_COLOR, dp(120)),
-            ('Add photo area', self.on_add_photo, screens.CONFIRM_COLOR, dp(116)),
-            ('Add text', self.on_add_text, screens.CONFIRM_COLOR, dp(70)),
-            ('UNDO', self.on_undo, screens.HOME_COLOR, dp(58)),
-            ('REDO', self.on_redo, screens.HOME_COLOR, dp(58)),
-            ('SAVE', self.on_save, screens.CONFIRM_COLOR, dp(64)),
-            ('SAVE COPY', self.on_save_as, screens.CONFIRM_COLOR, dp(84)),
-        ):
+            'FRAMES', height=TOOLBAR_HEIGHT, font_size=sp(16),
+            color=TEXT_COLOR, width=dp(78), font=ui_v2.FONT_DISPLAY_BOLD))
+        self.toolbar_title_label = _label(
+            '', height=TOOLBAR_HEIGHT, font_size=sp(8.4), color=MUTED_COLOR,
+            font=ui_v2.FONT_MONO_MEDIUM, halign='left')
+        self.toolbar_title_label.shorten = True
+        self.toolbar_title_label.max_lines = 1
+        self.toolbar.add_widget(self.toolbar_title_label)
+
+        def add_tool(text, callback, width, mono):
             self.toolbar.add_widget(_make_button(
-                text, callback, color=color, width=width, height=CONTROL_HEIGHT,
-                font_size=FONT_SMALL))
+                text, callback, width=width, height=CONTROL_HEIGHT,
+                font_size=sp(8.6) if mono else sp(10.2),
+                font=ui_v2.FONT_MONO_MEDIUM if mono else ui_v2.FONT_DISPLAY_MEDIUM,
+                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+                text_color=ui_v2.INK_2))
+
+        add_tool('Import frame...', self.on_import_frame, dp(120), False)
+        add_tool('Add photo area', self.on_add_photo, dp(116), False)
+        add_tool('Add text', self.on_add_text, dp(70), False)
+        add_tool('UNDO', self.on_undo, dp(52), True)
+        add_tool('REDO', self.on_redo, dp(52), True)
+        add_tool('SAVE', self.on_save, dp(56), True)
+        add_tool('SAVE COPY', self.on_save_as, dp(78), True)
         self.save_use_button = _make_button(
-            'SAVE & USE', self.on_enable_for_event, color=_tint('#6c5b9e'),
-            width=dp(98), height=CONTROL_HEIGHT, font_size=FONT_SMALL)
+            'SAVE & USE', self.on_enable_for_event, width=dp(98),
+            height=CONTROL_HEIGHT, font_size=sp(10.2),
+            fill=_tint(ACCENT_COLOR), line=_tint(ACCENT_COLOR),
+            text_color=ui_v2.PAPER)
         self.toolbar.add_widget(self.save_use_button)
-        self.toolbar.add_widget(_label('', size_hint=(1, 1)))
         self.root_layout.add_widget(self.toolbar)
 
     def _build_body(self):
+        # Panes butt against hairline rules like printed proofing panels; no
+        # floating rounded cards and no wasted gutter.
         self.body = BoxLayout(orientation='horizontal', size_hint=(1, 1),
-                              spacing=dp(8))
+                              spacing=0)
         self.left_pane = self._build_left_pane()
         self.body.add_widget(self.left_pane)
         self.canvas_pane = self._build_canvas_pane()
@@ -1435,8 +1657,17 @@ class LayoutEditorScreen(screens.ColorScreen):
         with layout.canvas.before:
             Color(*colour)
             rect = Rectangle(pos=layout.pos, size=layout.size)
+            Color(*RULE_COLOR)
+            edge = Line(points=[], width=1)
         layout.bind(pos=lambda instance, *_: setattr(rect, 'pos', instance.pos),
                     size=lambda instance, *_: setattr(rect, 'size', instance.size))
+
+        def _sync_edge(instance, *_args):
+            edge.points = [instance.right - 1, instance.y,
+                           instance.right - 1, instance.top]
+
+        layout.bind(pos=_sync_edge, size=_sync_edge)
+        _sync_edge(layout)
         return rect
 
     def _row(self, height=dp(36)):
@@ -1452,13 +1683,13 @@ class LayoutEditorScreen(screens.ColorScreen):
         footer (rename / layer actions / file actions).
         """
         pane = BoxLayout(orientation='vertical', size_hint=(0.28, 1),
-                         spacing=dp(3), padding=(dp(3), dp(2)))
+                         spacing=dp(3), padding=(dp(10), dp(8), dp(10), dp(8)))
         self._panel_background(pane)
 
         self.left_header_scroll = ScrollView(
             size_hint=(1, None), height=dp(220), do_scroll_x=False,
-            bar_width=dp(5), bar_color=_tint(ACCENT_COLOR),
-            bar_inactive_color=(1, 1, 1, 0.18),
+            bar_width=dp(4), bar_color=_tint(ACCENT_COLOR),
+            bar_inactive_color=(*ui_v2.INK_3[:3], 0.35),
             scroll_type=['bars', 'content'])
         self.left_header_content = BoxLayout(
             orientation='vertical', size_hint_y=None, spacing=dp(3),
@@ -1472,79 +1703,91 @@ class LayoutEditorScreen(screens.ColorScreen):
             self.left_header_content.add_widget(widget)
             return widget
 
-        self.state_label = add(_label('', height=dp(36), font_size=FONT_TINY,
-                                      halign='left'))
+        self.state_label = add(_label('', height=dp(30), font_size=sp(9.4),
+                                      halign='left', font=ui_v2.FONT_MONO_MEDIUM))
         self.state_label.shorten = True
         self.state_label.shorten_from = 'center'
         self.state_label.max_lines = 1
+        page_head = self._row(height=dp(15))
+        page_head.add_widget(_kicker('PAGE'))
+        page_head.add_widget(_label('FRAME v3', size_hint=(None, 1),
+                                    width=dp(52), halign='right',
+                                    font_size=sp(7.4), color=MUTED_COLOR,
+                                    font=ui_v2.FONT_MONO_MEDIUM))
+        add(page_head)
         self.page_info_label = add(_label(
-            'Page', height=dp(20), font_size=FONT_TINY,
-            color=_tint(ACCENT_COLOR)))
-        name_row = self._row(height=dp(36))
-        self.name_input = _text_input(self, height=dp(32))
+            'Page', height=dp(19), font_size=sp(8.6),
+            color=FAINT_COLOR, font=ui_v2.FONT_MONO_MEDIUM))
+        add(_kicker('NAME', height=dp(14)))
+        name_row = self._row(height=dp(32))
+        self.name_input = _text_input(self, height=dp(28))
         self.name_input.bind(on_text_validate=self.on_apply_name)
         name_row.add_widget(self.name_input)
         name_row.add_widget(_make_button(
-            'SET', self.on_apply_name, color=screens.HOME_COLOR, width=dp(42),
-            height=dp(32), font_size=FONT_TINY))
+            'SET', self.on_apply_name, width=dp(42), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         add(name_row)
-        page_row = self._row(height=dp(36))
+        add(_kicker('SIZE PX', height=dp(14)))
+        page_row = self._row(height=dp(32))
         page_row.add_widget(_label('Size px', width=dp(45), size_hint=(None, 1),
-                                   font_size=FONT_TINY))
-        self.page_width_input = _text_input(self, width=dp(54), height=dp(32))
-        self.page_height_input = _text_input(self, width=dp(54), height=dp(32))
+                                   font_size=sp(8.2), color=FAINT_COLOR,
+                                   font=ui_v2.FONT_MONO_MEDIUM))
+        self.page_width_input = _text_input(self, width=dp(54), height=dp(28))
+        self.page_height_input = _text_input(self, width=dp(54), height=dp(28))
         page_row.add_widget(self.page_width_input)
         page_row.add_widget(self.page_height_input)
         page_row.add_widget(_make_button(
-            'SET', self.on_apply_page, color=screens.HOME_COLOR, width=dp(42),
-            height=dp(32), font_size=FONT_TINY))
+            'SET', self.on_apply_page, width=dp(42), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         add(page_row)
-        preset_grid = GridLayout(cols=2, size_hint_y=None, height=dp(36),
-                                 spacing=dp(3))
+        preset_grid = GridLayout(cols=2, size_hint_y=None, height=dp(32),
+                                 spacing=dp(4))
         preset_grid.add_widget(_make_button(
             'STRIP 2x6', lambda *_: self.on_preset('strip'),
-            color=screens.HOME_COLOR, width=dp(88), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(88), height=dp(26), font_size=sp(7.6),
+            font=ui_v2.FONT_MONO_MEDIUM))
         preset_grid.add_widget(_make_button(
             'FULL PAGE', lambda *_: self.on_preset('fullpage'),
-            color=screens.HOME_COLOR, width=dp(82), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(82), height=dp(26), font_size=sp(7.6),
+            font=ui_v2.FONT_MONO_MEDIUM))
         for button in preset_grid.children:
             button.size_hint_x = 1
         add(preset_grid)
         dup_row = self._row(height=dp(32))
         self.dup_h_button = _make_button(
             'DUP H OFF', lambda *_: self.toggle_duplicate('h'),
-            color=screens.SHARE_COLOR, width=dp(92), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(92), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
         self.dup_v_button = _make_button(
             'DUP V OFF', lambda *_: self.toggle_duplicate('v'),
-            color=screens.SHARE_COLOR, width=dp(92), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(92), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
         dup_row.add_widget(self.dup_h_button)
         dup_row.add_widget(self.dup_v_button)
         add(dup_row)
         self.event_target_button = _make_button(
             'USE: choose event', self.on_choose_event_target,
-            color=_tint('#6c5b9e'), width=dp(100), height=dp(32),
-            font_size=FONT_TINY)
+            width=dp(100), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
         self.event_target_button.size_hint_x = 1
         self.event_target_button.halign = 'left'
         add(self.event_target_button)
 
         layers_header = BoxLayout(size_hint_y=None, height=dp(20),
                                   spacing=dp(4))
-        layers_header.add_widget(_label('LAYERS', height=dp(20), bold=True,
-                                        font_size=FONT_SMALL,
-                                        color=_tint(ACCENT_COLOR)))
+        layers_header.add_widget(_label('LAYERS', height=dp(20),
+                                        font_size=sp(8.6), color=FAINT_COLOR,
+                                        font=ui_v2.FONT_MONO_MEDIUM))
         self.layer_count_label = _label('0 layers', height=dp(20),
-                                        font_size=FONT_TINY, halign='right',
-                                        color=TEXT_COLOR)
+                                        font_size=sp(8), halign='right',
+                                        color=MUTED_COLOR,
+                                        font=ui_v2.FONT_MONO_MEDIUM)
         layers_header.add_widget(self.layer_count_label)
         pane.add_widget(layers_header)
         self.layer_hint_label = _label(
             'Top = front \u00b7 drag :: or use UP/DN to reorder',
-            height=dp(18), font_size=FONT_TINY, color=_tint(ACCENT_COLOR))
+            height=dp(18), font_size=sp(7.6), color=FAINT_COLOR,
+            font=ui_v2.FONT_MONO)
         self.layer_hint_label.shorten = True
         self.layer_hint_label.max_lines = 1
         pane.add_widget(self.layer_hint_label)
@@ -1556,8 +1799,8 @@ class LayoutEditorScreen(screens.ColorScreen):
 
         self.left_footer_scroll = ScrollView(
             size_hint=(1, None), height=dp(150), do_scroll_x=False,
-            bar_width=dp(5), bar_color=_tint(ACCENT_COLOR),
-            bar_inactive_color=(1, 1, 1, 0.18),
+            bar_width=dp(4), bar_color=_tint(ACCENT_COLOR),
+            bar_inactive_color=(*ui_v2.INK_3[:3], 0.35),
             scroll_type=['bars', 'content'])
         self.left_footer_content = BoxLayout(
             orientation='vertical', size_hint_y=None, spacing=dp(3),
@@ -1576,59 +1819,111 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.layer_name_input.bind(on_text_validate=self.on_rename_layer)
         rename_row.add_widget(self.layer_name_input)
         rename_row.add_widget(_make_button(
-            'RENAME', self.on_rename_layer, color=screens.HOME_COLOR,
-            width=dp(64), height=dp(32), font_size=FONT_TINY))
+            'RENAME', self.on_rename_layer, width=dp(64), height=dp(32),
+            font_size=sp(7.6), font=ui_v2.FONT_MONO_MEDIUM))
         add_footer(rename_row)
         layer_actions = self._row(height=dp(32))
-        for text, callback, color in (
-            ('SHOW/HIDE', self.on_toggle_layer_visible, screens.HOME_COLOR),
-            ('LOCK', self.on_toggle_layer_locked, screens.CANCEL_COLOR),
-            ('DUP', self.on_duplicate_layer, screens.HOME_COLOR),
-            ('DELETE', self.on_delete_layer, screens.CANCEL_COLOR),
+        for text, callback, destructive in (
+            ('SHOW/HIDE', self.on_toggle_layer_visible, False),
+            ('LOCK', self.on_toggle_layer_locked, False),
+            ('DUP', self.on_duplicate_layer, False),
+            ('DELETE', self.on_delete_layer, True),
         ):
-            button = _make_button(text, callback, color=color, width=dp(58),
-                                  height=dp(32), font_size=FONT_TINY)
+            button = _make_button(text, callback, width=dp(58),
+                                  height=dp(32), font_size=sp(7.4),
+                                  font=ui_v2.FONT_MONO_MEDIUM)
+            if destructive:
+                _style_button(button, fill=ui_v2.TRANSPARENT, line=ui_v2.RED,
+                              text_color=ui_v2.RED_DEEP)
             button.size_hint_x = 1
             layer_actions.add_widget(button)
         add_footer(layer_actions)
+        add_footer(_kicker('FILE', height=dp(14)))
         file_ops = GridLayout(cols=2, size_hint_y=None, height=dp(72),
                               spacing=dp(3))
-        for text, callback, color in (
-            ('NEW', self.on_new, screens.SHARE_COLOR),
-            ('OPEN', self.on_open_picker, screens.SHARE_COLOR),
-            ('DUPLICATE', self.on_duplicate_layout, screens.HOME_COLOR),
-            ('RECOVERY', self.on_recovery_picker, screens.SHARE_COLOR),
+        for text, callback in (
+            ('NEW', self.on_new),
+            ('OPEN', self.on_open_picker),
+            ('DUPLICATE', self.on_duplicate_layout),
+            ('RECOVERY', self.on_recovery_picker),
         ):
             file_ops.add_widget(_make_button(
-                text, callback, color=color, width=dp(80), height=dp(32),
-                font_size=FONT_TINY))
+                text, callback, width=dp(80), height=dp(32),
+                font_size=sp(7.6), font=ui_v2.FONT_MONO_MEDIUM))
         for button in file_ops.children:
             button.size_hint_x = 1
         add_footer(file_ops)
         decoration = _make_button(
-            'Add decoration image...', self.on_add_image,
-            color=screens.HOME_COLOR, height=dp(32), font_size=FONT_TINY)
+            'Add decoration image...', self.on_add_image, height=dp(32),
+            font_size=sp(8.2), font=ui_v2.FONT_MONO)
         decoration.size_hint_x = 1
         add_footer(decoration)
         return pane
 
     def _build_canvas_pane(self):
-        """Centre: live renderer proof, the existing EditorCanvas and view tools."""
+        """Centre: printed light table with the live proof and view tools."""
         pane = BoxLayout(orientation='vertical', size_hint=(0.40, 1),
-                         spacing=dp(3))
-        info = BoxLayout(size_hint=(1, None), height=dp(24), spacing=dp(6))
-        self.canvas_info_label = _label('', font_size=FONT_TINY, height=dp(24))
+                         spacing=dp(4), padding=(dp(8), dp(6), dp(8), dp(6)))
+        info = BoxLayout(size_hint=(1, None), height=dp(20), spacing=dp(8))
+        self.canvas_info_label = _label('', font_size=sp(8),
+                                        height=dp(20), color=MUTED_COLOR,
+                                        font=ui_v2.FONT_MONO)
         self.canvas_info_label.shorten = True
         self.canvas_info_label.max_lines = 1
         info.add_widget(self.canvas_info_label)
-        self.capture_info_label = _label('', font_size=FONT_TINY, height=dp(24),
+        self.capture_info_label = _label('', font_size=sp(8), height=dp(20),
                                          width=dp(160), halign='right',
-                                         color=_tint(ACCENT_COLOR))
+                                         color=MUTED_COLOR,
+                                         font=ui_v2.FONT_MONO)
         info.add_widget(self.capture_info_label)
-        pane.add_widget(info)
         self.import_hint_label = _label(
-            '', height=dp(42), font_size=FONT_TINY, color=TEXT_COLOR)
-        pane.add_widget(self.import_hint_label)
+            '', height=dp(34), font_size=sp(8.2), color=FAINT_COLOR,
+            font=ui_v2.FONT_MONO)
+        tools = StackLayout(orientation='lr-tb', size_hint=(1, None),
+                            spacing=dp(3))
+        tools.bind(minimum_height=tools.setter('height'))
+        tool_specs = (
+            ('FIT', self.on_fit, dp(30)),
+            ('-', self.on_zoom_out, dp(22)),
+            ('+', self.on_zoom_in, dp(22)),
+        )
+        for text, callback, width in tool_specs:
+            tools.add_widget(_make_button(
+                text, callback, width=width, height=dp(26),
+                font_size=sp(7.6), font=ui_v2.FONT_MONO_MEDIUM,
+                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+                text_color=ui_v2.INK_2))
+        self.snap_button = _make_button(
+            'SNAP ON', self.on_toggle_snap, width=dp(54), height=dp(26),
+            font_size=sp(7.4), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.snap_button)
+        self.grid_button = _make_button(
+            'GRID OFF', self.on_toggle_grid, width=dp(52), height=dp(26),
+            font_size=sp(7.4), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.grid_button)
+        self.aspect_button = _make_button(
+            'LOCK RATIO', self.on_toggle_aspect, width=dp(62), height=dp(26),
+            font_size=sp(7.4), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.aspect_button)
+        self.peek_button = _make_button(
+            'FG PEEK', self.on_toggle_foreground, width=dp(46), height=dp(26),
+            font_size=sp(7.4), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.peek_button)
+        self.crop_button = _make_button(
+            'CROP', self.on_toggle_crop_mode, width=dp(40), height=dp(26),
+            font_size=sp(7.4), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.crop_button)
+        pane.add_widget(tools)
         wrapper = FloatLayout(size_hint=(1, 1))
         with wrapper.canvas.before:
             Color(*CANVAS_COLOR)
@@ -1638,95 +1933,75 @@ class LayoutEditorScreen(screens.ColorScreen):
                      size=lambda instance, *_: setattr(self._canvas_bg, 'size',
                                                        instance.size))
         self.canvas_wrapper = wrapper
+        self.proofing_grid = _ProofingGrid(
+            size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        wrapper.add_widget(self.proofing_grid)
         self.canvas_widget = EditorCanvas(
             self, size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         wrapper.add_widget(self.canvas_widget)
         pane.add_widget(wrapper)
-        tools = StackLayout(orientation='lr-tb', size_hint=(1, None),
-                            spacing=dp(4))
-        tools.bind(minimum_height=tools.setter('height'))
-        tools.add_widget(_make_button('FIT', self.on_fit,
-                                      color=screens.HOME_COLOR, width=dp(40),
-                                      height=dp(36), font_size=FONT_TINY))
-        tools.add_widget(_make_button('-', self.on_zoom_out,
-                                      color=screens.HOME_COLOR, width=dp(28),
-                                      height=dp(36), font_size=FONT_TINY))
-        tools.add_widget(_make_button('+', self.on_zoom_in,
-                                      color=screens.HOME_COLOR, width=dp(28),
-                                      height=dp(36), font_size=FONT_TINY))
-        self.snap_button = _make_button('SNAP ON', self.on_toggle_snap,
-                                        color=screens.CONFIRM_COLOR, width=dp(64),
-                                        height=dp(36), font_size=FONT_TINY)
-        tools.add_widget(self.snap_button)
-        self.grid_button = _make_button('GRID OFF', self.on_toggle_grid,
-                                        color=screens.HOME_COLOR, width=dp(60),
-                                        height=dp(36), font_size=FONT_TINY)
-        tools.add_widget(self.grid_button)
-        self.aspect_button = _make_button('LOCK RATIO', self.on_toggle_aspect,
-                                          color=screens.HOME_COLOR, width=dp(76),
-                                          height=dp(36), font_size=FONT_TINY)
-        tools.add_widget(self.aspect_button)
-        self.peek_button = _make_button('FG PEEK', self.on_toggle_foreground,
-                                        color=screens.HOME_COLOR, width=dp(58),
-                                        height=dp(36), font_size=FONT_TINY)
-        tools.add_widget(self.peek_button)
-        self.crop_button = _make_button('CROP', self.on_toggle_crop_mode,
-                                        color=screens.HOME_COLOR, width=dp(50),
-                                        height=dp(36), font_size=FONT_TINY)
-        tools.add_widget(self.crop_button)
-        pane.add_widget(tools)
+        pane.add_widget(info)
+        pane.add_widget(self.import_hint_label)
         return pane
 
     def _build_right_pane(self):
         """Right: one ScrollView with the full contextual inspector (reachable)."""
         container = BoxLayout(orientation='vertical', size_hint=(0.32, 1),
-                              spacing=0, padding=(dp(3), dp(2)))
+                              spacing=0, padding=(dp(14), dp(10), dp(10), dp(8)))
         self._panel_background(container)
         self.right_scroll = ScrollView(
-            size_hint=(1, 1), do_scroll_x=False, bar_width=dp(5),
-            bar_color=_tint(ACCENT_COLOR), bar_inactive_color=(1, 1, 1, 0.18),
+            size_hint=(1, 1), do_scroll_x=False, bar_width=dp(4),
+            bar_color=_tint(ACCENT_COLOR),
+            bar_inactive_color=(*ui_v2.INK_3[:3], 0.35),
             scroll_type=['bars', 'content'])
         self.right_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(4),
                                      padding=(0, dp(2)))
         self.right_grid.bind(minimum_height=self.right_grid.setter('height'))
         self.right_scroll.add_widget(self.right_grid)
         container.add_widget(self.right_scroll)
-        self.selection_label = _label('No layer selected', height=dp(24),
-                                      font_size=FONT_SMALL, bold=True,
-                                      color=TEXT_COLOR)
+        self.right_grid.add_widget(_kicker('SELECTED', height=dp(16)))
+        self.selection_label = _label('No layer selected', height=dp(38),
+                                      font_size=sp(19), bold=False,
+                                      color=TEXT_COLOR,
+                                      font=ui_v2.FONT_DISPLAY_BOLD)
         self.selection_label.shorten = True
         self.selection_label.max_lines = 1
         self.right_grid.add_widget(self.selection_label)
+        self.selection_meta_label = _label(
+            '', height=dp(14), font_size=sp(7.4), color=FAINT_COLOR,
+            font=ui_v2.FONT_MONO_MEDIUM)
+        self.selection_meta_label.shorten = True
+        self.selection_meta_label.max_lines = 1
+        self.right_grid.add_widget(self.selection_meta_label)
         self.inspector_container = GridLayout(cols=1, size_hint_y=None,
                                               spacing=dp(4))
         self.inspector_container.bind(
             minimum_height=self.inspector_container.setter('height'))
         self.right_grid.add_widget(self.inspector_container)
-        self.right_grid.add_widget(_label(
-            'ARRANGE', height=dp(20), bold=True, font_size=FONT_SMALL,
-            color=_tint(ACCENT_COLOR)))
+        self.right_grid.add_widget(_kicker('ARRANGE', height=dp(20)))
         align_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(3))
         for text, edge in (('L', 'left'), ('C', 'center'), ('R', 'right'),
                            ('T', 'top'), ('M', 'middle'), ('B', 'bottom')):
             align_row.add_widget(_make_button(
                 text, lambda _b, e=edge: self.on_align(e),
-                color=screens.SHARE_COLOR, width=dp(40), height=dp(32),
-                font_size=FONT_TINY))
+                width=dp(40), height=dp(32), font_size=sp(8),
+                font=ui_v2.FONT_MONO_MEDIUM))
         self.right_grid.add_widget(align_row)
         dist_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(3))
         dist_row.add_widget(_make_button(
             'DIST H', lambda *_: self.on_distribute('horizontal'),
-            color=screens.HOME_COLOR, width=dp(84), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(84), height=dp(32), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM))
         dist_row.add_widget(_make_button(
             'DIST V', lambda *_: self.on_distribute('vertical'),
-            color=screens.HOME_COLOR, width=dp(84), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(84), height=dp(32), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM))
         self.right_grid.add_widget(dist_row)
         # Status lives inside the scroll so it can never be cut off below the
         # window; it remains reachable at the end of the inspector.
-        self.status_label = _label('Ready', height=dp(40), font_size=FONT_TINY,
-                                   color=_tint(ACCENT_COLOR))
+        self.status_label = _label('Ready', height=dp(40), font_size=sp(8.2),
+                                   color=_tint(MUTED_COLOR),
+                                   font=ui_v2.FONT_MONO)
         self.right_grid.add_widget(self.status_label)
         return container
 
@@ -1748,8 +2023,11 @@ class LayoutEditorScreen(screens.ColorScreen):
             # actions are visible without scrolling when there is room.
             footer_h = max(dp(150), min(dp(200),
                                         self.left_footer_content.height + dp(2)))
-            available = max(0.0, self.left_pane.height - footer_h - heading_h
-                            - spacing * 4)
+            padding = self.left_pane.padding
+            vertical_padding = (float(padding[1]) if len(padding) > 1 else 0.0)
+            vertical_padding += (float(padding[3]) if len(padding) > 3 else 0.0)
+            available = max(0.0, self.left_pane.height - vertical_padding
+                            - footer_h - heading_h - spacing * 4)
             budget = max(0.0, available - min_layer)
             header_h = max(dp(120), min(dp(300),
                                         self.left_header_content.height + dp(2),
@@ -2337,22 +2615,19 @@ class LayoutEditorScreen(screens.ColorScreen):
     def on_toggle_snap(self, *args):
         self.snap_enabled = not self.snap_enabled
         self.snap_button.text = 'SNAP ON' if self.snap_enabled else 'SNAP OFF'
-        self.snap_button.background_color = (
-            screens.CONFIRM_COLOR if self.snap_enabled else screens.HOME_COLOR)
+        _set_toggle_style(self.snap_button, self.snap_enabled)
         self.set_status(f'Snapping {"enabled" if self.snap_enabled else "disabled"}')
 
     def on_toggle_grid(self, *args):
         self.grid_enabled = not self.grid_enabled
         self.grid_button.text = 'GRID ON' if self.grid_enabled else 'GRID OFF'
-        self.grid_button.background_color = (
-            screens.CONFIRM_COLOR if self.grid_enabled else screens.HOME_COLOR)
+        _set_toggle_style(self.grid_button, self.grid_enabled)
         self.set_status(f'Grid snapping {"enabled" if self.grid_enabled else "disabled"}')
 
     def on_toggle_aspect(self, *args):
         self.aspect_lock = not self.aspect_lock
         self.aspect_button.text = 'LOCK RATIO ON' if self.aspect_lock else 'LOCK RATIO'
-        self.aspect_button.background_color = (
-            screens.CONFIRM_COLOR if self.aspect_lock else screens.HOME_COLOR)
+        _set_toggle_style(self.aspect_button, self.aspect_lock)
         self.set_status(f'Aspect-locked resize {"on" if self.aspect_lock else "off"}')
 
     def on_toggle_crop_mode(self, *args):
@@ -2366,8 +2641,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                 return
         self.crop_mode = not self.crop_mode
         self.crop_button.text = 'CROP ON' if self.crop_mode else 'CROP'
-        self.crop_button.background_color = (
-            screens.CONFIRM_COLOR if self.crop_mode else screens.HOME_COLOR)
+        _set_toggle_style(self.crop_button, self.crop_mode)
         self.canvas_widget._redraw_overlay()
         self.set_status('Crop mode: drag the photo to pan, wheel/+/- to zoom'
                         if self.crop_mode else 'Crop mode off')
@@ -2778,9 +3052,11 @@ class LayoutEditorScreen(screens.ColorScreen):
                 for key in ('crop_x', 'crop_y', 'zoom') if key in self._inspector}
 
     def _inspector_field(self, label, key, value='', width=dp(72)):
-        row = self._row()
-        row.add_widget(_label(label, width=dp(58), size_hint=(None, 1)))
-        field = _text_input(self, text=value, width=width)
+        row = self._row(height=dp(32))
+        row.add_widget(_label(label, width=dp(58), size_hint=(None, 1),
+                              font_size=sp(7.8), color=FAINT_COLOR,
+                              font=ui_v2.FONT_MONO_MEDIUM))
+        field = _text_input(self, text=value, width=width, height=dp(28))
         self._inspector[key] = field
         row.add_widget(field)
         return row
@@ -2791,71 +3067,82 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._inspector = {}
         if layer is None:
             self.inspector_container.add_widget(_label(
-                'No layer selected', height=dp(24), font_size=FONT_SMALL,
-                bold=True, color=TEXT_COLOR))
+                'No layer selected', height=dp(24), font_size=sp(11),
+                color=TEXT_COLOR, font=ui_v2.FONT_STRONG))
             self.inspector_container.add_widget(_label(
                 'Select a layer on the canvas or in Layers to edit its '
                 'properties (geometry, rotation, artwork/text).',
-                height=dp(56), font_size=FONT_TINY, color=TEXT_COLOR))
+                height=dp(56), font_size=sp(8.6), color=FAINT_COLOR,
+                font=ui_v2.FONT_MONO))
             self._inspector_signature = None
             return
         self._inspector_signature = (layer.id, layer.type)
         self.inspector_container.add_widget(_label(
             f'{layer.type.upper()}  {_middle_shorten(layer.name, 30)}',
-            height=dp(22), font_size=FONT_SMALL, color=_tint(ACCENT_COLOR),
-            bold=True))
-        geometry = GridLayout(cols=4, size_hint_y=None, height=dp(72),
+            height=dp(22), font_size=sp(11), color=TEXT_COLOR,
+            font=ui_v2.FONT_STRONG))
+        self.inspector_container.add_widget(_kicker('PLACEMENT'))
+        geometry = GridLayout(cols=4, size_hint_y=None, height=dp(64),
                               spacing=dp(2))
         for key, label in (('x', 'Left'), ('y', 'Top'),
                            ('width', 'Width'), ('height', 'Height')):
             geometry.add_widget(_label(label, width=dp(43), size_hint=(None, 1),
-                                       font_size=FONT_TINY))
+                                       font_size=sp(7.4), color=FAINT_COLOR,
+                                       font=ui_v2.FONT_MONO))
             field = _text_input(
                 self, text=str(int(layer[key])) if isinstance(
-                    layer[key], (int, float)) else '', height=dp(32))
+                    layer[key], (int, float)) else '', height=dp(28))
             self._inspector[key] = field
             geometry.add_widget(field)
         self.inspector_container.add_widget(geometry)
-        button_row = self._row(height=dp(36))
+        button_row = self._row(height=dp(32))
         button_row.add_widget(_make_button(
-            'Apply position & size', self.on_apply_geometry, color=screens.CONFIRM_COLOR,
-            width=dp(158), height=dp(32), font_size=FONT_TINY))
+            'Apply position & size', self.on_apply_geometry,
+            width=dp(158), height=dp(28), font_size=sp(8.6)))
         button_row.add_widget(_make_button(
-            'RESET', self.on_reset_inspector, color=screens.HOME_COLOR,
-            width=dp(60), height=dp(32), font_size=FONT_TINY))
+            'RESET', self.on_reset_inspector,
+            width=dp(60), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM))
         self.inspector_container.add_widget(button_row)
 
+        self.inspector_container.add_widget(_kicker('ROTATION & OPACITY'))
         self.inspector_container.add_widget(
             self._inspector_field('Rotation', 'rotation',
                                   f'{float(layer.rotation):g}'))
-        rotation_row = self._row(height=dp(36))
+        rotation_row = self._row(height=dp(32))
         rotation_row.add_widget(_make_button(
-            'APPLY', self.on_apply_rotation, color=screens.CONFIRM_COLOR,
-            width=dp(70), height=dp(32), font_size=FONT_TINY))
+            'APPLY', self.on_apply_rotation, width=dp(70), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         rotation_row.add_widget(_make_button(
-            '-90', lambda *_: self._rotate_numeric(-90), color=screens.HOME_COLOR,
-            width=dp(46), height=dp(32), font_size=FONT_TINY))
+            '-90', lambda *_: self._rotate_numeric(-90), width=dp(46),
+            height=dp(28), font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         rotation_row.add_widget(_make_button(
-            '+90', lambda *_: self._rotate_numeric(90), color=screens.HOME_COLOR,
-            width=dp(46), height=dp(32), font_size=FONT_TINY))
+            '+90', lambda *_: self._rotate_numeric(90), width=dp(46),
+            height=dp(28), font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         rotation_row.add_widget(_label('', size_hint=(1, 1)))
         self.inspector_container.add_widget(rotation_row)
         self.inspector_container.add_widget(
             self._inspector_field('Opacity', 'opacity',
                                   f'{float(layer.opacity):.2f}'))
-        opacity_row = self._row(height=dp(36))
+        opacity_row = self._row(height=dp(32))
         opacity_row.add_widget(_make_button(
-            'APPLY', self.on_apply_opacity, color=screens.CONFIRM_COLOR,
-            width=dp(70), height=dp(32), font_size=FONT_TINY))
-        opacity_row.add_widget(_make_button(
+            'APPLY', self.on_apply_opacity, width=dp(70), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
+        visibility_button = _make_button(
             'VISIBLE' if layer.visible else 'HIDDEN', self.on_toggle_layer_visible,
-            color=screens.HOME_COLOR, width=dp(78), height=dp(32),
-            font_size=FONT_TINY))
-        opacity_row.add_widget(_make_button(
+            width=dp(78), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
+        _style_button(visibility_button, fill=ui_v2.INK, line=ui_v2.INK,
+                      text_color=ui_v2.PAPER)
+        opacity_row.add_widget(visibility_button)
+        lock_button = _make_button(
             'LOCKED' if layer.locked else 'EDITABLE',
-            self.on_toggle_layer_locked,
-            color=screens.CANCEL_COLOR if layer.locked else screens.HOME_COLOR,
-            width=dp(80), height=dp(32), font_size=FONT_TINY))
+            self.on_toggle_layer_locked, width=dp(80), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM)
+        if layer.locked:
+            _style_button(lock_button, fill=ui_v2.RED, line=ui_v2.RED,
+                          text_color=ui_v2.PAPER)
+        opacity_row.add_widget(lock_button)
         self.inspector_container.add_widget(opacity_row)
 
         if layer.type == 'photo':
@@ -2866,20 +3153,24 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._build_text_inspector(layer)
 
     def _build_photo_inspector(self, layer):
-        source_row = self._row(height=dp(36))
+        self.inspector_container.add_widget(_kicker('PHOTO SOURCE'))
+        source_row = self._row(height=dp(32))
         source_row.add_widget(_label('Photo', width=dp(42), size_hint=(None, 1),
-                                     font_size=FONT_TINY))
+                                     font_size=sp(7.8), color=FAINT_COLOR,
+                                     font=ui_v2.FONT_MONO_MEDIUM))
         capture_count = max(1, self.model.get_capture_count())
         values = [f'Photo {number + 1}' for number in range(capture_count)]
         self.source_spinner = Spinner(
             text=f'Photo {max(0, min(capture_count - 1, int(layer.source))) + 1}',
-            values=values, size_hint=(1, 1), font_size=FONT_TINY)
+            values=values, size_hint=(1, 1))
+        ui_v2.style_spinner(self.source_spinner, height=28, font_size=9)
+        self.source_spinner.height = dp(28)
         self.source_spinner.bind(text=self.on_source_spinner)
         self._inspector['source_spinner'] = self.source_spinner
         source_row.add_widget(self.source_spinner)
         source_row.add_widget(_make_button(
-            'NEW', self.on_new_capture, color=screens.HOME_COLOR,
-            width=dp(48), height=dp(32), font_size=FONT_TINY))
+            'NEW', self.on_new_capture, width=dp(48), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         self.inspector_container.add_widget(source_row)
         for key, label, value in (
             ('crop_x', 'Crop X', f"{float(layer.crop.get('x', 0.5)):.2f}"),
@@ -2888,104 +3179,126 @@ class LayoutEditorScreen(screens.ColorScreen):
         ):
             self.inspector_container.add_widget(
                 self._inspector_field(label, key, value))
-        crop_row = self._row(height=dp(36))
+        crop_row = self._row(height=dp(32))
         crop_row.add_widget(_make_button(
-            'APPLY CROP', self.on_apply_crop, color=screens.CONFIRM_COLOR,
-            width=dp(96), height=dp(32), font_size=FONT_TINY))
+            'APPLY CROP', self.on_apply_crop, width=dp(96), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         crop_row.add_widget(_make_button(
-            'RESET', self.on_reset_crop, color=screens.HOME_COLOR,
-            width=dp(64), height=dp(32), font_size=FONT_TINY))
+            'RESET', self.on_reset_crop, width=dp(64), height=dp(28),
+            font_size=sp(8), font=ui_v2.FONT_MONO_MEDIUM))
         crop_row.add_widget(_make_button(
             'ZOOM -', lambda *_: self.adjust_crop_zoom(1 / 1.15),
-            color=screens.HOME_COLOR, width=dp(56), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(56), height=dp(28), font_size=sp(7.6),
+            font=ui_v2.FONT_MONO_MEDIUM))
         crop_row.add_widget(_make_button(
             'ZOOM +', lambda *_: self.adjust_crop_zoom(1.15),
-            color=screens.HOME_COLOR, width=dp(56), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(56), height=dp(28), font_size=sp(7.6),
+            font=ui_v2.FONT_MONO_MEDIUM))
         self.inspector_container.add_widget(crop_row)
-        self.inspector_container.add_widget(_make_button(
+        crop_mode = _make_button(
             'CROP MODE (drag to pan, wheel to zoom)', self.on_toggle_crop_mode,
-            color=screens.SHARE_COLOR, width=dp(200), height=dp(32),
-            font_size=FONT_TINY))
+            height=dp(28), font_size=sp(7.6), font=ui_v2.FONT_MONO)
+        crop_mode.size_hint_x = 1
+        self.inspector_container.add_widget(crop_mode)
 
     def _build_image_inspector(self, layer):
+        self.inspector_container.add_widget(_kicker('ARTWORK'))
         asset = self.model.document.assets.get(layer.asset) or {}
         filename = asset.get('filename') or layer.asset
         self._inspector['asset_label'] = _label(
-            f'Artwork: {_middle_shorten(filename, 30)}', height=dp(22),
-            font_size=FONT_TINY)
+            f'Artwork: {_middle_shorten(filename, 30)}', height=dp(20),
+            font_size=sp(8.2), color=MUTED_COLOR, font=ui_v2.FONT_MONO)
         self.inspector_container.add_widget(self._inspector['asset_label'])
-        row = self._row(height=dp(36))
+        row = self._row(height=dp(32))
         row.add_widget(_label('Fit', width=dp(28), size_hint=(None, 1),
-                              font_size=FONT_TINY))
+                              font_size=sp(7.8), color=FAINT_COLOR,
+                              font=ui_v2.FONT_MONO_MEDIUM))
         self.fit_spinner = Spinner(text=str(layer.fit),
                                    values=['contain', 'cover', 'stretch'],
-                                   size_hint=(1, 1), font_size=FONT_TINY)
+                                   size_hint=(1, 1))
+        ui_v2.style_spinner(self.fit_spinner, height=28, font_size=9)
+        self.fit_spinner.height = dp(28)
         self.fit_spinner.bind(text=self.on_image_fit_spinner)
         row.add_widget(self.fit_spinner)
         self.inspector_container.add_widget(row)
         self.inspector_container.add_widget(_make_button(
             'REPLACE ARTWORK', lambda *_: self.on_replace_image(),
-            color=screens.SHARE_COLOR, width=dp(140), height=dp(32),
-            font_size=FONT_TINY))
+            width=dp(140), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM))
 
     def _build_text_inspector(self, layer):
-        content_row = self._row(height=dp(66))
+        self.inspector_container.add_widget(_kicker('TEXT'))
+        content_row = self._row(height=dp(58))
         self.text_content_input = _text_input(
-            self, text=layer.text or '', height=dp(60), multiline=True)
+            self, text=layer.text or '', height=dp(54), multiline=True)
         content_row.add_widget(self.text_content_input)
         self.inspector_container.add_widget(content_row)
-        font_row = self._row(height=dp(36))
+        font_row = self._row(height=dp(32))
         font_row.add_widget(_label('Font', width=dp(28), size_hint=(None, 1),
-                                   font_size=FONT_TINY))
+                                   font_size=sp(7.8), color=FAINT_COLOR,
+                                   font=ui_v2.FONT_MONO_MEDIUM))
         self.font_spinner = Spinner(text=str(layer.font), values=self._font_names(),
-                                    size_hint=(1, 1), font_size=FONT_TINY)
+                                    size_hint=(1, 1))
+        ui_v2.style_spinner(self.font_spinner, height=28, font_size=9)
+        self.font_spinner.height = dp(28)
         font_row.add_widget(self.font_spinner)
         self.inspector_container.add_widget(font_row)
-        size_row = self._row(height=dp(36))
+        size_row = self._row(height=dp(32))
         size_row.add_widget(_label('Size', width=dp(28), size_hint=(None, 1),
-                                   font_size=FONT_TINY))
+                                   font_size=sp(7.8), color=FAINT_COLOR,
+                                   font=ui_v2.FONT_MONO_MEDIUM))
         self._inspector['font_size'] = _text_input(
-            self, text=f'{int(layer.font_size)}', width=dp(52), height=dp(32))
+            self, text=f'{int(layer.font_size)}', width=dp(52), height=dp(28))
         size_row.add_widget(self._inspector['font_size'])
         size_row.add_widget(_label('Color', width=dp(34), size_hint=(None, 1),
-                                   font_size=FONT_TINY))
+                                   font_size=sp(7.8), color=FAINT_COLOR,
+                                   font=ui_v2.FONT_MONO_MEDIUM))
         self._inspector['color'] = _text_input(
-            self, text=str(layer.color), width=dp(72), height=dp(32))
+            self, text=str(layer.color), width=dp(72), height=dp(28))
         size_row.add_widget(self._inspector['color'])
         self.inspector_container.add_widget(size_row)
-        line_row = self._row(height=dp(36))
+        line_row = self._row(height=dp(32))
         line_row.add_widget(_label('Line spacing', width=dp(74),
-                                   size_hint=(None, 1), font_size=FONT_TINY))
+                                   size_hint=(None, 1), font_size=sp(7.8),
+                                   color=FAINT_COLOR,
+                                   font=ui_v2.FONT_MONO_MEDIUM))
         self._inspector['line_spacing'] = _text_input(
             self, text=f'{float(layer.line_spacing):.2f}', width=dp(60),
-            height=dp(32))
+            height=dp(28))
         line_row.add_widget(self._inspector['line_spacing'])
         self.inspector_container.add_widget(line_row)
-        align_row = self._row(height=dp(36))
+        align_row = self._row(height=dp(32))
         align_row.add_widget(_label('Align', width=dp(32), size_hint=(None, 1),
-                                    font_size=FONT_TINY))
+                                    font_size=sp(7.8), color=FAINT_COLOR,
+                                    font=ui_v2.FONT_MONO_MEDIUM))
         self.align_spinner = Spinner(text=str(layer.align),
                                      values=['left', 'center', 'right'],
-                                     size_hint=(1, 1), font_size=FONT_TINY)
+                                     size_hint=(1, 1))
+        ui_v2.style_spinner(self.align_spinner, height=28, font_size=9)
+        self.align_spinner.height = dp(28)
         align_row.add_widget(self.align_spinner)
         self.inspector_container.add_widget(align_row)
-        style_row = self._row(height=dp(36))
+        style_row = self._row(height=dp(32))
         self.bold_button = _make_button(
             'BOLD', lambda *_: self._toggle_text_style('bold'),
-            color=screens.CONFIRM_COLOR if layer.bold else screens.HOME_COLOR,
-            width=dp(64), height=dp(32), font_size=FONT_TINY)
+            width=dp(64), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
+        if layer.bold:
+            _style_button(self.bold_button, fill=ui_v2.INK, line=ui_v2.INK,
+                          text_color=ui_v2.PAPER)
         style_row.add_widget(self.bold_button)
         self.italic_button = _make_button(
             'ITALIC', lambda *_: self._toggle_text_style('italic'),
-            color=screens.CONFIRM_COLOR if layer.italic else screens.HOME_COLOR,
-            width=dp(64), height=dp(32), font_size=FONT_TINY)
+            width=dp(64), height=dp(28), font_size=sp(8),
+            font=ui_v2.FONT_MONO_MEDIUM)
+        if layer.italic:
+            _style_button(self.italic_button, fill=ui_v2.INK, line=ui_v2.INK,
+                          text_color=ui_v2.PAPER)
         style_row.add_widget(self.italic_button)
         self.inspector_container.add_widget(style_row)
         self.inspector_container.add_widget(_make_button(
-            'APPLY TEXT', self.on_apply_text, color=screens.CONFIRM_COLOR,
-            width=dp(120), height=dp(32), font_size=FONT_TINY))
+            'APPLY TEXT', self.on_apply_text, width=dp(120), height=dp(28),
+            font_size=sp(8.4)))
 
     @staticmethod
     def _font_names():
@@ -3322,17 +3635,26 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.layer_panel.rebuild()
         primary = self._primary_layer()
         selected = self.model.selected_layers()
+        type_names = {'photo': 'PHOTO AREA', 'image': 'IMAGE', 'text': 'TEXT'}
         if primary is None:
-            self.selection_label.text = 'No layer selected'
+            self.selection_label.text = 'NO LAYER SELECTED'
+            self.selection_meta_label.text = ''
             self.layer_name_input.text = ''
         elif len(selected) > 1:
-            self.selection_label.text = f'{len(selected)} layers selected \u00b7 arrange'
+            self.selection_label.text = f'{len(selected)} LAYERS SELECTED'
+            self.selection_meta_label.text = 'ARRANGE \u00b7 ALIGN \u00b7 DISTRIBUTE'
             self.layer_name_input.text = primary.name
         else:
-            self.selection_label.text = (
-                f'{primary.type.upper()} \u00b7 '
-                f'{_middle_shorten(primary.name, 24)}'
-                + (' (locked; unlock in Layers)' if primary.locked else ''))
+            self.selection_label.text = primary.name.upper()
+            order = [layer.id for layer in self.model.layers]
+            try:
+                position = order.index(primary.id) + 1
+            except ValueError:
+                position = 0
+            self.selection_meta_label.text = (
+                f"{type_names.get(primary.type, primary.type.upper())}  \u00b7  "
+                f"LAYER {position} OF {len(order)}"
+                + ('  \u00b7  LOCKED' if primary.locked else ''))
             self.layer_name_input.text = primary.name
         self._refresh_inspector()
         self._refresh_state()
@@ -3348,6 +3670,10 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.state_label.text = (
             f"{summary['filename'] or 'unsaved'}"
             f"{' *' if summary['dirty'] else ''}")
+        if hasattr(self, 'toolbar_title_label'):
+            self.toolbar_title_label.text = (
+                f"{summary['filename'] or 'unsaved layout'}"
+                f"{'  *' if summary['dirty'] else ''}")
         self.page_info_label.text = (
             f"Page {page['width']}\u00d7{page['height']} px")
         self.layer_count_label.text = (
@@ -3366,11 +3692,14 @@ class LayoutEditorScreen(screens.ColorScreen):
                                   else 'DUP H OFF')
         self.dup_v_button.text = ('DUP V ON' if options.get('duplicate_vertical')
                                   else 'DUP V OFF')
+        _set_toggle_style(self.dup_h_button,
+                          bool(options.get('duplicate_horizontal')))
+        _set_toggle_style(self.dup_v_button,
+                          bool(options.get('duplicate_vertical')))
         self.peek_button.text = (
             'PEEK ON' if not summary['foreground_visible'] else 'FG PEEK')
-        self.peek_button.background_color = (
-            screens.CONFIRM_COLOR if not summary['foreground_visible']
-            else screens.HOME_COLOR)
+        _set_toggle_style(self.peek_button,
+                          not summary['foreground_visible'])
 
     # -- misc helpers used by the canvas -----------------------------------
 
@@ -3387,7 +3716,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             return (1, 1)
 
     def set_status(self, message, error=False):
-        color = _tint(ERROR_COLOR) if error else _tint(ACCENT_COLOR)
+        color = _tint(ERROR_COLOR) if error else _tint(MUTED_COLOR)
         self.status_label.color = color
         self.status_label.text = str(message)
         screens.Logger.info('LayoutEditorScreen: %s', message)
@@ -3398,3 +3727,4 @@ class LayoutEditorScreen(screens.ColorScreen):
     def _clear_status(self, _dt):
         self._status_clock = None
         self.status_label.text = 'Ready'
+        self.status_label.color = _tint(MUTED_COLOR)

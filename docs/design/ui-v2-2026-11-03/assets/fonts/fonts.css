@@ -1,0 +1,89 @@
+/* InfiBooth v2 mockups — vendored OFL webfonts (static TrueType, not variable).
+ *
+ * Link from a page in docs/design/ui-v2-2026-11-03/screens-src/:
+ *   <link rel="stylesheet" href="../assets/fonts/fonts.css">
+ *
+ * Family / weight map:
+ *   "Barlow Condensed" 400 500 600 700
+ *   "Barlow"           400 500 600
+ *   "IBM Plex Mono"    400 500 600
+ *
+ * font-display:block so a screenshot can never silently capture fallback type
+ * if a font were still loading. Licenses: ./licenses/*.txt (SIL OFL 1.1).
+ */
+
+/* Barlow Condensed — display / headlines */
+@font-face {
+  font-family: "Barlow Condensed";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("BarlowCondensed-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Barlow Condensed";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("BarlowCondensed-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Barlow Condensed";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("BarlowCondensed-SemiBold.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Barlow Condensed";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("BarlowCondensed-Bold.ttf") format("truetype");
+}
+
+/* Barlow — UI text */
+@font-face {
+  font-family: "Barlow";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("Barlow-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Barlow";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("Barlow-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Barlow";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("Barlow-SemiBold.ttf") format("truetype");
+}
+
+/* IBM Plex Mono — data / timers / captions */
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("IBMPlexMono-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("IBMPlexMono-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("IBMPlexMono-SemiBold.ttf") format("truetype");
+}

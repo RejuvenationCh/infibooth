@@ -8,11 +8,43 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
+from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.window import Window
 
 from libs.operator_check_mode import FakeOperatorCamera, _prepare_layout
+from libs import app_paths
+
+
+def _prefer_production_frame(app):
+    """Use the real Halloween frame when available; it contains no personal photos."""
+    source = (Path.home() / 'Library' / 'Application Support' / 'PhotoBooth' /
+              'templates' / 'Halloween_Twisted_Grin.json')
+    if not source.is_file():
+        return None
+    try:
+        target = Path(app_paths.templates_dir()) / source.name
+        if not target.is_file():
+            shutil.copy2(source, target)
+        active_id = app.event_store.get_active_event_id()
+        event = app.event_store.get_event(active_id)
+        settings = dict(event.get('settings') or {})
+        settings['templates'] = [source.name]
+        settings.setdefault('countdown_first', 5)
+        settings.setdefault('countdown_next', 5)
+        event['settings'] = settings
+        event['name'] = 'Halloween 2026 - Twisted Grin'
+        app.event_store.save_event(event)
+        app.refresh_active_event()
+        app.reload_layouts()
+        for index, template in enumerate(app.print_formats):
+            if os.path.basename(str(template.get_filename())) == source.name:
+                return source.name, index
+    except Exception:
+        return None
+    return None
 
 
 def run_operator_screenshots(app, output_dir):
@@ -24,11 +56,18 @@ def run_operator_screenshots(app, output_dir):
     app._camera_init_error = None
     app._camera_settings_error = None
     app._camera_settings = None
-    filename, index = _prepare_layout(app)
+    frame_info = _prefer_production_frame(app)
+    filename, index = frame_info if frame_info else _prepare_layout(app)
     results['layout_filename'] = filename
     app.transition_to('operator_workspace')
     screen = app.sm.get_screen('operator_workspace')
+    # Screenshot mode must start from a clean Capture state, never a session
+    # left behind by an earlier check run in the same data root.
+    from libs.operator_capture import OperatorCaptureController
+    app._active_session = None
+    screen.controller = OperatorCaptureController(app, Clock)
     screen._capture_view._refresh_options()
+    screen._capture_view._refresh()
     sizes = [(1280, 800), (1024, 700)]
     state = {'index': 0}
 
