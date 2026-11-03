@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InfiBooth — Capture mockup</title>
+<style>
+@font-face{font-family:'Manrope';src:url('assets/Manrope-Variable.woff2') format('woff2');font-weight:200 800;font-display:swap}
+@font-face{font-family:'Fraunces';src:url('assets/Fraunces-Variable.woff2') format('woff2');font-weight:100 900;font-display:swap}
+:root{
+  --bg:#0b0e0c; --panel:#111712; --panel-2:#151c16; --panel-3:#1b241c;
+  --line:rgba(242,233,218,.10); --line-strong:rgba(242,233,218,.18);
+  --paper:#f2e9db; --paper-dim:#cbbfab; --muted:#978c7a; --muted-2:#6d675a;
+  --amber:#e9b05c; --amber-2:#f3c57d; --amber-soft:rgba(233,176,92,.12);
+  --green:#9bb894; --green-soft:rgba(155,184,148,.12); --red:#cf6b55;
+  --ink:#19150e; --r:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#080a08;color:var(--paper);font-family:Manrope,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{display:flex;justify-content:center;align-items:center;min-height:100vh}
+.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.app{width:1280px;height:800px;display:flex;background:
+  radial-gradient(1000px 600px at 60% 0%,rgba(73,94,65,.16),transparent 60%),
+  radial-gradient(800px 500px at 95% 100%,rgba(233,176,92,.06),transparent 60%),
+  var(--bg);
+  overflow:hidden}
+.rail{width:78px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:18px 9px 14px;gap:18px;background:rgba(8,11,9,.45)}
+.rail-logo{width:38px;height:38px;border-radius:11px;background:var(--amber);color:var(--ink);display:flex;align-items:center;justify-content:center;font-family:Fraunces,serif;font-size:22px;font-weight:600;letter-spacing:-.8px;box-shadow:0 5px 18px rgba(233,176,92,.18)}
+.rail nav{display:flex;flex-direction:column;gap:5px;width:100%}
+.rail-item{appearance:none;border:0;background:transparent;color:var(--muted);height:57px;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font:600 9.5px/1 Manrope;letter-spacing:.02em;cursor:default;position:relative}
+.rail-item .icon{width:20px;height:20px}
+.rail-item.active{background:var(--amber-soft);color:var(--amber-2)}
+.rail-item.active:before{content:'';position:absolute;left:-9px;top:13px;bottom:13px;width:2px;border-radius:2px;background:var(--amber)}
+.rail-foot{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:10px}
+.rail-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(155,184,148,.09)}
+.rail-cam{font:600 8.5px/1.2 Manrope;color:var(--muted-2);text-align:center;letter-spacing:.03em}
+.workspace{flex:1;min-width:0;display:flex;flex-direction:column;padding:18px 22px 13px;gap:12px}
+.topbar{height:40px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:baseline;gap:10px;min-width:0}
+.wordmark{font-family:Fraunces,serif;font-size:28px;font-weight:500;letter-spacing:-.8px;line-height:1}
+.wordmark em{font-style:normal;color:var(--amber)}
+.crumb{font:600 9px/1 Manrope;letter-spacing:.15em;text-transform:uppercase;color:var(--muted-2);padding-left:3px}
+.top-right{display:flex;align-items:center;gap:10px}
+.status-pill{height:30px;padding:0 11px;border:1px solid var(--line);border-radius:999px;background:rgba(155,184,148,.055);display:flex;align-items:center;gap:7px;font:600 10.5px/1 Manrope;color:#c3d9bb;white-space:nowrap}
+.status-pill .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+.clock{font:500 10.5px/1 Manrope;color:var(--muted-2);letter-spacing:.02em;padding:0 3px}
+.ghost-btn{height:30px;border:1px solid var(--line);border-radius:8px;background:rgba(242,233,218,.025);color:var(--paper-dim);font:600 10.5px/1 Manrope;display:flex;align-items:center;gap:7px;padding:0 10px;cursor:default}
+.ghost-btn .icon{width:14px;height:14px}
+.setup{display:grid;grid-template-columns:1.12fr 1.24fr 1fr;gap:9px;flex:none}
+.setting{min-width:0;height:76px;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,rgba(242,233,218,.028),rgba(242,233,218,.012));display:flex;align-items:center;gap:11px;padding:0 13px;color:var(--paper);text-align:left;cursor:default;position:relative;overflow:hidden}
+.setting:hover{border-color:var(--line-strong)}
+.setting .icon{color:var(--muted);width:18px;height:18px}
+.setting-copy{min-width:0;display:flex;flex-direction:column;gap:5px;flex:1}
+.setting-label{font:700 8.5px/1 Manrope;letter-spacing:.16em;text-transform:uppercase;color:var(--muted-2)}
+.setting-value{font:600 13.5px/1.15 Manrope;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--paper)}
+.setting-sub{font:500 9.5px/1.2 Manrope;color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chev{color:var(--muted-2);width:14px;height:14px;flex:none}
+.mini-frame{width:27px;height:43px;border-radius:3px;background:#f4ecdf;border:1px solid rgba(0,0,0,.16);flex:none;position:relative;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.24)}
+.mini-frame:before{content:'';position:absolute;left:3px;right:3px;top:3px;height:10px;background:#27352b;border-radius:1px}
+.mini-frame:after{content:'';position:absolute;left:3px;right:3px;top:15px;bottom:5px;background:linear-gradient(#c9b19a,#8d7966);border-radius:1px;border:1px solid rgba(93,69,47,.34)}
+.mode-wrap{display:flex;flex-direction:column;gap:6px;flex:1;min-width:0}
+.segmented{display:flex;height:26px;border:1px solid var(--line);border-radius:6px;background:#0c100d;padding:2px;gap:2px}
+.seg{appearance:none;border:0;border-radius:4px;background:transparent;color:var(--muted);font:700 9.5px/1 Manrope;padding:0 12px;cursor:default}
+.seg.active{background:var(--amber);color:var(--ink)}
+.mode-note{font:500 9.5px/1.2 Manrope;color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stage{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 314px;gap:12px}
+.preview{min-width:0;min-height:0;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.16)}
+.preview-top{height:39px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid var(--line);background:rgba(7,10,8,.26)}
+.live{display:flex;align-items:center;gap:8px;min-width:0}
+.live-dot{width:6px;height:6px;border-radius:50%;background:var(--red);box-shadow:0 0 0 4px rgba(207,107,85,.10);flex:none}
+.live-label{font:800 8.5px/1 Manrope;letter-spacing:.16em;color:#e6b0a3}
+.cam-name{font:600 11px/1 Manrope;color:var(--paper-dim);padding-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.exposure{font:600 9.5px/1 Manrope;color:var(--muted-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.exposure b{color:var(--muted);font-weight:600}
+.preview-image{flex:1;min-height:0;position:relative;overflow:hidden;background:#101612}
+.preview-image img{width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.06);filter:saturate(.68) contrast(1.04) brightness(.72)}
+.preview-image:after{content:'';position:absolute;inset:0;background:
+  linear-gradient(180deg,rgba(5,8,6,.35),transparent 25%,transparent 65%,rgba(5,8,6,.48)),
+  radial-gradient(70% 70% at 50% 50%,transparent 45%,rgba(4,7,5,.5) 100%)}
+.focus{position:absolute;z-index:2;left:50%;top:47%;width:154px;height:192px;transform:translate(-50%,-50%);opacity:.72}
+.focus i{position:absolute;width:15px;height:15px;border-color:rgba(242,233,218,.55);border-style:solid;border-width:0}
+.focus i:nth-child(1){left:0;top:0;border-left-width:1px;border-top-width:1px}
+.focus i:nth-child(2){right:0;top:0;border-right-width:1px;border-top-width:1px}
+.focus i:nth-child(3){left:0;bottom:0;border-left-width:1px;border-bottom-width:1px}
+.focus i:nth-child(4){right:0;bottom:0;border-right-width:1px;border-bottom-width:1px}
+.feed-note{position:absolute;z-index:2;left:14px;bottom:14px;display:flex;align-items:center;gap:7px;font:600 9px/1 Manrope;letter-spacing:.08em;color:rgba(242,233,218,.66)}
+.feed-note .icon{width:13px;height:13px;color:rgba(242,233,218,.5)}
+.feed-res{position:absolute;z-index:2;right:14px;bottom:14px;font:600 9px/1 Manrope;letter-spacing:.08em;color:rgba(242,233,218,.45)}
+.filmstrip{flex:none;height:105px;border-top:1px solid var(--line);background:linear-gradient(180deg,rgba(242,233,218,.018),transparent);padding:9px 13px 10px;display:flex;flex-direction:column;gap:7px}
+.strip-head{display:flex;align-items:center;gap:8px;font:600 9px/1 Manrope;color:var(--muted-2);letter-spacing:.03em}
+.strip-head .strip-title{font:700 8px/1 Manrope;letter-spacing:.15em;text-transform:uppercase;color:var(--muted-2)}
+.strip-head .strip-count{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.strip-head .strip-mode{color:var(--muted-2);font-weight:500}
+.shots{display:flex;gap:7px;flex:1;min-height:0}
+.shot{flex:1;min-width:0;border:1px solid var(--line);border-radius:6px;background:#0c100d;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.shot.selected{border-color:rgba(233,176,92,.55);background:linear-gradient(180deg,rgba(233,176,92,.07),rgba(233,176,92,.02))}
+.shot .num{position:absolute;left:7px;top:6px;font:700 8px/1 Manrope;color:var(--muted-2);font-variant-numeric:tabular-nums}
+.shot .empty-ico{width:22px;height:22px;color:var(--muted-2);opacity:.6}
+.shot .shot-state{position:absolute;right:6px;bottom:5px;font:600 8px/1 Manrope;color:var(--muted-2);letter-spacing:.02em}
+.shot.selected .shot-state{color:var(--amber)}
+.session{min-height:0;border:1px solid var(--line);border-radius:var(--r);background:
+  linear-gradient(160deg,rgba(233,176,92,.035),transparent 42%),var(--panel);padding:19px 18px 14px;display:flex;flex-direction:column;gap:0;box-shadow:0 18px 50px rgba(0,0,0,.16);overflow:hidden}
+.session-overline{display:flex;justify-content:space-between;align-items:center;font:700 8px/1 Manrope;letter-spacing:.16em;text-transform:uppercase;color:var(--muted-2)}
+.session-overline .ready{display:flex;align-items:center;gap:5px;color:var(--green);letter-spacing:.06em;text-transform:none;font:600 9px/1 Manrope}
+.session-overline .ready i{width:5px;height:5px;border-radius:50%;background:var(--green)}
+.session-title{font-family:Fraunces,serif;font-weight:500;font-size:27px;line-height:1.08;letter-spacing:-.5px;margin:14px 0 6px;color:var(--paper)}
+.session-title span{color:var(--amber)}
+.session-meta{font:500 10px/1.4 Manrope;color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.progress{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-top:21px}
+.progress-num{font-family:Fraunces,serif;font-size:35px;line-height:.9;font-weight:500;color:var(--paper);font-variant-numeric:tabular-nums;white-space:nowrap}
+.progress-num em{font-family:Manrope;font-size:13px;font-style:normal;font-weight:600;color:var(--muted-2);letter-spacing:.01em}
+.progress-bars{display:flex;gap:4px;flex:1;max-width:128px;padding-bottom:4px}
+.progress-bars i{height:3px;flex:1;border-radius:2px;background:rgba(242,233,218,.12)}
+.progress-bars i:first-child{background:rgba(233,176,92,.28)}
+.instruction{font:500 10.5px/1.5 Manrope;color:var(--muted);margin:12px 0 18px;max-width:225px}
+.btn{appearance:none;border:0;width:100%;height:49px;border-radius:9px;display:flex;align-items:center;justify-content:center;gap:9px;font:700 12px/1 Manrope;cursor:default;transition:none}
+.btn .icon{width:17px;height:17px}
+.btn-primary{background:var(--amber);color:var(--ink);box-shadow:0 6px 20px rgba(233,176,92,.16)}
+.btn-primary:hover{background:var(--amber-2)}
+.btn-primary kbd{font:600 8.5px/1 Manrope;color:rgba(25,21,14,.62);border:1px solid rgba(25,21,14,.22);border-radius:4px;padding:4px 5px;margin-left:2px;letter-spacing:.04em}
+.btn-quiet{height:37px;margin-top:7px;background:transparent;color:var(--muted);font-weight:600;justify-content:space-between;padding:0 8px;border:1px solid transparent;border-radius:7px}
+.btn-quiet:hover{background:rgba(242,233,218,.035);border-color:var(--line)}
+.btn-quiet kbd{font:600 8px/1 Manrope;color:var(--muted-2);border:1px solid var(--line);border-radius:4px;padding:4px 5px}
+.btn-quiet:disabled{color:var(--muted-2);opacity:.58}
+.session-spacer{flex:1;min-height:12px}
+.proof{border-top:1px solid var(--line);padding-top:12px}
+.proof-label{font:700 8px/1 Manrope;letter-spacing:.15em;text-transform:uppercase;color:var(--muted-2);margin-bottom:9px}
+.proof-row{display:flex;align-items:center;gap:10px;min-width:0}
+.proof-thumb{width:34px;height:53px;flex:none;background:#f4ecdf;border-radius:2px;position:relative;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+.proof-thumb:before{content:'';position:absolute;left:3px;right:3px;top:3px;height:13px;background:#2e3a30}
+.proof-thumb:after{content:'';position:absolute;left:3px;right:3px;top:19px;bottom:5px;background:linear-gradient(#b99f88,#75604e);border:1px solid rgba(80,58,40,.35)}
+.proof-copy{min-width:0;flex:1}
+.proof-title{font:600 10.5px/1.2 Manrope;color:var(--paper-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proof-sub{font:500 8.5px/1.2 Manrope;color:var(--muted-2);margin-top:4px}
+.proof-link{border:0;background:transparent;padding:0;margin-top:5px;font:600 9px/1 Manrope;color:var(--amber);cursor:default}
+.proof-link:hover{color:var(--amber-2)}
+.session-foot{display:flex;align-items:center;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font:500 8.5px/1.2 Manrope;color:var(--muted-2)}
+.session-foot .icon{width:12px;height:12px;color:var(--green)}
+.session-foot .save{margin-left:auto;color:var(--muted-2);white-space:nowrap}
+.statusbar{flex:none;height:23px;display:flex;align-items:center;justify-content:space-between;gap:16px;font:500 9px/1 Manrope;color:var(--muted-2);padding:0 2px}
+.status-left{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status-left .sep{color:#4f4a40}
+.status-left .status-dot{width:5px;height:5px;border-radius:50%;background:var(--green);flex:none}
+.shortcuts{display:flex;align-items:center;gap:12px;white-space:nowrap}
+.shortcuts span{display:flex;align-items:center;gap:5px}
+.shortcuts kbd{font:600 8px/1 Manrope;color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:3px 4px;background:rgba(242,233,218,.025)}
+
+@media (max-width:1100px){
+  .app{width:1024px;height:700px}
+  .rail{width:64px;padding:14px 7px 11px;gap:14px}
+  .rail-logo{width:34px;height:34px;border-radius:9px;font-size:20px}
+  .rail-item{height:51px;font-size:8.5px;gap:4px}
+  .rail-item .icon{width:18px;height:18px}
+  .rail-item.active:before{left:-7px;top:11px;bottom:11px}
+  .workspace{padding:13px 15px 10px;gap:9px}
+  .topbar{height:36px}
+  .wordmark{font-size:24px}
+  .crumb{font-size:8px}
+  .status-pill{height:27px;font-size:9.5px;padding:0 9px}
+  .clock{display:none}
+  .ghost-btn{height:27px;font-size:9.5px;padding:0 8px}
+  .setup{grid-template-columns:1.12fr 1.2fr .95fr;gap:7px}
+  .setting{height:68px;padding:0 10px;gap:8px;border-radius:8px}
+  .setting .icon{width:16px;height:16px}
+  .setting-value{font-size:12px}
+  .setting-label{font-size:7.5px}
+  .setting-sub{font-size:8.5px}
+  .mini-frame{width:23px;height:37px}
+  .segmented{height:23px}
+  .seg{font-size:8.5px;padding:0 9px}
+  .mode-note{font-size:8.5px}
+  .stage{grid-template-columns:minmax(0,1fr) 282px;gap:9px}
+  .preview-top{height:34px;padding:0 11px}
+  .exposure{font-size:8.5px}
+  .filmstrip{height:91px;padding:7px 10px 8px;gap:5px}
+  .strip-head{font-size:8px}
+  .shot .num{left:6px;top:5px}
+  .session{padding:15px 14px 11px}
+  .session-title{font-size:23px;margin-top:11px}
+  .session-meta{font-size:9px}
+  .progress{margin-top:16px}
+  .progress-num{font-size:31px}
+  .instruction{font-size:9.5px;margin:9px 0 14px;max-width:205px}
+  .btn{height:44px;font-size:11px}
+  .btn-quiet{height:33px;font-size:10px}
+  .proof-thumb{width:29px;height:45px}
+  .proof-title{font-size:9.5px}
+  .proof-sub{font-size:8px}
+  .proof-link{font-size:8.5px}
+  .session-foot{font-size:8px;margin-top:9px;padding-top:8px}
+  .statusbar{height:20px;font-size:8px}
+  .shortcuts{gap:8px}
+  .shortcuts kbd{font-size:7px;padding:2px 3px}
+  .feed-note,.feed-res{font-size:8px;bottom:10px}
+  .feed-note{left:10px}.feed-res{right:10px}
+  .focus{width:130px;height:162px}
+}
+.shot .shot-photo{position:absolute;inset:0;background:url('assets/preview-bokeh.jpg') center/cover;opacity:.78;filter:saturate(.8) contrast(.95)}
+.shot .shot-photo:after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,rgba(7,10,8,.05),rgba(7,10,8,.38))}
+.shot.selected .shot-photo{opacity:.95;filter:saturate(1) contrast(1)}
+.shot .num,.shot .shot-state{z-index:2}
+.is-review .focus{display:none}
+.is-review .preview-image img{filter:saturate(.95) contrast(1.02)}
+.is-review .feed-note,.is-review .feed-res{color:rgba(242,233,218,.55)}
+.shot.reviewed{border-color:rgba(155,184,148,.35)}
+.shot.reviewed.selected{border-color:var(--amber);box-shadow:0 0 0 1px rgba(233,176,92,.2)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-aperture" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v6M21 12h-6M12 21v-6M3 12h6M5.6 5.6l4.2 4.2M18.4 18.4l-4.2-4.2M18.4 5.6l-4.2 4.2M5.6 18.4l4.2-4.2"/></symbol>
+  <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 3.5v17M16 3.5v17M3.5 8h17M3.5 16h17"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17"/><path d="M7.5 13h2M12 13h2M16.5 13h.1M7.5 16.5h2M12 16.5h2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2h9v10.5a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 3.5 19V6.5z"/><path d="M3.5 9h17"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3l1.4-2h7.2l1.4 2h3a1 1 0 0 1 1 1v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 1.7-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2.4v-.09A1.7 1.7 0 0 0 11.7 18.3a1.7 1.7 0 0 0-1.88.34l-.06.06-1.7-1.7.06-.06A1.7 1.7 0 0 0 8.46 15a1.7 1.7 0 0 0-1.56-1.03H6.8v-2.4h.1A1.7 1.7 0 0 0 8.46 10.5a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.7-1.7.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 12.73 5.7V5.6h2.4v.1a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06 1.7 1.7-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.56 1.03h.1v2.4h-.1A1.7 1.7 0 0 0 19.4 15z"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.8v12.4L19 12 8 5.8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2.35 5.65"/><path d="M4 5v6h6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.4"/><path d="M3.5 16l4.5-4 3 2.5 3.5-3 6 5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3.5H3.5V8M16 3.5h4.5V8M8 20.5H3.5V16M16 20.5h4.5V16"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="rail">
+    <div class="rail-logo">ib</div>
+    <nav>
+      <button class="rail-item active"><svg class="icon"><use href="#i-aperture"/></svg><span>Capture</span></button>
+      <button class="rail-item"><svg class="icon"><use href="#i-frame"/></svg><span>Frames</span></button>
+      <button class="rail-item"><svg class="icon"><use href="#i-calendar"/></svg><span>Events</span></button>
+      <button class="rail-item"><svg class="icon"><use href="#i-folder"/></svg><span>Sessions</span></button>
+      <button class="rail-item"><svg class="icon"><use href="#i-camera"/></svg><span>Camera</span></button>
+    </nav>
+    <div class="rail-foot"><span class="rail-dot"></span><span class="rail-cam">ZV-E10<br>ready</span></div>
+  </aside>
+
+  <main class="workspace">
+    <header class="topbar">
+      <div class="brand"><span class="wordmark">Infi<em>Booth</em></span><span class="crumb">Capture</span></div>
+      <div class="top-right">
+        <span class="status-pill"><span class="dot"></span>Camera ready</span>
+        <span class="clock">Sat 31 Oct · 14:32</span>
+        <button class="ghost-btn"><svg class="icon"><use href="#i-photos"/></svg>Open photos</button>
+      </div>
+    </header>
+
+    <section class="setup">
+      <button class="setting">
+        <svg class="icon"><use href="#i-calendar"/></svg>
+        <span class="setting-copy"><span class="setting-label">Event</span><span class="setting-value">Halloween 2026 · Twisted Grin</span></span>
+        <svg class="icon chev"><use href="#i-chev"/></svg>
+      </button>
+      <button class="setting">
+        <span class="mini-frame"></span>
+        <span class="setting-copy"><span class="setting-label">Frame</span><span class="setting-value">Twisted Grin — background</span><span class="setting-sub">3 photos · vertical</span></span>
+        <svg class="icon chev"><use href="#i-chev"/></svg>
+      </button>
+      <div class="setting">
+        <div class="mode-wrap"><span class="setting-label">Capture mode</span><div class="segmented"><button class="seg active">Auto</button><button class="seg">Manual</button></div><span class="mode-note">3 photos · 3s countdown</span></div>
+      </div>
+    </section>
+
+    <section class="stage">
+      <article class="preview">
+        <div class="preview-top">
+          <div class="live"><span class="live-dot"></span><span class="live-label">LIVE</span><span class="cam-name">Sony ZV-E10 (Control)</span></div>
+          <div class="exposure"><b>1/125</b> · f/4.5 · ISO 800</div>
+        </div>
+        <div class="preview-image">
+          <img src="assets/preview-bokeh.jpg" alt="">
+          <div class="focus"><i></i><i></i><i></i><i></i></div>
+          <div class="feed-note"><svg class="icon"><use href="#i-camera"/></svg>Camera feed</div>
+          <div class="feed-res">1920 × 1080</div>
+        </div>
+        <div class="filmstrip">
+          <div class="strip-head"><span class="strip-title">Photographs</span><span class="strip-mode">Auto advance</span><span class="strip-count">0 / 3</span></div>
+          <div class="shots">
+            <div class="shot selected"><span class="num">01</span><svg class="icon empty-ico"><use href="#i-camera"/></svg><span class="shot-state">Ready</span></div>
+            <div class="shot"><span class="num">02</span><svg class="icon empty-ico"><use href="#i-camera"/></svg><span class="shot-state">Waiting</span></div>
+            <div class="shot"><span class="num">03</span><svg class="icon empty-ico"><use href="#i-camera"/></svg><span class="shot-state">Waiting</span></div>
+          </div>
+        </div>
+      </article>
+
+      <aside class="session">
+        <div class="session-overline"><span>Current session</span><span class="ready"><i></i>Ready</span></div>
+        <h1 class="session-title">Ready when<br>you are.</h1>
+        <div class="session-meta">Session 013 · Halloween 2026</div>
+        <div class="progress"><div class="progress-num">0 <em>/ 3</em></div><div class="progress-bars"><i></i><i></i><i></i></div></div>
+        <p class="instruction">One press takes three photos with a short countdown. Review them here, then finish the session.</p>
+        <button class="btn btn-primary"><svg class="icon"><use href="#i-play"/></svg>Start sequence <kbd>SPACE</kbd></button>
+        <button class="btn btn-quiet" disabled><span><svg class="icon" style="width:15px;height:15px;vertical-align:-3px;margin-right:5px"><use href="#i-rotate"/></svg>Retake selected</span><kbd>R</kbd></button>
+        <div class="session-spacer"></div>
+        <div class="proof">
+          <div class="proof-label">Frame proof</div>
+          <div class="proof-row"><div class="proof-thumb"></div><div class="proof-copy"><div class="proof-title">Twisted Grin — background</div><div class="proof-sub">3 photos · 600 × 1800</div><button class="proof-link">Edit frame</button></div></div>
+        </div>
+        <div class="session-foot"><svg class="icon"><use href="#i-check"/></svg>Ready to capture<span class="save">Last save 14:31</span></div>
+      </aside>
+    </section>
+
+    <footer class="statusbar">
+      <div class="status-left"><span class="status-dot"></span>Camera connected<span class="sep">·</span>3 photos per session<span class="sep">·</span>Frame remembered for this event<span class="sep">·</span><span>Sharing available after save</span></div>
+      <div class="shortcuts"><span><kbd>Space</kbd>Start</span><span><kbd>R</kbd>Retake</span><span><kbd>F</kbd>Finish</span><span><kbd>⌘,</kbd>Settings</span></div>
+    </footer>
+  </main>
+</div>
+<script>
+(function(){
+  if (new URLSearchParams(location.search).get('state') !== 'review') return;
+  document.body.classList.add('is-review');
+  document.querySelector('.session-title').innerHTML = 'Review your<br>shots.';
+  document.querySelector('.session-meta').textContent = 'Session 013 · 3 photos captured';
+  document.querySelector('.ready').innerHTML = '<i style="background:var(--green)"></i>Review';
+  document.querySelector('.session-overline span').textContent = 'Current session';
+  const num = document.querySelector('.progress-num');
+  num.innerHTML = '3 <em>/ 3</em>';
+  document.querySelectorAll('.progress-bars i').forEach(function(bar){ bar.style.background='var(--amber)'; });
+  document.querySelector('.instruction').textContent = 'Tap a photo to inspect it. Retake any shot, then finish to save this session and start the next.';
+  const primary = document.querySelector('.btn-primary');
+  primary.innerHTML = '<svg class="icon"><use href="#i-check"/></svg>Finish &amp; next <kbd>F</kbd>';
+  const quiet = document.querySelector('.btn-quiet');
+  quiet.disabled = false;
+  quiet.innerHTML = '<span><svg class="icon" style="width:15px;height:15px;vertical-align:-3px;margin-right:5px"><use href="#i-rotate"/></svg>Retake selected</span><kbd>R</kbd>';
+  document.querySelector('.strip-mode').textContent = 'Tap to review';
+  document.querySelector('.strip-count').textContent = '3 / 3';
+  const shots = document.querySelectorAll('.shot');
+  shots.forEach(function(shot, i){
+    shot.classList.add('reviewed');
+    shot.classList.remove('selected');
+    if (i === 1) shot.classList.add('selected');
+    shot.innerHTML = '<div class="shot-photo"></div><span class="num">0'+(i+1)+'</span><span class="shot-state">Take '+(i+1)+'</span>';
+  });
+  document.querySelector('.session-foot').innerHTML = '<svg class="icon"><use href="#i-check"/></svg>All photos captured<span class="save">Ready to save</span>';
+  document.querySelector('.status-left').innerHTML = '<span class="status-dot"></span>Camera connected<span class="sep">·</span>3 photos captured<span class="sep">·</span>Frame remembered for this event<span class="sep">·</span><span>Sharing available after save</span>';
+  document.querySelector('.live-label').textContent = 'REVIEW';
+  document.querySelector('.live-dot').style.background = 'var(--amber)';
+  document.querySelector('.cam-name').textContent = 'Photo 2 of 3 · selected';
+  document.querySelector('.exposure').innerHTML = '<b>Take 2</b> · original preserved';
+  document.querySelector('.feed-note').innerHTML = '<svg class="icon"><use href="#i-photo"/></svg>Selected photo';
+  document.querySelector('.feed-res').textContent = 'Original · 6000 × 4000';
+})();
+</script>
+</body>
+</html>
