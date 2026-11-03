@@ -8,6 +8,9 @@ The previous direction (`docs/design/ui-overhaul-2026-11-03/`) read as a dark ma
 
 ---
 
+> **Implementation status (2026-11-04):** shipped in InfiBooth **1.5.0** (build `1ec9b4f`). The native Kivy implementation preserves the capture/session contracts and the full frame-editor capability set. Real installed-app screenshots are in `docs/screenshots/operator-*.png`; the 20 images in this folder remain the design reference, not product screenshots.
+
+
 ## The idea
 
 The operator is not browsing a dashboard. They are running a physical photo booth:

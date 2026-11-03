@@ -1,15 +1,15 @@
 # InfiBooth — full project + UI/UX handoff
 
-**Snapshot:** 2026-11-03  
+**Snapshot:** 2026-11-04  
 **Repo:** `/Users/rejuvenation/py-photobooth-simple-macos`  
 **Branch:** `macos-photobooth`  
 **Latest code/mockup commit:** `03b1d93` (mockup docs only)  
 **This handoff:** docs-only addition on top of that commit  
 **Working tree:** clean  
-**Installed app:** `/Applications/InfiBooth.app`, version **1.4.1**, build **`6fa011a`**  
+**Installed app:** `/Applications/InfiBooth.app`, version **1.5.0**, build **`1ec9b4f`**  
 **Product:** InfiBooth, a native macOS Kivy photo-booth operator app for a Sony ZV-E10.
 
-The app is functional and tested. The **new UI/UX redesign has not been implemented**. A first mockup was rejected by the user as **“looking too AI slop.”** The next agent should redesign before writing product code.
+The app is functional and tested. The approved **v2 “proofing table” UI/UX is now implemented** in native Kivy (commit `1ec9b4f`, version 1.5.0). The previous v1 mockup remains rejected as “too AI slop”; the v2 design source is `docs/design/ui-v2-2026-11-03/`.
 
 ---
 
@@ -89,7 +89,7 @@ Frame editor supports layout-v3 and legacy templates, including layers, photo ar
 
 ---
 
-## 3. Current functional state (1.4.1)
+## 3. Current functional state (1.5.0)
 
 Implemented and tested:
 
@@ -109,17 +109,19 @@ Implemented and tested:
 - 1.3.8 — automatic PTP claim recovery on macOS.
 - 1.3.9 — asynchronous “connecting” state; removed blurred preview side bars.
 - 1.4.0 — frame editor drag/reorder/UX.
-- 1.4.1 — per-event frame memory; scrollable/reachable editor panes; readable `UP`/`DN`/`::` labels; current installed build.
+- 1.4.1 — per-event frame memory; scrollable/reachable editor panes; readable `UP`/`DN`/`::` labels.
+- 1.5.0 — operator workspace v2 proofing-table redesign; paper/ink shell, rebuilt Capture rail and proof, reskinned Frames/Events/Sessions/Camera; current installed build.
 
-**Installed 1.4.1 artifact:**
+**Installed 1.5.0 artifact:**
 
-- `dist/InfiBooth-1.4.1-arm64.dmg` — SHA-256 `3d81f4033092b55a38b63e47948d7431d4d9d79ff424fe79faaff52838a3c98e`
-- `dist/InfiBooth-1.4.1-arm64.zip` — SHA-256 `5d952f088bccfab2f5a394bba981687e546d6c25a39ab61aa0ef2cc2e575083f`
-- Build metadata records version 1.4.1, build `6fa011a`, commit `6fa011a8cac663d25d71227b568d9579b3b429e0`, clean tree at build time.
+- `dist/InfiBooth-1.5.0-arm64.dmg` — SHA-256 `2e4041aafe8c76c675b0318eed1148e3e0bee34c3d9c6a7b1b5b85222ccd9a3a`
+- `dist/InfiBooth-1.5.0-arm64.zip` — SHA-256 `f4e6ae9474d97259b497485403df41024054ce9baa5c4b4221b6f3d4960fafdb`
+- Build metadata records version 1.5.0, build `1ec9b4f`, commit `1ec9b4ff9083233ddc74ea1ad2f62914ebf337f7`, clean tree at build time.
 - DMG read-only self-test passes. Signing is **ad-hoc only**; Gatekeeper/notarization is not claimed.
-- Full test suite at this HEAD: **1263 passed, 98 skipped** (`.venv/bin/python -m pytest`, exit 0).
+- Full test suite at this HEAD: **1263 passed, 98 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1360 passed, 1 skipped**.
+- Installed bundle launches with `PHOTOBOOTH_DATA_ROOT` isolated and `--operator-screenshot` returns `ok: true` with both 1024×700 and 1280×800 PNGs.
 
-The app currently has the **old UI**. None of the redesign is in the product.
+The product now ships the **v2 UI**. Design source, all 20 intended states, and the implementation notes are in `docs/design/ui-v2-2026-11-03/`.
 
 ---
 
@@ -232,14 +234,14 @@ plutil -p /Applications/InfiBooth.app/Contents/Info.plist \
 
 ---
 
-## 7. Suggested next steps
+## 7. Status after v2 implementation
 
-1. **Design v2 mockups** for Capture (ready, countdown/capturing, review, save error) and the frame editor, plus enough Events/Sessions/Camera to show the shell.
-2. Present the new concept(s) and get explicit approval. Expect the user to react strongly to generic patterns.
-3. Implement the approved design in Kivy, preserving behaviour and controller contracts.
-4. Run full tests and opt-in widget tests; capture 1024×700 and 1280×800 screenshots.
-5. Rebuild 1.4.x artifact from clean HEAD; install; verify fresh/existing data, recovery, single-instance, DMG read-only, checksums.
-6. Verify physical camera if connected; otherwise state explicitly that it was not rerun.
+1. v2 mockups were completed at 10 stages × 2 sizes and approved by the user.
+2. Implemented in native Kivy without changing the capture/session/editor contracts: shell + Capture (`libs/operator_workspace.py`), frame editor (`libs/layout_editor.py`), Events (`libs/event_editor.py`), Sessions/Camera (`libs/operator_views.py`), shared theme (`libs/ui_v2.py`).
+3. Full suite and widget-enabled suite pass; screenshots at 1024×700 and 1280×800 are in `docs/screenshots/operator-*.png`.
+4. Rebuilt 1.5.0 from clean HEAD, ad-hoc signed, DMG read-only self-test passed, installed into `/Applications/InfiBooth.app`.
+5. Physical Sony capture was **not rerun** because the camera is not detected. The v2 screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `1ec9b4f`.
+6. Remaining validation if hardware becomes available: physical capture, DMG install on a second clean account, and a quick operator pass with existing production data.
 
 ---
 
