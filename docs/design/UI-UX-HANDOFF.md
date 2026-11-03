@@ -3,7 +3,8 @@
 **Snapshot:** 2026-11-03  
 **Repo:** `/Users/rejuvenation/py-photobooth-simple-macos`  
 **Branch:** `macos-photobooth`  
-**HEAD:** `03b1d93` (mockup docs only)  
+**Latest code/mockup commit:** `03b1d93` (mockup docs only)  
+**This handoff:** docs-only addition on top of that commit  
 **Working tree:** clean  
 **Installed app:** `/Applications/InfiBooth.app`, version **1.4.1**, build **`6fa011a`**  
 **Product:** InfiBooth, a native macOS Kivy photo-booth operator app for a Sony ZV-E10.
