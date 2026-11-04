@@ -10,6 +10,7 @@ from kivy.logger import Logger
 
 from libs.camera_settings import CameraBackendError, CameraSettings, validate_camera_settings
 from libs.file_utils import FileUtils
+from libs.sony_models import camera_model_matches
 
 try:
     import cups
@@ -1155,7 +1156,7 @@ class DeviceUtils:
             matches = [
                 (candidate_model, candidate_port)
                 for candidate_model, candidate_port in candidates
-                if (model is None or candidate_model == model)
+                if (model is None or camera_model_matches(model, candidate_model))
                 and (port is None or candidate_port == port)
             ]
             if not matches:
@@ -1169,7 +1170,7 @@ class DeviceUtils:
                     stale_matches = [
                         (candidate_model, candidate_port)
                         for candidate_model, candidate_port in candidates
-                        if candidate_model == model
+                        if camera_model_matches(model, candidate_model)
                     ]
                 elif port is not None and len(candidates) == 1:
                     stale_matches = list(candidates)
@@ -1266,7 +1267,7 @@ class DeviceUtils:
             model_matches = [
                 (candidate_model, candidate_port)
                 for candidate_model, candidate_port in candidates
-                if candidate_model == expected_model
+                if camera_model_matches(expected_model, candidate_model)
             ]
             for candidate_model, candidate_port in model_matches:
                 attempts += 1

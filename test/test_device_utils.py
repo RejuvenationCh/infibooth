@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
+from libs import device_utils
+from libs.camera_settings import CameraBackendError, CameraSettings
 from libs.device_utils import CupsPrinter, DeviceUtils, PrinterStatusError
 from photoboothapp import PhotoboothApp
 
@@ -364,3 +366,46 @@ def test_device_capture_passes_preserve_original_path_to_the_backend():
         'flash_fn': None,
         'preserve_original_path': 'originals/00.jpg',
     }
+
+
+class _FakeGphoto2Camera:
+    def __init__(self, **kwargs):
+        self.model = kwargs.get('model')
+        self.port = kwargs.get('port')
+
+
+def _select_sony(monkeypatch, candidates, *, model='Sony', port=None):
+    monkeypatch.setattr(device_utils, 'Gphoto2Camera', _FakeGphoto2Camera)
+    utils = object.__new__(DeviceUtils)
+    utils._reclaim_ptp_daemon_enabled = False
+    utils._select_gphoto2(
+        CameraSettings(backend='gphoto2', model=model, port=port),
+        {}, {}, candidates=candidates)
+    return utils
+
+
+def test_configured_sony_model_matches_control_suffix(monkeypatch):
+    utils = _select_sony(
+        monkeypatch, [('Sony ILCE-7M4 (Control)', 'usb:001,004')],
+        model='Sony ILCE-7M4')
+    assert utils._model == 'Sony ILCE-7M4 (Control)'
+
+
+def test_generic_sony_selects_the_only_sony_candidate(monkeypatch):
+    utils = _select_sony(monkeypatch, [('Sony ZV-E1', 'usb:001,005')],
+                         model='Sony')
+    assert utils._model == 'Sony ZV-E1'
+
+
+def test_generic_sony_with_multiple_models_requires_disambiguation(monkeypatch):
+    with pytest.raises(CameraBackendError, match='Multiple cameras match'):
+        _select_sony(monkeypatch, [
+            ('Sony ZV-E1', 'usb:001,005'),
+            ('Sony ILCE-7M4', 'usb:001,006'),
+        ], model='Sony')
+
+
+def test_sony_model_never_matches_nikon_on_same_port(monkeypatch):
+    with pytest.raises(CameraBackendError, match='No tethered camera matches'):
+        _select_sony(monkeypatch, [('Nikon Z 8', 'usb:001,007')],
+                     model='Sony ZV-E10', port='usb:001,007')
