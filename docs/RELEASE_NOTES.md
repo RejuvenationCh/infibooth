@@ -1,5 +1,18 @@
 # InfiBooth release / installation notes
 
+## 2.0.1 — consistent operator header
+
+- One global operator header (brand, Capture/Frames/Events/Sessions/Camera,
+  camera status, clock, Open photos) is now shared by every tab, including the
+  Frame Editor and Events workspace.
+- Removed per-tab BACK/breadcrumb chrome and the unexplained ACTIVE/IDLE event
+  badges; editor save actions now live in its document bar.
+- Improved Sessions inspector spacing and made the Camera page copy/support
+  generic for every gPhoto2-detected Sony model, with a one-click "Use any Sony
+  camera" action.
+- No camera/session/renderer/persistence behavior changed. Physical Sony capture
+  remains unverified because no camera is detected on this machine.
+
 ## 2.0.0 — InfiBooth Studio UI redesign
 
 InfiBooth 2.0 replaces the operator interface with a dark, native macOS

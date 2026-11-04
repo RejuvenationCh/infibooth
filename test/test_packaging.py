@@ -98,7 +98,7 @@ def test_requirements_packaging_pins_verified_versions():
 def test_version_is_single_sourced_semver_and_build_id_env_wins(monkeypatch):
     assert re.fullmatch(r'\d+\.\d+\.\d+', version.APP_VERSION), version.APP_VERSION
     # The runtime imports this same single-source value.
-    assert version.APP_VERSION == '2.0.0', version.APP_VERSION
+    assert version.APP_VERSION == '2.0.1', version.APP_VERSION
     error = ''
     monkeypatch.setenv(version.BUILD_ID_ENV, 'test-build-123')
     try:
@@ -154,7 +154,7 @@ def test_spec_is_a_windowed_arm64_bundle_with_new_modules():
 
 
 def test_packaging_targets_operator_workspace_130():
-    assert version.APP_VERSION == '2.0.0'
+    assert version.APP_VERSION == '2.0.1'
     spec = SPEC.read_text()
     operator_modules = (
         'libs.operator_workspace',

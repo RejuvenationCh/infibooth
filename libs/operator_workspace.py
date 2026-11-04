@@ -1648,10 +1648,10 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self.camera_badge.text = text
         if self._header.width < dp(1120):
             self._camera_box.width = dp(190)
-            self.camera_badge.font_size = ui_v2.fs(9.5)
+            self.camera_badge.font_size = ui_v2.fs(11.5)
         else:
-            self._camera_box.width = dp(320)
-            self.camera_badge.font_size = ui_v2.fs(10.5)
+            self._camera_box.width = dp(250)
+            self.camera_badge.font_size = ui_v2.fs(12)
 
     # -- layout ------------------------------------------------------------
     def _on_window_resize(self, _window, size):
@@ -1659,7 +1659,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self.root_layout.size = size
         width = size[0]
         compact = width < dp(1120)
-        header_compact = compact or (ui_v2.FONT_SCALE > 1.25 and width < dp(1450))
+        header_compact = compact
         if getattr(self, '_header', None) is not None:
             self._header.height = dp(44 if header_compact else 52)
             self._header.padding = (dp(12 if header_compact else 16), 0,
@@ -1669,21 +1669,21 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self._brand_box.width = dp(150 if header_compact else 168)
             self._brand_box.height = dp(32)
         if getattr(self, '_nav', None) is not None:
-            self._nav.width = dp(400 if header_compact else 470)
+            self._nav.width = dp(356 if header_compact else 430)
             for button in self.nav_buttons.values():
-                button.font_size = ui_v2.fs(11.5 if header_compact else 13)
+                button.font_size = ui_v2.fs(12 if header_compact else 13)
         if getattr(self, '_camera_box', None) is not None:
-            self._camera_box.width = dp(190 if header_compact else 320)
+            self._camera_box.width = dp(190 if header_compact else 250)
             self._camera_box.height = dp(32)
-            self.camera_badge.font_size = ui_v2.fs(9.5 if header_compact else 10.5)
+            self.camera_badge.font_size = ui_v2.fs(11.5 if header_compact else 12)
         if getattr(self, 'clock_label', None) is not None:
             self.clock_label.width = dp(76 if header_compact else 84)
             self.clock_label.height = dp(32)
-            self.clock_label.font_size = ui_v2.fs(10.5 if header_compact else 11.5)
+            self.clock_label.font_size = ui_v2.fs(11.5 if header_compact else 12)
         if getattr(self, 'photos_button', None) is not None:
-            self.photos_button.width = dp(104 if header_compact else 124)
+            self.photos_button.width = dp(104 if header_compact else 112)
             self.photos_button.height = dp(32)
-            self.photos_button.font_size = ui_v2.fs(11 if header_compact else 12)
+            self.photos_button.font_size = ui_v2.fs(12)
 
     # -- lifecycle ---------------------------------------------------------
     def on_entry(self, kwargs={}):
