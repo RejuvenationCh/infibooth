@@ -34,6 +34,7 @@ from kivy.uix.relativelayout import RelativeLayout
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.stacklayout import StackLayout
+from kivy.uix.widget import Widget
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 
@@ -1298,8 +1299,8 @@ class LayerRow(BoxLayout):
     """Compact two-line row: distinguishable name + visibility/lock/reorder/drag."""
 
     def __init__(self, editor, layer, index, **kwargs):
-        super().__init__(orientation='vertical', size_hint_y=None, height=dp(74),
-                         spacing=dp(5), **kwargs)
+        super().__init__(orientation='vertical', size_hint_y=None, height=dp(64),
+                         spacing=dp(4), **kwargs)
         self.editor = editor
         self.layer_id = layer.id
         self.selected = layer.id in editor.model.selected_ids
@@ -1333,11 +1334,11 @@ class LayerRow(BoxLayout):
             display += '  [locked]'
         self.display_text = display
         text_colour = TEXT_COLOR if self.selected else MUTED_COLOR
-        name_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(6))
+        name_row = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(6))
         letter = {'photo': 'P', 'image': 'A', 'text': 'T'}.get(
             layer.type, 'L')
         self.kind_badge = Label(text=letter, size_hint=(None, 1),
-                                width=dp(28), font_size=sp(12),
+                                width=dp(26), font_size=sp(11),
                                 font_name=ui_v2.FONT_MONO_STRONG,
                                 color=_tint(ACCENT_COLOR) if self.selected else MUTED_COLOR,
                                 halign='center', valign='middle')
@@ -1362,7 +1363,7 @@ class LayerRow(BoxLayout):
         name_row.add_widget(self.kind_badge)
         self.name_button = _make_button(
             display, self._on_name_release,
-            width=dp(100), height=dp(34), font_size=sp(12.5),
+            width=dp(100), height=dp(28), font_size=sp(11.5),
             fill=SELECTED_FILL if self.selected else ui_v2.TRANSPARENT,
             line=ui_v2.TRANSPARENT, text_color=text_colour,
             font=ui_v2.FONT_DISPLAY_MEDIUM)
@@ -1373,17 +1374,17 @@ class LayerRow(BoxLayout):
         self.name_button.max_lines = 1
         name_row.add_widget(self.name_button)
         self.add_widget(name_row)
-        actions = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(2))
+        actions = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(2))
         self.visibility_button = _make_button(
             'SHOW' if layer.visible else 'HIDE',
             lambda *_: self.editor.toggle_layer_visible(self.layer_id),
-            width=dp(46), height=dp(34), font_size=FONT_TINY,
+            width=dp(46), height=dp(28), font_size=FONT_TINY,
             font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.visibility_button)
         self.lock_button = _make_button(
             'LOCK' if layer.locked else 'EDIT',
             lambda *_: self.editor.toggle_layer_locked(self.layer_id),
-            width=dp(46), height=dp(34), font_size=FONT_TINY,
+            width=dp(46), height=dp(28), font_size=FONT_TINY,
             font=ui_v2.FONT_MONO_MEDIUM)
         if layer.locked:
             _style_button(self.lock_button, fill=ui_v2.TRANSPARENT,
@@ -1392,12 +1393,12 @@ class LayerRow(BoxLayout):
         # Obvious non-drag reorder controls: one step towards front/back.
         self.up_button = _make_button(
             'UP', lambda *_: self.editor.move_layer_by_button(self.layer_id, +1),
-            width=dp(54), height=dp(34), font_size=FONT_TINY,
+            width=dp(50), height=dp(28), font_size=FONT_TINY,
             font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.up_button)
         self.down_button = _make_button(
             'DN', lambda *_: self.editor.move_layer_by_button(self.layer_id, -1),
-            width=dp(54), height=dp(34), font_size=FONT_TINY,
+            width=dp(50), height=dp(28), font_size=FONT_TINY,
             font=ui_v2.FONT_MONO_MEDIUM)
         actions.add_widget(self.down_button)
         self.drag_handle = _LayerDragHandle(editor, layer.id)
@@ -1703,10 +1704,46 @@ class LayoutEditorScreen(screens.ColorScreen):
     # -- construction -------------------------------------------------------
 
     def _build_toolbar(self):
-        """One practical printed toolbar row: tools, undo/save, primary action."""
+        """A two-row editor chrome: document bar, then tools.
+
+        The document bar owns navigation and identity.  The tool bar owns only
+        editing actions, so the filename never competes with import/save tools
+        for the same baseline.
+        """
+        self.pagebar = BoxLayout(orientation='horizontal', size_hint=(1, None),
+                                 height=dp(56), spacing=dp(10),
+                                 padding=(dp(2), dp(9), dp(2), dp(9)))
+        with self.pagebar.canvas.before:
+            Color(*(ui_v2.BG_PANEL if ui_v2.IS_DARK else ui_v2.PAPER_2))
+            pagebar_bg = Rectangle(pos=self.pagebar.pos, size=self.pagebar.size)
+        self.pagebar.bind(
+            pos=lambda instance, *_: setattr(pagebar_bg, 'pos', instance.pos),
+            size=lambda instance, *_: setattr(pagebar_bg, 'size', instance.size))
+        self.pagebar.add_widget(_make_button(
+            'BACK', self.on_back, width=dp(64), height=dp(38),
+            font_size=sp(12), font=ui_v2.FONT_MONO_STRONG,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
+            text_color=ui_v2.INK_2))
+        title_block = BoxLayout(orientation='vertical', size_hint=(1, None),
+                                height=dp(38), spacing=0)
+        title_block.add_widget(_label(
+            'Frames', height=dp(14), font_size=sp(12), color=MUTED_COLOR,
+            font=ui_v2.FONT_MONO_MEDIUM, halign='left'))
+        self.document_title = _label(
+            'Untitled layout', height=dp(24), font_size=sp(16),
+            color=TEXT_COLOR, font=ui_v2.FONT_DISPLAY_STRONG, halign='left')
+        self.document_title.shorten = True
+        self.document_title.max_lines = 1
+        title_block.add_widget(self.document_title)
+        self.toolbar_title_label = self.document_title
+        self.pagebar_title = title_block
+        self.pagebar_title_label = self.document_title
+        self.pagebar.add_widget(title_block)
+        self.root_layout.add_widget(self.pagebar)
+
         self.toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                                 height=TOOLBAR_HEIGHT, spacing=dp(4),
-                                 padding=(dp(2), 0, dp(2), 0))
+                                 height=dp(40), spacing=dp(4),
+                                 padding=(dp(2), dp(3), dp(2), dp(3)))
         with self.toolbar.canvas.before:
             Color(*(ui_v2.PAPER_4 if ui_v2.IS_DARK else ui_v2.PAPER_2))
             chrome = Rectangle(pos=self.toolbar.pos, size=self.toolbar.size)
@@ -1723,24 +1760,10 @@ class LayoutEditorScreen(screens.ColorScreen):
                                            instance.right, instance.y + 1])))
         edge.points = [self.toolbar.x, self.toolbar.y + 1,
                        self.toolbar.right, self.toolbar.y + 1]
-        self.toolbar.add_widget(_make_button(
-            'BACK', self.on_back, width=dp(58), height=CONTROL_HEIGHT,
-            font_size=sp(12), font=ui_v2.FONT_MONO_STRONG,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2))
-        self.toolbar.add_widget(_label(
-            'FRAMES', height=TOOLBAR_HEIGHT, font_size=sp(16),
-            color=TEXT_COLOR, width=dp(78), font=ui_v2.FONT_DISPLAY_BOLD))
-        self.toolbar_title_label = _label(
-            '', height=TOOLBAR_HEIGHT, font_size=sp(12), color=MUTED_COLOR,
-            font=ui_v2.FONT_MONO_MEDIUM, halign='left')
-        self.toolbar_title_label.shorten = True
-        self.toolbar_title_label.max_lines = 1
-        self.toolbar.add_widget(self.toolbar_title_label)
 
         def add_tool(text, callback, width, mono):
             self.toolbar.add_widget(_make_button(
-                text, callback, width=width, height=CONTROL_HEIGHT,
+                text, callback, width=width, height=dp(34),
                 font_size=sp(12) if mono else sp(12.5),
                 font=ui_v2.FONT_MONO_MEDIUM if mono else ui_v2.FONT_DISPLAY_MEDIUM,
                 fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
@@ -1749,15 +1772,18 @@ class LayoutEditorScreen(screens.ColorScreen):
         add_tool('Import frame...', self.on_import_frame, dp(140), False)
         add_tool('Add photo area', self.on_add_photo, dp(116), False)
         add_tool('Add text', self.on_add_text, dp(70), False)
+        self.toolbar.add_widget(Widget(size_hint=(None, 1), width=dp(10)))
         add_tool('UNDO', self.on_undo, dp(52), True)
         add_tool('REDO', self.on_redo, dp(52), True)
+        self.toolbar.add_widget(Widget(size_hint=(1, 1)))
         add_tool('SAVE', self.on_save, dp(56), True)
         add_tool('SAVE COPY', self.on_save_as, dp(78), True)
         self.save_use_button = _make_button(
             'SAVE & USE', self.on_enable_for_event, width=dp(98),
-            height=CONTROL_HEIGHT, font_size=sp(12.5),
+            height=dp(34), font_size=sp(12.5),
             fill=_tint(ACCENT_COLOR), line=_tint(ACCENT_COLOR),
             text_color=ui_v2.PAPER)
+        self.toolbar_primary = self.save_use_button
         self.toolbar.add_widget(self.save_use_button)
         self.root_layout.add_widget(self.toolbar)
 
@@ -1941,6 +1967,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.left_footer_content.bind(
             minimum_height=self.left_footer_content.setter('height'))
         self.left_footer_scroll.add_widget(self.left_footer_content)
+        self.left_footer = self.left_footer_scroll
         pane.add_widget(self.left_footer_scroll)
 
         def add_footer(widget):
@@ -3835,8 +3862,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         placements = summary['photos']
         captures = summary['captures']
         self.state_label.text = (
-            f"{summary['filename'] or 'unsaved'}"
-            f"{' *' if summary['dirty'] else ''}")
+            'Unsaved changes *' if summary['dirty'] else 'Saved · local draft')
         if hasattr(self, 'toolbar_title_label'):
             self.toolbar_title_label.text = (
                 f"{summary['filename'] or 'unsaved layout'}"

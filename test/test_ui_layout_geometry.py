@@ -28,6 +28,17 @@ def layout(widget, points):
         Clock.tick()
     return widget
 
+
+@pytest.fixture
+def editor_screen(monkeypatch):
+    from test_layout_editor_kivy import (
+        FakeApp, _attach_editor, _detach_editor, _make_editor, _readonly_tmp)
+    root, templates = _readonly_tmp(monkeypatch)
+    screen = _attach_editor(_make_editor(FakeApp(root, templates), templates))
+    yield screen
+    _detach_editor(screen)
+
+
 def test_page_bar_puts_every_item_on_one_center_line():
     from kivy.clock import Clock
     from kivy.metrics import dp
@@ -76,6 +87,16 @@ def test_camera_form_rows_align_label_and_control(panel_app):
     for label, control in view.form_rows:
         assert abs(label.center_y - control.center_y) <= 1
         assert control.height == pytest.approx(dp(34))
+
+
+def test_editor_has_one_document_title_and_one_action_row(editor_screen):
+    from kivy.metrics import dp
+    labels = [w.text for w in editor_screen.walk()
+              if getattr(w, 'text', '').lower() == 'frames']
+    assert len(labels) == 1
+    assert editor_screen.pagebar.height == pytest.approx(dp(56))
+    assert editor_screen.toolbar.height == pytest.approx(dp(40))
+    assert editor_screen.save_use_button.parent is editor_screen.toolbar
 
 
 def test_shared_heights_match_the_operator_scale():
