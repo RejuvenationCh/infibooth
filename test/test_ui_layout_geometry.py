@@ -58,6 +58,16 @@ def test_page_bar_height_and_action_alignment(panel_app, view_name):
     assert abs(view.pagebar_actions.center_y - view.pagebar.center_y) <= 1
 
 
+def test_sessions_filter_and_inspector_labels_share_baselines(panel_app):
+    from kivy.clock import Clock
+    from libs.operator_views import SessionsView
+    view = layout(SessionsView(panel_app), (1280, 800))
+    Clock.tick()
+    assert abs(view.event_label.center_y - view.event_filter.center_y) <= 1
+    assert abs(view.sessions_header.center_y - view.collage_header.center_y) <= 1
+    assert abs(view.inspector_id_label.center_y - view.inspector_id_value.center_y) <= 1
+
+
 def test_shared_heights_match_the_operator_scale():
     from libs.ui_layout import (CONTROL_H, HEADER_COMPACT_H, HEADER_H,
                                 LABEL_COL, PAGEBAR_H, TOOLBAR_H)

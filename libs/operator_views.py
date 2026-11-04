@@ -63,7 +63,7 @@ from kivy.uix.widget import Widget
 
 import libs.screens as screens
 from libs import ui_v2
-from libs.ui_layout import page_bar
+from libs.ui_layout import field_row, page_bar
 from libs.operator_sharing import selected_session_share_status
 
 # InfiBooth 2.0 dark shell aliases. The workspace paints the dark app canvas;
@@ -772,7 +772,7 @@ class _PreviewStage(BoxLayout):
     def __init__(self, **kwargs):
         kwargs.setdefault('orientation', 'vertical')
         kwargs.setdefault('size_hint', (1, 1))
-        kwargs.setdefault('padding', (dp(18), dp(16), dp(18), dp(16)))
+        kwargs.setdefault('padding', (dp(16), dp(12), dp(16), dp(12)))
         kwargs.setdefault('spacing', dp(12))
         super().__init__(**kwargs)
         with self.canvas.before:
@@ -785,12 +785,14 @@ class _PreviewStage(BoxLayout):
         self._sync()
 
         head = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                         height=dp(22), spacing=dp(10))
-        head.add_widget(_line('FINAL COLLAGE', size=12, color=ui_v2.INK_3,
-                              height=22, bold=True))
-        self.caption = _line('', size=12, color=ui_v2.INK_3, height=22,
+                         height=dp(34), spacing=dp(10))
+        self.collage_header = _line('FINAL COLLAGE', size=12, color=ui_v2.INK_3,
+                                    height=34, bold=True)
+        head.add_widget(self.collage_header)
+        self.caption = _line('', size=12, color=ui_v2.INK_3, height=34,
                              halign='right', shorten=True)
         head.add_widget(self.caption)
+        self.header_row = head
         self.add_widget(head)
 
         self._content = BoxLayout(orientation='horizontal', size_hint=(1, 1))
@@ -867,8 +869,11 @@ class SessionsView(BoxLayout):
         toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
                             height=dp(44), spacing=dp(12),
                             padding=(dp(16), 0))
-        toolbar.add_widget(_line('Event', size=13, color=ui_v2.INK,
-                                 width=46, height=44))
+        self.event_filter_row = toolbar
+        self.event_label = _line('Event', size=13, color=ui_v2.INK,
+                                 width=64, height=34)
+        self.event_label.pos_hint = {'center_y': 0.5}
+        toolbar.add_widget(self.event_label)
         self.event_filter = Spinner(
             text='All events', values=['All events'], size_hint=(None, None),
             size=(dp(236), dp(32)), shorten=True, shorten_from='right',
@@ -881,8 +886,10 @@ class SessionsView(BoxLayout):
         self.event_filter.bind(size=self.event_filter.setter('text_size'))
         self.event_filter.text_size = self.event_filter.size
         self.event_filter.bind(text=self._on_event_filter_changed)
-        toolbar.add_widget(_framed(self.event_filter, width=244, height=34))
-        self.counts_label = _line('', size=13, color=ui_v2.INK_3, height=44,
+        self.event_filter_wrap = _framed(self.event_filter, width=244, height=34)
+        self.event_filter_wrap.pos_hint = {'center_y': 0.5}
+        toolbar.add_widget(self.event_filter_wrap)
+        self.counts_label = _line('', size=13, color=ui_v2.INK_3, height=34,
                                   shorten=True)
         toolbar.add_widget(self.counts_label)
         refresh_button = _make_button('REFRESH', self.on_refresh, width=96,
@@ -898,10 +905,12 @@ class SessionsView(BoxLayout):
                           padding=(dp(16), dp(12), dp(10), dp(8)),
                           spacing=dp(8))
         caption = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(22))
-        caption.add_widget(_line('Sessions', size=13, color=ui_v2.INK,
-                                 width=110, height=22, bold=True))
-        self.list_hint = _line('', size=12, color=ui_v2.INK_3, height=22,
+                            height=dp(34))
+        self.sessions_header_row = caption
+        self.sessions_header = _line('Sessions', size=13, color=ui_v2.INK,
+                                     width=110, height=34, bold=True)
+        caption.add_widget(self.sessions_header)
+        self.list_hint = _line('', size=12, color=ui_v2.INK_3, height=34,
                                halign='right', shorten=True)
         caption.add_widget(self.list_hint)
         sheet.add_widget(caption)
@@ -917,14 +926,15 @@ class SessionsView(BoxLayout):
         body.add_widget(sheet)
 
         self.preview = _PreviewStage()
+        self.collage_header = self.preview.collage_header
         body.add_widget(self.preview)
 
         inspector = _PaperColumn(size_hint=(None, 1), width=dp(340),
                                  padding=(dp(12), dp(12)), spacing=dp(8))
         head = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                         height=dp(24), spacing=dp(8))
+                         height=dp(34), spacing=dp(8))
         self.inspector_kicker = _line('SESSION', size=12, color=ui_v2.INK_3,
-                                      height=24, bold=True)
+                                      height=34, bold=True)
         head.add_widget(self.inspector_kicker)
         self.inspector_tag = _Tag('READ-ONLY', width=dp(104), height=dp(22))
         self.inspector_tag.pos_hint = {'center_y': 0.5}
@@ -952,6 +962,14 @@ class SessionsView(BoxLayout):
         proof_row.add_widget(proof_meta)
         inspector.add_widget(proof_row)
         inspector.add_widget(ui_v2.rule())
+
+        self.inspector_id_value = _line('—', size=12, color=ui_v2.INK,
+                                        height=34, font=ui_v2.FONT_MONO,
+                                        shorten=True)
+        self.inspector_id_row = field_row('Session', self.inspector_id_value)
+        self.inspector_id_label = self.inspector_id_row.label_widget
+        self.inspector_rows = [self.inspector_id_row]
+        inspector.add_widget(self.inspector_id_row)
 
         self.details_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
                                          bar_width=dp(3),
@@ -1160,6 +1178,7 @@ class SessionsView(BoxLayout):
         self.inspector_kicker.text = 'SESSION'
         self.inspector_date.text = '—'
         self.inspector_file.text = ''
+        self.inspector_id_value.text = '—'
         self.inspector_proof.filled = 0
         self.inspector_stamp.restyle(text='NO SESSION', color=ui_v2.INK_3,
                                      line=ui_v2.RULE_STRONG,
@@ -1191,6 +1210,8 @@ class SessionsView(BoxLayout):
             text=stamp_text, color=stamp_color,
             line=_tint(stamp_color, 0.55), fill=_tint(stamp_color, 0.08))
         self.inspector_file.text = ''
+        self.inspector_id_value.text = (_short_code(row.get('id'))
+                                        if not row.get('legacy') else 'Legacy')
         self.inspector_proof.filled = (0 if row.get('legacy')
                                        else int(row.get('capture_count') or 0))
         session_id = row.get('id')
