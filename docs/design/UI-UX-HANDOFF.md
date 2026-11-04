@@ -119,7 +119,7 @@ Implemented and tested:
 - `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `0ec84b122f9b11b49265c0ba434a38ecde6680aaf1264ab5d4866db5bb505a30`
 - Build metadata records version 2.0.0, build `e21ce25`, commit `e21ce25`, clean tree at build time.
 - DMG read-only self-test passes. Signing is **ad-hoc only**; Gatekeeper/notarization is not claimed.
-- Full test suite at this HEAD: **1259 passed, 105 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**.
+- Full test suite at this HEAD: **1266 passed, 98 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**.
 - Installed bundle launches with `PHOTOBOOTH_DATA_ROOT` isolated and `--operator-screenshot` returns `ok: true` with both 1024×700 and 1280×800 PNGs.
 
 The product now ships the **2.0 UI**. Final screenshots are in `docs/screenshots/operator-*.png`; the implementation report is `docs/design/infibooth-2.0/PHASE-1-REPORT.md`.
@@ -239,7 +239,7 @@ plutil -p /Applications/InfiBooth.app/Contents/Info.plist \
 
 1. The 2.0 brief replaced the prior paper direction; the dark creative-tool UI is implemented in native Kivy without changing capture/session/renderer/persistence contracts.
 2. Main files: shell + Capture (`libs/operator_workspace.py`), frame editor (`libs/layout_editor.py`), Events (`libs/event_editor.py`), Sessions/Camera (`libs/operator_views.py`), theme (`libs/ui_v2.py`), screenshot isolation (`libs/operator_screenshot_mode.py`).
-3. Full default suite **1259 passed, 105 skipped**; widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**. All verification headless.
+3. Full default suite **1266 passed, 98 skipped**; widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**. All verification headless.
 4. Rebuilt **2.0.0** from clean HEAD `e21ce25`, ad-hoc signed, DMG read-only self-test passed, installed into `/Applications/InfiBooth.app`.
 5. Physical Sony capture was **not rerun** because the camera is not detected. Screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `e21ce25`.
 6. The host display is 1280×800; 1512×982/1920×1080 windows could not be captured pixel-for-pixel. Type scaling is driven by real window height and can be simulated with `INFIBOOTH_FONT_SCALE`.

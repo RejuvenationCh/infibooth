@@ -33,7 +33,7 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
 
 ## Verification
 
-- Default suite: **1259 passed, 105 skipped**.
+- Default suite: **1266 passed, 98 skipped**.
 - Widget-enabled suite (`PHOTOBOOTH_KIVY_WIDGET_TESTS=1`, `KIVY_GL_BACKEND=mock`):
   **1356 passed, 8 skipped**.
 - Packaging: **17 passed, 7 skipped**.
