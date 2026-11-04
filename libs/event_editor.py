@@ -41,6 +41,7 @@ from kivy.uix.widget import Widget
 
 import libs.screens as screens
 from libs import app_paths, ui_v2
+from libs.ui_layout import page_bar
 from libs.event_editor_model import EventEditorError, EventEditorModel
 
 # Dark workspace aliases.  The palette itself lives in ``libs.ui_v2``; these
@@ -457,38 +458,27 @@ class EventEditorScreen(screens.ColorScreen):
     # -- construction -------------------------------------------------------
 
     def _build_toolbar(self):
-        toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(72), spacing=dp(8),
-                            padding=(dp(16), dp(8), dp(16), dp(8)))
-        _paint(toolbar, ui_v2.PAPER_2)
-        _bottom_rule(toolbar)
-        toolbar.add_widget(_button(
-            'BACK', self.on_back, width=dp(76), height=dp(36),
-            font_size=10.0, font=ui_v2.FONT_MONO_MEDIUM))
-        toolbar.add_widget(ui_v2.TabButton(
-            text='EVENTS', active=True, size_hint=(None, None),
-            size=(dp(98), dp(34)), font_size=11.2))
-        toolbar.add_widget(_vrule(height=dp(24)))
-
-        title_block = BoxLayout(orientation='vertical', size_hint_x=1,
-                                spacing=dp(2), padding=(dp(2), 0))
-        self.page_title = _label('EVENTS', height=dp(30), font_size=FONT_TITLE,
-                                 font=ui_v2.FONT_DISPLAY_STRONG, color=ui_v2.INK,
-                                 shorten=True, max_lines=1)
-        self.state_label = _mono_label('', height=dp(20), size=FONT_META,
-                                       color=ui_v2.INK_3, shorten=True, max_lines=1)
-        title_block.add_widget(self.page_title)
-        title_block.add_widget(self.state_label)
-        toolbar.add_widget(title_block)
-
-        toolbar.add_widget(_button('SAVE', self.on_save, width=dp(96),
-                                   height=dp(38), font_size=10.2))
-        toolbar.add_widget(_button('ACTIVATE', self.on_activate, width=dp(116),
-                                   height=dp(38), font_size=10.2))
-        toolbar.add_widget(_button('LAUNCH BOOTH', self.on_launch_booth,
-                                   color=ui_v2.RED, width=dp(184), height=dp(44),
-                                   font_size=10.6))
-        self.root_layout.add_widget(toolbar)
+        self.save_button = _button('SAVE', self.on_save, width=dp(88),
+                                   height=dp(34), font_size=12)
+        self.activate_button = _button('ACTIVATE', self.on_activate,
+                                       width=dp(104), height=dp(34), font_size=12)
+        self.launch_button = _button('LAUNCH BOOTH', self.on_launch_booth,
+                                     color=ui_v2.RED, width=dp(154),
+                                     height=dp(44), font_size=12)
+        self.event_pagebar = page_bar(
+            kicker='EVENTS', title='Events', meta='Active project: —',
+            actions=[self.save_button, self.activate_button, self.launch_button])
+        self.pagebar = self.event_pagebar
+        self.page_title = self.event_pagebar.title_label
+        self.state_label = self.event_pagebar.meta_label
+        # The pagebar's breadcrumb is the page context; no second EVENTS tab.
+        self.event_pagebar.kicker_label.width = dp(0)
+        self.event_pagebar.kicker_label.opacity = 0
+        back = _button('BACK', self.on_back, width=dp(64), height=dp(44),
+                       font_size=12, font=ui_v2.FONT_MONO_MEDIUM)
+        self.event_pagebar.add_widget(
+            back, index=len(self.event_pagebar.children))
+        self.root_layout.add_widget(self.event_pagebar)
 
     def _build_body(self):
         body = BoxLayout(orientation='horizontal', size_hint=(1, 1), spacing=0)
@@ -775,8 +765,6 @@ class EventEditorScreen(screens.ColorScreen):
         else:
             self.docket_meta.text = 'NO PROJECT SELECTED'
         name = str(event.get('name') or 'Events')
-        if getattr(self, 'page_title', None) is not None:
-            self.page_title.text = name
         if getattr(self, 'identity_meta', None) is not None:
             self.identity_meta.text = (
                 f"Created {_format_stamp(event.get('created_at'))} · "
@@ -1012,6 +1000,7 @@ class EventEditorScreen(screens.ColorScreen):
         self.events_hint.text = ''
         self.event_count_label.text = (
             f'{len(events)} project' + ('' if len(events) == 1 else 's'))
+        self.project_cards = []
         for index, event in enumerate(events, start=1):
             selected = event['id'] == self.model.current_event_id
             active = event['id'] == active_id
@@ -1019,6 +1008,7 @@ class EventEditorScreen(screens.ColorScreen):
                 event, index, selected, active,
                 lambda event_id=event['id']: self.on_select_event(event_id),
             )
+            self.project_cards.append(card)
             self.event_list.add_widget(card)
 
     def _refresh_layouts(self):

@@ -43,6 +43,7 @@ from libs import ui_v2
 
 # Density-independent design values (dp before scaling).  Never pre-scale.
 PAGEBAR_H: int = 56
+_PAGEBAR_CONTENT_H = 44
 TOOLBAR_H: int = 40
 CONTROL_H: int = 34
 HEADER_H: int = 52
@@ -204,28 +205,33 @@ def page_bar(*, kicker: str, title: str, meta: str = '',
         orientation='horizontal',
         size_hint=(1, None),
         height=dp(PAGEBAR_H),
-        padding=(dp(16), 0),
+        padding=(dp(16), dp(6)),
         spacing=dp(_GAP),
     )
 
     kicker_label = _text(kicker, size=12, color=ui_v2.INK_3,
                          font=ui_v2.FONT_STRONG, width=_KICKER_W,
-                         height=_META_H)
+                         height=_PAGEBAR_CONTENT_H)
     kicker_label.pos_hint = {'center_y': 0.5}
     bar.add_widget(kicker_label)
 
-    meta_label = _text(meta, size=12, color=ui_v2.INK_3, height=_META_H)
+    meta_label = _text(meta, size=12, color=ui_v2.INK_3,
+                       height=_PAGEBAR_CONTENT_H)
     title_label = _text(title, size=20, color=ui_v2.INK,
-                        font=ui_v2.FONT_DISPLAY_STRONG, height=_TITLE_H)
+                        font=ui_v2.FONT_DISPLAY_STRONG, width=170,
+                        height=_PAGEBAR_CONTENT_H)
+    # One baseline for kicker, title, meta and actions.  A stacked title/meta
+    # block drifts against the right action row on a 56 px bar.
     title_block = BoxLayout(
-        orientation='vertical',
+        orientation='horizontal',
         size_hint=(1, None),
-        height=dp(_TITLE_BLOCK_H),
-        spacing=0,
+        height=dp(_PAGEBAR_CONTENT_H),
+        spacing=dp(12),
     )
     title_block.pos_hint = {'center_y': 0.5}
-    # A vertical BoxLayout fills from its oldest child down, so the title goes
-    # in first to sit above the meta line.
+    title_label.size_hint_x = 1
+    meta_label.size_hint_x = None
+    meta_label.width = 0
     title_block.add_widget(title_label)
     title_block.add_widget(meta_label)
     bar.add_widget(title_block)
@@ -243,16 +249,15 @@ def page_bar(*, kicker: str, title: str, meta: str = '',
     bar.add_widget(action_row)
 
     def apply_meta(*_args):
-        """Collapse or restore the meta line whenever its text changes."""
+        """Show/hide the inline meta line without changing baselines."""
         has_meta = bool(str(meta_label.text or '').strip())
         meta_label.opacity = 1.0 if has_meta else 0.0
-        meta_label.height = dp(_META_H) if has_meta else 0.0
-        title_block.height = dp(_TITLE_BLOCK_H) if has_meta else dp(_TITLE_H)
-        # A BoxLayout does not re-run when a child's height changes, so stack
-        # the two lines and recentre the block now; pos_hint keeps it centred
-        # on every later parent layout.
+        meta_label.height = dp(_PAGEBAR_CONTENT_H) if has_meta else 0.0
+        text = str(meta_label.text or '').strip()
+        meta_label.width = (dp(min(300, max(120, len(text) * 7.2)))
+                            if has_meta else 0.0)
+        title_block.height = dp(_PAGEBAR_CONTENT_H)
         title_block.do_layout()
-        title_block.center_y = bar.center_y
 
     def set_meta(text):
         """Replace the meta line; ``''`` collapses it and centres the title."""

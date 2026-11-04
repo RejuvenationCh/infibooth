@@ -99,6 +99,28 @@ def test_editor_has_one_document_title_and_one_action_row(editor_screen):
     assert editor_screen.save_use_button.parent is editor_screen.toolbar
 
 
+
+@pytest.fixture
+def event_screen(tmp_path):
+    from test_event_editor_model import make_event_screen
+    screen, _store, _event, _templates = make_event_screen(tmp_path)
+    screen.size = (1280, 800)
+    return screen
+
+
+def test_event_toolbar_and_project_cards_share_control_heights(event_screen):
+    from kivy.clock import Clock
+    screen = event_screen
+    for _ in range(6):
+        Clock.tick()
+    assert screen.event_pagebar.height == pytest.approx(dp(56))
+    assert screen.project_cards
+    assert all(card.height == pytest.approx(dp(96))
+               for card in screen.project_cards)
+    assert abs(screen.save_button.center_y
+               - screen.launch_button.center_y) <= 1
+
+
 def test_shared_heights_match_the_operator_scale():
     from libs.ui_layout import (CONTROL_H, HEADER_COMPACT_H, HEADER_H,
                                 LABEL_COL, PAGEBAR_H, TOOLBAR_H)
@@ -158,14 +180,14 @@ def test_vertical_center_puts_a_fixed_height_child_on_the_parent_center():
     assert child.pos_hint.get('center_y') == 0.5
 
 
-def test_page_bar_stacks_title_above_meta_on_the_center_line():
+def test_page_bar_keeps_title_and_meta_on_one_center_line():
     from kivy.clock import Clock
     from libs.ui_layout import PAGEBAR_H, page_bar
     bar = page_bar(kicker='ARCHIVE', title='Sessions', meta='All events')
     bar.size = (dp(1280), dp(PAGEBAR_H))
     for _ in range(4):
         Clock.tick()
-    assert bar.title_label.top >= bar.meta_label.top
+    assert abs(bar.title_label.center_y - bar.meta_label.center_y) <= 1
     assert abs(bar.title_block.center_y - bar.center_y) <= 1
     assert abs(bar.kicker_label.center_y - bar.center_y) <= 1
     assert abs(bar.actions.center_y - bar.center_y) <= 1
@@ -199,21 +221,21 @@ def test_page_bar_empty_meta_is_dynamic_and_title_stays_centered():
     assert bar.meta_label.text == ''
     assert bar.meta_label.height == 0
     assert bar.meta_label.opacity == 0
-    assert bar.title_block.height == pytest.approx(dp(32))
+    assert bar.title_block.height == pytest.approx(dp(44))
     assert abs(bar.title_block.center_y - bar.center_y) <= 1
     assert abs(bar.title_label.center_y - bar.center_y) <= 1
 
     bar.set_meta('All events')
-    assert bar.title_block.height == pytest.approx(dp(52))
+    assert bar.title_block.height == pytest.approx(dp(44))
     for _ in range(4):
         Clock.tick()
-    assert bar.meta_label.height == pytest.approx(dp(20))
+    assert bar.meta_label.height == pytest.approx(dp(44))
     assert bar.meta_label.opacity == 1
-    assert bar.title_label.top >= bar.meta_label.top
+    assert abs(bar.title_label.center_y - bar.meta_label.center_y) <= 1
     assert abs(bar.title_block.center_y - bar.center_y) <= 1
 
     bar.set_meta('')
-    assert bar.title_block.height == pytest.approx(dp(32))
+    assert bar.title_block.height == pytest.approx(dp(44))
     for _ in range(4):
         Clock.tick()
     assert bar.meta_label.height == 0
@@ -224,8 +246,8 @@ def test_page_bar_empty_meta_is_dynamic_and_title_stays_centered():
     bar.meta_label.text = 'Direct assignment'
     for _ in range(4):
         Clock.tick()
-    assert bar.title_block.height == pytest.approx(dp(52))
-    assert bar.meta_label.height == pytest.approx(dp(20))
+    assert bar.title_block.height == pytest.approx(dp(44))
+    assert bar.meta_label.height == pytest.approx(dp(44))
     assert bar.meta_label.opacity == 1
 
 
