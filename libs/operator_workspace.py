@@ -359,15 +359,18 @@ class CaptureWorkspaceView(BoxLayout):
         self.mode_spinner = Spinner(text='Automatic sequence', values=[
             'Automatic sequence', 'One photo at a time'], size_hint=(1, None))
         self.mode_spinner.bind(text=self._on_mode_changed)
-        fields = (('EVENT', self.event_spinner, 1.25),
-                  ('FRAME', self.frame_spinner, 1.05),
-                  ('CAPTURE MODE', self.mode_spinner, 0.9))
-        for caption, widget, weight in fields:
+        fields = (('EVENT', self.event_spinner),
+                  ('FRAME', self.frame_spinner),
+                  ('CAPTURE MODE', self.mode_spinner))
+        self.job_columns = []
+        self.job_field_rows = []
+        for caption, widget in fields:
             column = BoxLayout(orientation='vertical', spacing=dp(2),
-                               size_hint=(weight, 1))
-            column.add_widget(_label(caption, height=caption_height, size=(1, None),
-                                     color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
-                                     font_size=ui_v2.fs(10.5)))
+                               size_hint=(1, 1))
+            caption_label = _label(caption, height=caption_height, size=(1, None),
+                                   color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                   font_size=ui_v2.fs(10.5))
+            column.add_widget(caption_label)
             ui_v2.style_spinner(widget, height=field_height, font_size=field_font)
             widget.shorten = True
             widget.shorten_from = 'right'
@@ -376,16 +379,18 @@ class CaptureWorkspaceView(BoxLayout):
                 field, 'text_size', (max(dp(1), size[0] - dp(18)), size[1])))
             column.add_widget(widget)
             column.add_widget(Widget(size_hint=(1, 1)))
+            self.job_columns.append(column)
+            self.job_field_rows.append((caption_label, widget))
             job.add_widget(column)
 
-        session = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(132),
+        session = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(120),
                             spacing=dp(1))
         session.add_widget(_label('SESSION', height=caption_height, size=(1, None),
                                   color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
                                   font_size=ui_v2.fs(10.5), halign='right'))
-        self.session_marker = _label('NEW', height=dp(27), size=(1, None),
-                                     color=ui_v2.INK, font=ui_v2.FONT_DISPLAY_BOLD,
-                                     font_size=ui_v2.fs(20), halign='right')
+        self.session_marker = _label('NEW', height=dp(30), size=(1, None),
+                                     color=ui_v2.INK, font=ui_v2.FONT_MONO_STRONG,
+                                     font_size=ui_v2.fs(13), halign='right')
         session.add_widget(self.session_marker)
         job.add_widget(session)
         self.add_widget(job)
@@ -568,6 +573,7 @@ class CaptureWorkspaceView(BoxLayout):
                                   font_size=ui_v2.fs(11), halign='right')
         self.count_label.width = dp(46)
         header.add_widget(self.count_label)
+        self.rail_header = header
         session_box.add_widget(header)
 
         counter = BoxLayout(size_hint=(1, None), height=dp(64), spacing=dp(8))
@@ -579,8 +585,9 @@ class CaptureWorkspaceView(BoxLayout):
         self.count_meta = _label('/ 3 taken', height=dp(64), size=(1, 1),
                                  color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
                                  font_size=ui_v2.fs(11))
-        self.count_meta.valign = 'bottom'
+        self.count_meta.valign = 'middle'
         counter.add_widget(self.count_meta)
+        self.rail_count_row = counter
         session_box.add_widget(counter)
 
         self.proof_wrap = FloatLayout(size_hint=(1, None), height=dp(205))
@@ -617,9 +624,10 @@ class CaptureWorkspaceView(BoxLayout):
                                       height=dp(52), size_hint=(1, None),
                                       font_size=16)
         session_box.add_widget(self.primary_button)
+        self.rail_primary = self.primary_button
         self.retake_button = _button('Retake selected photo', self._retake,
                                      color=ui_v2.PAPER_2, width=dp(280),
-                                     height=dp(36), size_hint=(1, None),
+                                     height=dp(34), size_hint=(1, None),
                                      font_size=13, outline=True)
         session_box.add_widget(self.retake_button)
         self.note_label = _label('', height=dp(46), size=(1, None),

@@ -4,6 +4,8 @@ import os
 import pytest
 from kivy.metrics import dp
 
+from test_operator_workspace_regressions import workspace  # noqa: F401 (pytest fixture)
+
 pytestmark = pytest.mark.skipif(
     os.environ.get('PHOTOBOOTH_KIVY_WIDGET_TESTS') != '1',
     reason='opt-in native layout checks',
@@ -119,6 +121,25 @@ def test_event_toolbar_and_project_cards_share_control_heights(event_screen):
                for card in screen.project_cards)
     assert abs(screen.save_button.center_y
                - screen.launch_button.center_y) <= 1
+
+
+def test_capture_job_strip_has_equal_columns_and_aligned_labels(workspace):
+    from kivy.clock import Clock
+    _app, _clock, screen = workspace
+    screen.size = (dp(1024), dp(700))
+    for _ in range(5):
+        Clock.tick()
+    view = screen._capture_view
+    assert len(view.job_columns) == 3
+    widths = [col.width for col in view.job_columns]
+    assert max(widths) - min(widths) <= 1
+    captions = [caption for caption, _field in view.job_field_rows]
+    fields = [field for _caption, field in view.job_field_rows]
+    assert len({round(caption.y, 1) for caption in captions}) == 1
+    assert len({round(field.y, 1) for field in fields}) == 1
+    assert all(caption.y >= field.top - 1 for caption, field in view.job_field_rows)
+    assert abs(view.count_big.center_y - view.count_meta.center_y) <= 1
+    assert view.primary_button.width >= 280
 
 
 def test_shared_heights_match_the_operator_scale():
