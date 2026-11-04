@@ -1713,6 +1713,8 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.root_layout.add_widget(self.global_header)
         self.root_layout.add_widget(self._editor_root)
         self.add_widget(self.root_layout)
+        self.body.bind(size=lambda *_args: Clock.schedule_once(
+            self._sync_scroll_layout, 0))
         self._refresh_all()
         Clock.schedule_once(self._force_layout, 0)
 
@@ -2214,9 +2216,11 @@ class LayoutEditorScreen(screens.ColorScreen):
         """
         if getattr(self, 'left_pane', None) is not None:
             spacing = float(self.left_pane.spacing or 0)
-            heading_h = dp(22) + dp(20)  # LAYERS header + hint
+            heading_h = dp(38)  # LAYERS header + hint
             compact = (self.width < dp(1180) or self.height < dp(760))
-            self.left_pane.spacing = dp(4 if compact else 6)
+            self.left_pane.spacing = dp(3 if compact else 6)
+            if compact:
+                self.left_pane.padding = (dp(12), dp(8), dp(12), dp(8))
             spacing = float(self.left_pane.spacing or 0)
             min_layer = dp(198 if compact else 200)
             # Footer grows to its content (up to a cap) so common layer/file
