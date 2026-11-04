@@ -1233,11 +1233,14 @@ class PhotoboothApp(App):
                     'code': 'layout_no_visible_photos',
                     'message': 'The layout has no visible photo layers; show at least one before capture.',
                 })
+        settings = getattr(self, '_camera_settings', None)
+        configured_model = getattr(settings, 'model', None) if settings is not None else None
         devices = getattr(self, 'devices', None)
         if devices is None:
             issues.append({
                 'code': 'camera_unavailable',
-                'message': 'The selected camera is not available. Connect and configure the Sony ZV-E10 (the built-in camera is never substituted).',
+                'message': (f'The selected camera is not available. Connect and configure '
+                            f'{configured_model or "Sony camera"} (the built-in camera is never substituted).'),
             })
         else:
             try:

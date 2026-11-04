@@ -75,7 +75,7 @@ def _serialize_camera_section(settings):
         '# present, otherwise the first OpenCV/AVFoundation webcam. Explicit gphoto2/model/port\n',
         '# never silently falls back to the built-in camera (macOS port policy).\n',
         f'BACKEND = {_format_value(settings.backend)}\n',
-        '# Optional libgphoto2 model, e.g. "Sony ZV-E10 (Control)". Leave empty to use the only camera.\n',
+        '# Optional libgphoto2 model, e.g. "Sony ILCE-7M4" or "Sony ZV-E1". Leave empty to use the only camera.\n',
         f'MODEL = {_format_value(settings.model)}\n',
         '# Optional libgphoto2 USB port. Leave empty: a replugged camera may appear on a new port.\n',
         f'PORT = {_format_value(settings.port)}\n',
