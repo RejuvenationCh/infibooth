@@ -282,6 +282,19 @@ def test_countdown_keeps_live_preview_visible(workspace):
     assert '5' in view.overlay_label.text
 
 
+def test_operator_header_controls_share_one_vertical_center(workspace):
+    from kivy.clock import Clock
+    _, _, screen = workspace
+    Clock.tick()
+    header = screen._header
+    controls = list(screen.nav_buttons.values()) + [
+        screen.camera_badge, screen.clock_label, screen.photos_button]
+    assert screen._brand_box.center_y == pytest.approx(header.center_y, abs=1)
+    assert screen._camera_box.center_y == pytest.approx(header.center_y, abs=1)
+    assert all(abs(c.center_y - header.center_y) <= 1 for c in controls)
+    assert all(c.top <= header.top and c.y >= header.y for c in controls)
+
+
 def test_operator_entry_expands_undersized_window(workspace):
     from kivy.core.window import Window
     app, clock, screen = workspace

@@ -1517,14 +1517,15 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self.add_widget(root)
 
         header = BoxLayout(size_hint=(1, None), height=dp(52), spacing=dp(12),
-                           padding=(dp(16), dp(4), dp(16), dp(8)))
+                           padding=(dp(16), 0, dp(16), 0))
         self._header = header
         with header.canvas.after:
             self._header_rule_color = Color(*ui_v2.RULE)
             self._header_rule = Rectangle(pos=header.pos, size=(header.width, dp(1)))
         header.bind(pos=self._sync_header_rule, size=self._sync_header_rule)
 
-        brand = FloatLayout(size_hint=(None, 1), width=dp(168))
+        brand = FloatLayout(size_hint=(None, None), width=dp(168), height=dp(32),
+                            pos_hint={'center_y': 0.5})
         self._brand_box = brand
         self._brand_mark = ui_v2.Panel(fill=ui_v2.RED, line=ui_v2.RED,
                                        size_hint=(None, None), size=(dp(9), dp(9)),
@@ -1538,7 +1539,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         header.add_widget(brand)
 
         nav = BoxLayout(size_hint=(None, None), width=dp(430), height=dp(32),
-                        spacing=dp(2))
+                        spacing=dp(2), pos_hint={'center_y': 0.5})
         self.nav_buttons = {}
         for key, text in (('capture', 'Capture'), ('frames', 'Frames'),
                           ('events', 'Events'), ('sessions', 'Sessions'),
@@ -1551,7 +1552,8 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         header.add_widget(nav)
         header.add_widget(Widget(size_hint=(1, 1)))
 
-        camera_box = BoxLayout(size_hint=(None, 1), width=dp(250), spacing=dp(7))
+        camera_box = BoxLayout(size_hint=(None, None), width=dp(250), height=dp(32),
+                               spacing=dp(7), pos_hint={'center_y': 0.5})
         self._camera_dot = ui_v2.Panel(fill=ui_v2.INK_3, line=ui_v2.INK_3,
                                         size_hint=(None, None), size=(dp(6), dp(6)),
                                         pos_hint={'center_y': 0.5})
@@ -1565,7 +1567,8 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self._camera_box = camera_box
         header.add_widget(camera_box)
 
-        self.clock_label = _label('', height=dp(30), size=(dp(84), 1),
+        self.clock_label = _label('', height=dp(32), size=(dp(84), dp(32)),
+                                  pos_hint={'center_y': 0.5},
                                   color=ui_v2.INK_2, font=ui_v2.FONT_MONO,
                                   font_size=ui_v2.fs(11.5), halign='right')
         header.add_widget(self.clock_label)
@@ -1573,6 +1576,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         self.photos_button = _button('Open photos', self.open_photo_folder,
                                      width=dp(112), height=dp(32), font_size=12,
                                      outline=True)
+        self.photos_button.pos_hint = {'center_y': 0.5}
         header.add_widget(self.photos_button)
         root.add_widget(header)
 
@@ -1649,23 +1653,27 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         header_compact = compact or (ui_v2.FONT_SCALE > 1.25 and width < dp(1450))
         if getattr(self, '_header', None) is not None:
             self._header.height = dp(44 if header_compact else 52)
-            self._header.padding = (dp(12 if header_compact else 16), dp(4),
-                                    dp(12 if header_compact else 16), dp(8))
+            self._header.padding = (dp(12 if header_compact else 16), 0,
+                                    dp(12 if header_compact else 16), 0)
             self._header.spacing = dp(8 if header_compact else 12)
         if getattr(self, '_brand_box', None) is not None:
             self._brand_box.width = dp(150 if header_compact else 168)
+            self._brand_box.height = dp(32)
         if getattr(self, '_nav', None) is not None:
             self._nav.width = dp(400 if header_compact else 470)
             for button in self.nav_buttons.values():
                 button.font_size = ui_v2.fs(11.5 if header_compact else 13)
         if getattr(self, '_camera_box', None) is not None:
             self._camera_box.width = dp(190 if header_compact else 320)
+            self._camera_box.height = dp(32)
             self.camera_badge.font_size = ui_v2.fs(9.5 if header_compact else 10.5)
         if getattr(self, 'clock_label', None) is not None:
             self.clock_label.width = dp(76 if header_compact else 84)
+            self.clock_label.height = dp(32)
             self.clock_label.font_size = ui_v2.fs(10.5 if header_compact else 11.5)
         if getattr(self, 'photos_button', None) is not None:
             self.photos_button.width = dp(104 if header_compact else 124)
+            self.photos_button.height = dp(32)
             self.photos_button.font_size = ui_v2.fs(11 if header_compact else 12)
 
     # -- lifecycle ---------------------------------------------------------
