@@ -52,6 +52,11 @@ def run_operator_screenshots(app, output_dir):
                'sizes': [], 'files': [], 'camera': 'synthetic fake-camera acceptance',
                'ok': False}
     os.makedirs(output_dir, exist_ok=True)
+    if os.environ.get('INFIBOOTH_SHOW_WINDOW') != '1':
+        try:
+            Window.hide()
+        except Exception:
+            pass
     app.devices = FakeOperatorCamera()
     app._camera_init_error = None
     app._camera_settings_error = None
@@ -69,7 +74,56 @@ def run_operator_screenshots(app, output_dir):
     screen._capture_view._refresh_options()
     screen._capture_view._refresh()
     sizes = [(1280, 800), (1024, 700)]
-    state = {'index': 0}
+    pages = [part.strip() for part in
+             os.environ.get('INFIBOOTH_SCREENSHOT_PAGES', '').split(',') if part.strip()]
+    results['pages'] = []
+    state = {'index': 0, 'page': 0, 'size': 0}
+
+    def page_file_path(page, width, height):
+        return os.path.join(output_dir, f'operator-{page}-{width}x{height}.png')
+
+    def capture_page():
+        page = pages[state['page']]
+        width, height = sizes[state['size']]
+        name = page_file_path(page, width, height)
+        try:
+            screen.show_page(page)
+            Window.size = (width, height)
+        except Exception as exc:
+            results['error'] = f'page {page} failed: {exc}'
+            finish()
+            return
+        Clock.schedule_once(lambda dt: take_page(page, width, height, name), 1.2)
+
+    def take_page(page, width, height, name):
+        try:
+            Window.screenshot(name=name)
+            matches = sorted(glob.glob(os.path.splitext(name)[0] + '*.png'))
+            actual = matches[0] if matches else name
+            if actual != name:
+                try:
+                    os.replace(actual, name)
+                except OSError:
+                    name = actual
+            results['pages'].append(name)
+        except Exception as exc:
+            results['error'] = f'page screenshot failed: {exc}'
+            finish()
+            return
+        state['size'] += 1
+        if state['size'] >= len(sizes):
+            state['size'] = 0
+            state['page'] += 1
+        if state['page'] >= len(pages):
+            finish()
+        else:
+            Clock.schedule_once(lambda dt: capture_page(), 0.5)
+
+    def start_pages(_dt=None):
+        if not pages:
+            finish()
+            return
+        capture_page()
 
     def normalize():
         files = []
@@ -89,6 +143,7 @@ def run_operator_screenshots(app, output_dir):
 
     def finish():
         normalize()
+        results['files'].extend(results.get('pages') or [])
         path = os.path.join(output_dir, 'operator-screenshots.json')
         with open(path, 'w', encoding='utf-8') as handle:
             json.dump(results, handle, indent=2, default=str)
@@ -100,9 +155,13 @@ def run_operator_screenshots(app, output_dir):
     def next_size(_dt=None):
         if state['index'] >= len(sizes):
             results['ok'] = True
-            finish()
+            Clock.schedule_once(start_pages, 0.4)
             return
         width, height = sizes[state['index']]
+        try:
+            Window.fullscreen = False
+        except Exception:
+            pass
         Window.size = (width, height)
         Clock.schedule_once(lambda dt: take(width, height), 1.0)
 

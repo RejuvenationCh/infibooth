@@ -187,6 +187,19 @@ class ScreenMgr(ScreenManager):
         return False
 
     def _on_key_down(self, window, keycode, scancode, codepoint, modifiers):
+        if keycode == 292:  # F11 toggles the operator fullscreen presentation.
+            from libs import display_settings
+            toggle = getattr(self.current_screen, '_toggle_fullscreen', None)
+            if callable(toggle):
+                toggle()
+            else:
+                try:
+                    state = not bool(Window.fullscreen)
+                    Window.fullscreen = state
+                    display_settings.set_fullscreen(state)
+                except Exception:
+                    return False
+            return True
         # Operator/editor screens own their focus-aware shortcuts; the legacy kiosk
         # ESC-home and global Space behavior must not fire over them.
         if self.current in (self.OPERATOR_WORKSPACE, self.LAYOUT_EDITOR, self.EVENT_EDITOR):

@@ -318,6 +318,15 @@ class PhotoboothApp(App):
 
     def build(self):
         Logger.info('PhotoboothApp: build().')
+        # The Kivy window exists by build time; enter fullscreen before the screen
+        # manager constructs operator widgets so typography scales to the display.
+        from libs import ui_v2
+        if self.FULLSCREEN:
+            try:
+                Window.fullscreen = True
+            except Exception:
+                pass
+        ui_v2.refresh_font_scale()
         self.sm = ScreenMgr(self, transition=FadeTransition(duration=0.08))
         if self._requested_screen:
             self.sm.current = self._requested_screen

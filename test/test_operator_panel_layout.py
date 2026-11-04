@@ -95,7 +95,7 @@ def test_session_rows_fill_viewport_and_long_details_are_scrollable(panel_app, p
         for row in view.rows_grid.children:
             assert row.width == pytest.approx(view.rows_grid.width)
             assert dp(32) <= row.height <= dp(36)
-            assert row.font_size == pytest.approx(sp(11))
+            assert row.font_size >= sp(12)
         view.details_label.text = '\n'.join(f'Camera original {i}: preserved, available' for i in range(150))
         for _ in range(8):
             Clock.tick()

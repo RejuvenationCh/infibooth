@@ -1,5 +1,19 @@
 # InfiBooth release / installation notes
 
+## 2.0.0 — InfiBooth Studio UI redesign
+
+InfiBooth 2.0 replaces the operator interface with a dark, native macOS
+creative-tool workspace. Capture is camera-first, the Frame Editor follows a
+Photoshop-style tool rail/context bar/canvas/layers/properties structure,
+Events is a project workspace, Sessions is a photographic read-only archive,
+and Camera is a technician setup panel. Functional text is raised to a readable
+minimum, with Montserrat and IBM Plex Mono bundled. All capture, camera,
+session, rendering and persistence behavior is unchanged.
+
+This release keeps the app windowed by default and is verified headlessly with
+an isolated data root and a clearly labelled synthetic operator camera. Physical
+Sony ZV-E10 capture was not repeated because the camera was not detected.
+
 ## 1.5.0 — operator workspace v2: proofing-table redesign (2026-11-04)
 
 The operator workspace now uses the approved “proofing table” visual system:
