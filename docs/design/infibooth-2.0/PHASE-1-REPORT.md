@@ -98,11 +98,11 @@ synthetic-camera captures in isolated data roots.
   configured model honestly but supports any gPhoto2-detected Sony model with a
   `Use any Sony camera` reset.
 - Editor compact-pane overflow fixed for the added header at 1024×700.
-- Tests: default **1285 passed, 127 skipped**; widget-enabled **1411 passed,
+- Tests: default **1292 passed, 120 skipped**; widget-enabled **1411 passed,
   1 skipped**; packaging 17 passed, 7 skipped.
-- Artifact: version 2.0.1, build `3e2a8d9`; DMG SHA-256
-  `8de107881c542c112021b7e326223c07803a07102a457eff7eef7a1dfefadb5a`;
+- Artifact: version 2.0.1, build `02a53af`; DMG SHA-256
+  `63a9b9d05196e172b4443ac6a2ae80a69c4972a5475d9a63f1d15ae4823c930c`;
   ZIP SHA-256
-  `f48d6d1819d4830744bc91f6a3dc56b24963eeb2e81e656757b02b8471528858`.
+  `5f9229de2a2460b9ed0a7b450f2472f9742667a95025652e386143af87d2b598`.
   Ad-hoc signed; Gatekeeper rejected as expected. Physical Sony capture not
   rerun (camera undetected).
