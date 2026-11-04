@@ -1503,19 +1503,20 @@ class CameraView(BoxLayout):
         split = BoxLayout(orientation='horizontal', size_hint=(1, 1))
         self.stage = _Monitor(size_hint=(1, 1))
         top = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                        height=dp(28), spacing=dp(10))
+                        height=dp(34), spacing=dp(10))
+        self.connection_row = top
         self.signal_dot = _Dot(color=ui_v2.RED, size=dp(8))
         self.signal_dot.pos_hint = {'center_y': 0.5}
         top.add_widget(self.signal_dot)
         self.signal_label = _line('Camera unavailable', size=13,
                                   color=ui_v2.MONITOR_INK, width=170,
-                                  height=28, bold=True)
+                                  height=34, bold=True)
         top.add_widget(self.signal_label)
-        self.signal_meta = _line('', size=12, color=MONITOR_LABEL, height=28,
+        self.signal_meta = _line('', size=12, color=MONITOR_LABEL, height=34,
                                  shorten=True)
         top.add_widget(self.signal_meta)
         self.check_label = _line('', size=12, color=MONITOR_LABEL, width=170,
-                                 height=28, halign='right', shorten=True)
+                                 height=34, halign='right', shorten=True)
         top.add_widget(self.check_label)
         self.stage.add_widget(top)
         self.stage.add_widget(ui_v2.rule(color=MONITOR_RULE))
@@ -1590,21 +1591,31 @@ class CameraView(BoxLayout):
 
         self.backend_spinner = Spinner(
             text='gphoto2', values=list(CAMERA_BACKENDS),
-            size_hint=(1, None), height=dp(36), shorten=True,
+            size_hint=(1, None), height=dp(34), shorten=True,
             shorten_from='right')
-        ui_v2.style_spinner(self.backend_spinner, height=36, font_size=13)
+        ui_v2.style_spinner(self.backend_spinner, height=34, font_size=13)
         self.backend_spinner.font_name = ui_v2.FONT_MONO
         self.backend_spinner.halign = 'left'
         self.backend_spinner.padding = (dp(8), 0)
         self.backend_spinner.bind(
             size=self.backend_spinner.setter('text_size'))
         self.backend_spinner.text_size = self.backend_spinner.size
-        self.body.add_widget(_field_block('Backend', self.backend_spinner))
+        self.backend_row = field_row('Backend', self.backend_spinner, label_width=88)
+        self.body.add_widget(self.backend_row)
 
-        self.model_input = _input(height=36, font_size=13)
-        self.body.add_widget(_field_block('Model', self.model_input))
-        self.port_input = _input(height=36, font_size=13)
-        self.body.add_widget(_field_block('USB port', self.port_input))
+        self.model_input = _input(height=34, font_size=13)
+        self.model_row = field_row('Model', self.model_input, label_width=88)
+        self.body.add_widget(self.model_row)
+        self.model_hint = _flow(
+            'Any gPhoto2-detected Sony model; leave empty to use the only camera.',
+            size=12, color=ui_v2.INK_3)
+        self.body.add_widget(self.model_hint)
+        self.port_input = _input(height=34, font_size=13)
+        self.port_row = field_row('USB port', self.port_input, label_width=88)
+        self.body.add_widget(self.port_row)
+        self.form_rows = [(self.backend_row.label_widget, self.backend_spinner),
+                          (self.model_row.label_widget, self.model_input),
+                          (self.port_row.label_widget, self.port_input)]
 
         self.advanced_button = _make_button(
             'Advanced diagnostics  +', self.toggle_advanced, width=120,

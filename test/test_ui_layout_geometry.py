@@ -68,6 +68,16 @@ def test_sessions_filter_and_inspector_labels_share_baselines(panel_app):
     assert abs(view.inspector_id_label.center_y - view.inspector_id_value.center_y) <= 1
 
 
+def test_camera_form_rows_align_label_and_control(panel_app):
+    from kivy.clock import Clock
+    from libs.operator_views import CameraView
+    view = layout(CameraView(panel_app), (1280, 800))
+    Clock.tick()
+    for label, control in view.form_rows:
+        assert abs(label.center_y - control.center_y) <= 1
+        assert control.height == pytest.approx(dp(34))
+
+
 def test_shared_heights_match_the_operator_scale():
     from libs.ui_layout import (CONTROL_H, HEADER_COMPACT_H, HEADER_H,
                                 LABEL_COL, PAGEBAR_H, TOOLBAR_H)
