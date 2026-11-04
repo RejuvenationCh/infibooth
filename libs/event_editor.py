@@ -459,9 +459,9 @@ class EventEditorScreen(screens.ColorScreen):
 
     def _build_toolbar(self):
         self.save_button = _button('SAVE', self.on_save, width=dp(88),
-                                   height=dp(34), font_size=12)
+                                   height=dp(44), font_size=12)
         self.activate_button = _button('ACTIVATE', self.on_activate,
-                                       width=dp(104), height=dp(34), font_size=12)
+                                       width=dp(104), height=dp(44), font_size=12)
         self.launch_button = _button('LAUNCH BOOTH', self.on_launch_booth,
                                      color=ui_v2.RED, width=dp(154),
                                      height=dp(44), font_size=12)
