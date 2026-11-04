@@ -10,7 +10,7 @@ from kivy.logger import Logger
 
 from libs.camera_settings import CameraBackendError, CameraSettings, validate_camera_settings
 from libs.file_utils import FileUtils
-from libs.sony_models import camera_model_matches
+from libs.sony_models import camera_model_matches, normalize_model_name
 
 try:
     import cups
@@ -1140,7 +1140,8 @@ class DeviceUtils:
                     'No tethered gPhoto2 camera is detected. Connect the camera in PC '
                     'Remote mode over USB, or select backend opencv explicitly. '
                     f'{_CAMERA_BUSY_HINT}')
-            models = {candidate_model for candidate_model, _ in candidates}
+            models = {normalize_model_name(candidate_model)
+                      for candidate_model, _ in candidates}
             if len(candidates) > 1 and len(models) > 1:
                 raise CameraBackendError(
                     'Multiple different tethered cameras detected: '
@@ -1187,7 +1188,8 @@ class DeviceUtils:
                         'Clear [Camera] PORT (recommended after replugging) or set the '
                         'current port/model; the built-in webcam is not used when a '
                         'tethered camera is selected.')
-            models = {candidate_model for candidate_model, _ in matches}
+            models = {normalize_model_name(candidate_model)
+                      for candidate_model, _ in matches}
             if len(matches) > 1 and len(models) > 1:
                 ports = ', '.join(candidate_port for _, candidate_port in matches)
                 raise CameraBackendError(

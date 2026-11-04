@@ -409,3 +409,11 @@ def test_sony_model_never_matches_nikon_on_same_port(monkeypatch):
     with pytest.raises(CameraBackendError, match='No tethered camera matches'):
         _select_sony(monkeypatch, [('Nikon Z 8', 'usb:001,007')],
                      model='Sony ZV-E10', port='usb:001,007')
+
+
+def test_generic_sony_aliases_for_one_model_are_not_ambiguous(monkeypatch):
+    utils = _select_sony(monkeypatch, [
+        ('Sony ZV-E10', 'usb:001,008'),
+        ('Sony ZV-E10 (Control)', 'usb:001,009'),
+    ], model='Sony')
+    assert utils._model.startswith('Sony ZV-E10')
