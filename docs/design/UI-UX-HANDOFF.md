@@ -3,13 +3,13 @@
 **Snapshot:** 2026-11-04
 **Repo:** `/Users/rejuvenation/py-photobooth-simple-macos`
 **Branch:** `macos-photobooth`
-**Latest product commit:** `1f6cb73` (alignment + Sony camera support)
+**Latest product commit:** `9bd5cd0` (alignment + Sony camera support)
 **This handoff:** docs-only addition on top of that commit
 **Working tree:** docs-only changes; product code committed
-**Installed app:** `/Applications/InfiBooth.app`, version **2.0.0**, build **`1f6cb73`**
+**Installed app:** `/Applications/InfiBooth.app`, version **2.0.0**, build **`9bd5cd0`**
 **Product:** InfiBooth, a native macOS Kivy photo-booth operator app for a Sony ZV-E10.
 
-The app is functional and tested. **InfiBooth 2.0 — the dark professional creative-tool workspace — is implemented and installed** (commit `1f6cb73`, version 2.0.0). The 2.0 design source is repo-root `design.md` / `restrictions.md` / `deepseek_prompt.md`, with the implementation report at `docs/design/infibooth-2.0/PHASE-1-REPORT.md`. The earlier paper “proofing table” direction is superseded and retained only as historical reference.
+The app is functional and tested. **InfiBooth 2.0 — the dark professional creative-tool workspace — is implemented and installed** (commit `9bd5cd0`, version 2.0.0). The 2.0 design source is repo-root `design.md` / `restrictions.md` / `deepseek_prompt.md`, with the implementation report at `docs/design/infibooth-2.0/PHASE-1-REPORT.md`. The earlier paper “proofing table” direction is superseded and retained only as historical reference.
 
 ---
 
@@ -115,11 +115,11 @@ Implemented and tested:
 
 **Installed 2.0.0 artifact:**
 
-- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `c8069a1254af61429d538179c9b18abb975d96084f5bd181751a25e32cc15b0e`
-- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `cc8c3dd9c0dd0969d4c54f6637ae3c07a2b6d8228cdaecd3555552376d8ddc5b`
-- Build metadata records version 2.0.0, build `1f6cb73`, commit `1f6cb73`, clean tree at build time.
+- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `e14f1b4e0e078f5999496572aa022c193d2d17ee9d76c4304198672ae9d1e0ec`
+- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `d64fa19bb582d51c7741af31b3939db86b22cdc4af2eb06bb68be73a82ca2192`
+- Build metadata records version 2.0.0, build `9bd5cd0`, commit `9bd5cd0`, clean tree at build time.
 - DMG read-only self-test passes. Signing is **ad-hoc only**; Gatekeeper/notarization is not claimed.
-- Full test suite at this HEAD: **1291 passed, 120 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1410 passed, 1 skipped**; packaging **17 passed, 7 skipped**.
+- Full test suite at this HEAD: **1292 passed, 120 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1411 passed, 1 skipped**; packaging **17 passed, 7 skipped**.
 - Installed bundle launches with `PHOTOBOOTH_DATA_ROOT` isolated and `--operator-screenshot` returns `ok: true` with both 1024×700 and 1280×800 PNGs.
 
 The product now ships the **2.0 UI**. Final screenshots are in `docs/screenshots/operator-*.png`; the implementation report is `docs/design/infibooth-2.0/PHASE-1-REPORT.md`.
@@ -239,9 +239,9 @@ plutil -p /Applications/InfiBooth.app/Contents/Info.plist \
 
 1. The 2.0 brief replaced the prior paper direction; the dark creative-tool UI is implemented in native Kivy without changing capture/session/renderer/persistence contracts.
 2. Main files: shell + Capture (`libs/operator_workspace.py`), frame editor (`libs/layout_editor.py`), Events (`libs/event_editor.py`), Sessions/Camera (`libs/operator_views.py`), theme (`libs/ui_v2.py`), screenshot isolation (`libs/operator_screenshot_mode.py`).
-3. Full default suite **1291 passed, 120 skipped**; widget-enabled suite **1410 passed, 1 skipped**; packaging **17 passed, 7 skipped**. All verification headless.
+3. Full default suite **1292 passed, 120 skipped**; widget-enabled suite **1411 passed, 1 skipped**; packaging **17 passed, 7 skipped**. All verification headless.
 4. Rebuilt **2.0.0** from clean HEAD `e21ce25`, ad-hoc signed, DMG read-only self-test passed, installed into `/Applications/InfiBooth.app`.
-5. Physical Sony capture was **not rerun** because the camera is not detected. Screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `1f6cb73`.
+5. Physical Sony capture was **not rerun** because the camera is not detected. Screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `9bd5cd0`.
 6. The host display is 1280×800; 1512×982/1920×1080 windows could not be captured pixel-for-pixel. Type scaling is driven by real window height and can be simulated with `INFIBOOTH_FONT_SCALE`.
 7. Remaining validation if hardware/large display becomes available: physical capture, 1512/1920 visual pass, DMG install on a second clean account, and a quick operator pass with existing production data.
 
