@@ -392,6 +392,7 @@ class CaptureWorkspaceView(BoxLayout):
                                      color=ui_v2.INK, font=ui_v2.FONT_MONO_STRONG,
                                      font_size=ui_v2.fs(13), halign='right')
         session.add_widget(self.session_marker)
+        session.add_widget(Widget(size_hint=(1, 1)))
         job.add_widget(session)
         self.add_widget(job)
 
