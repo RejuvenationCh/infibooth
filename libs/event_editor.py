@@ -475,7 +475,7 @@ class EventEditorScreen(screens.ColorScreen):
                                      color=ui_v2.RED, width=dp(154),
                                      height=dp(44), font_size=12)
         self.event_pagebar = page_bar(
-            kicker='EVENTS', title='Events', meta='Active project: —',
+            kicker='EVENTS', title='Events', meta='Projects · local',
             actions=[self.save_button, self.activate_button, self.launch_button])
         self.pagebar = self.event_pagebar
         self.page_title = self.event_pagebar.title_label
@@ -959,11 +959,7 @@ class EventEditorScreen(screens.ColorScreen):
         self._refresh_events()
         self._load_form_from_model()
         self._refresh_preflight()
-        active_name = self._active_event_name()
-        self.state_label.text = 'Active project: ' + active_name
-        self.state_label.color = (
-            ui_v2.INK_2 if active_name not in ('(none)', '(unavailable)', '(missing)')
-            else ui_v2.INK_3)
+        self.state_label.text = 'Projects · local'
 
     def _active_event_name(self):
         try:
