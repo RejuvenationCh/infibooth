@@ -35,7 +35,7 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
 
 - Default suite: **1266 passed, 98 skipped**.
 - Widget-enabled suite (`PHOTOBOOTH_KIVY_WIDGET_TESTS=1`, `KIVY_GL_BACKEND=mock`):
-  **1356 passed, 8 skipped**.
+  **1410 passed, 1 skipped**.
 - Packaging: **17 passed, 7 skipped**.
 - Capture/workspace targeted: 28 passed. Display settings: 3 passed.
 - All verification was headless; no windows were shown during tests/captures.
@@ -60,13 +60,13 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
 
 ## Artifact
 
-- Version: 2.0.0; build id `e21ce25`, commit `e21ce25`, built from clean HEAD.
-- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `ad6cc35e21891c91a249f7868700bd61ae1599d876843927f46a33188b028755`
-- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `0ec84b122f9b11b49265c0ba434a38ecde6680aaf1264ab5d4866db5bb505a30`
+- Version: 2.0.0; build id `1f6cb73`, commit `1f6cb73`, built from clean HEAD.
+- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `c8069a1254af61429d538179c9b18abb975d96084f5bd181751a25e32cc15b0e`
+- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `cc8c3dd9c0dd0969d4c54f6637ae3c07a2b6d8228cdaecd3555552376d8ddc5b`
 - DMG read-only self-test passed; installed to `/Applications/InfiBooth.app`.
 - Signing: ad-hoc only; Gatekeeper assessment rejected as expected. Not
   distribution-ready without Developer ID/notarization.
-- Installed bundle verifies version 2.0.0/build `e21ce25` and its headless
+- Installed bundle verifies version 2.0.0/build `1f6cb73` and its headless
   `--operator-screenshot` path returns `ok: true`.
 
 ## Alignment and Sony support pass (2026-11-04)
