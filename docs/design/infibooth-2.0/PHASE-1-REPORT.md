@@ -87,3 +87,22 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
 Focused suites: 167 passed (alignment, views, editor/events, device selection,
 Sony matcher). Camera hardware still undetected; all screenshots remain
 synthetic-camera captures in isolated data roots.
+
+## 2.0.1 follow-up — consistent operator chrome
+
+- One global `OperatorHeader` now appears on Capture, Frame Editor, Events,
+  Sessions and Camera: INFIBOOTH mark, five text tabs, camera status, clock,
+  Open photos. Editor/Events no longer render their own BACK chrome.
+- Removed ACTIVE/IDLE event badges and ACTIVE/INACTIVE docket chips.
+- Sessions inspector de-duplicated and tightened; Camera page presents the
+  configured model honestly but supports any gPhoto2-detected Sony model with a
+  `Use any Sony camera` reset.
+- Editor compact-pane overflow fixed for the added header at 1024×700.
+- Tests: default **1285 passed, 127 skipped**; widget-enabled **1411 passed,
+  1 skipped**; packaging 17 passed, 7 skipped.
+- Artifact: version 2.0.1, build `3e2a8d9`; DMG SHA-256
+  `8de107881c542c112021b7e326223c07803a07102a457eff7eef7a1dfefadb5a`;
+  ZIP SHA-256
+  `f48d6d1819d4830744bc91f6a3dc56b24963eeb2e81e656757b02b8471528858`.
+  Ad-hoc signed; Gatekeeper rejected as expected. Physical Sony capture not
+  rerun (camera undetected).
