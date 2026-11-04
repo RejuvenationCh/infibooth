@@ -408,3 +408,21 @@ def test_frame_selection_is_remembered_per_event(workspace):
     # Returning to the first event restores its remembered frame.
     view.event_spinner.text = first_event_name
     assert view._current_frame_index() == 1
+
+
+@pytest.mark.parametrize('size', [(1024, 700), (1280, 800)])
+def test_every_operator_page_fits_the_shell_header_and_statusline(workspace, size):
+    from kivy.clock import Clock
+    from kivy.metrics import dp
+    _app, _clock, screen = workspace
+    screen.size = (dp(size[0]), dp(size[1]))
+    screen._on_window_resize(None, screen.size)
+    for _ in range(3):
+        Clock.tick()
+    for page in ('capture', 'sessions', 'camera'):
+        screen.show_page(page)
+        for _ in range(3):
+            Clock.tick()
+        assert screen.content.right <= screen.root_layout.right
+        assert screen.content.top < screen.nav_buttons['capture'].y
+        assert screen.status_label.top <= screen.content.y

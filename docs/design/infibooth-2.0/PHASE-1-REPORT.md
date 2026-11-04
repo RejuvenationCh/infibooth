@@ -68,3 +68,22 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
   distribution-ready without Developer ID/notarization.
 - Installed bundle verifies version 2.0.0/build `e21ce25` and its headless
   `--operator-screenshot` path returns `ok: true`.
+
+## Alignment and Sony support pass (2026-11-04)
+
+- Shared geometry moved into `libs/ui_layout.py`: `PAGEBAR_H=56`, `TOOLBAR_H=40`,
+  `CONTROL_H=34`, `HEADER_H=52`, `HEADER_COMPACT_H=44`, `LABEL_COL=88`.
+- Global header controls now share one centre line; Sessions/Camera/Events page
+  bars use the same single-line title+meta block and right-side action strip.
+- Sessions filter, table headers, and inspector use one 34 dp row grid; Camera
+  fields use an 88 dp label column; Capture job strip uses three equal columns
+  and a top-aligned session block.
+- Added `test/test_ui_layout_geometry.py` plus cross-page shell-fit regressions.
+- Sony support: `libs/sony_models.py` matches any gPhoto2-reported Sony model,
+  strips transport suffixes, preserves exact-model ambiguity, and is used by
+  candidate selection and stale-port recovery. Existing windowed/headless
+  behavior and camera protocols are unchanged.
+
+Focused suites: 167 passed (alignment, views, editor/events, device selection,
+Sony matcher). Camera hardware still undetected; all screenshots remain
+synthetic-camera captures in isolated data roots.
