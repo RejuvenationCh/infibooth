@@ -45,6 +45,19 @@ def test_page_bar_puts_every_item_on_one_center_line():
     assert bar.height == pytest.approx(dp(PAGEBAR_H))
 
 
+@pytest.mark.parametrize('view_name', ['SessionsView', 'CameraView'])
+def test_page_bar_height_and_action_alignment(panel_app, view_name):
+    from kivy.clock import Clock
+    from libs.operator_views import CameraView, SessionsView
+    from libs.ui_layout import PAGEBAR_H
+    view = layout((SessionsView if view_name == 'SessionsView' else CameraView)(panel_app),
+                  (1280, 800))
+    Clock.tick()
+    assert view.pagebar.height == pytest.approx(dp(PAGEBAR_H))
+    assert abs(view.pagebar_title.center_y - view.pagebar.center_y) <= 1
+    assert abs(view.pagebar_actions.center_y - view.pagebar.center_y) <= 1
+
+
 def test_shared_heights_match_the_operator_scale():
     from libs.ui_layout import (CONTROL_H, HEADER_COMPACT_H, HEADER_H,
                                 LABEL_COL, PAGEBAR_H, TOOLBAR_H)

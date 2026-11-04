@@ -63,6 +63,7 @@ from kivy.uix.widget import Widget
 
 import libs.screens as screens
 from libs import ui_v2
+from libs.ui_layout import page_bar
 from libs.operator_sharing import selected_session_share_status
 
 # InfiBooth 2.0 dark shell aliases. The workspace paints the dark app canvas;
@@ -854,22 +855,13 @@ class SessionsView(BoxLayout):
     # -- construction --------------------------------------------------
 
     def _build(self):
-        pagebar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(48), spacing=dp(12),
-                            padding=(dp(16), 0))
-        pagebar.add_widget(_line('ARCHIVE', size=12, color=ui_v2.INK_3,
-                                 width=78, height=48, bold=True))
-        title = ui_v2.display('Sessions', size=22, color=ui_v2.INK)
-        title.size_hint = (None, 1)
-        title.width = dp(140)
-        pagebar.add_widget(title)
-        self.page_meta = _line('', size=13, color=ui_v2.INK_3, height=48,
-                               shorten=True)
-        pagebar.add_widget(self.page_meta)
         self.readonly_tag = _Tag('READ-ONLY', width=dp(104), height=dp(24))
-        self.readonly_tag.pos_hint = {'center_y': 0.5}
-        pagebar.add_widget(self.readonly_tag)
-        self.add_widget(pagebar)
+        self.pagebar = page_bar(kicker='ARCHIVE', title='Sessions',
+                                actions=[self.readonly_tag])
+        self.pagebar_title = self.pagebar.title_block
+        self.pagebar_actions = self.pagebar.actions
+        self.page_meta = self.pagebar.meta_label
+        self.add_widget(self.pagebar)
         self.add_widget(ui_v2.rule())
 
         toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
@@ -1475,26 +1467,16 @@ class CameraView(BoxLayout):
         self.refresh()
 
     def _build(self):
-        pagebar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(48), spacing=dp(12),
-                            padding=(dp(16), 0))
-        pagebar.add_widget(_line('SETUP', size=12, color=ui_v2.INK_3,
-                                 width=64, height=48, bold=True))
-        title = ui_v2.display('Camera', size=22, color=ui_v2.INK)
-        title.size_hint = (None, 1)
-        title.width = dp(128)
-        pagebar.add_widget(title)
-        self.page_meta = _line('', size=13, color=ui_v2.INK_3, height=48,
-                               shorten=True)
-        pagebar.add_widget(self.page_meta)
         self.connection_tag = _Tag('', width=dp(112), height=dp(24), size=12)
-        self.connection_tag.pos_hint = {'center_y': 0.5}
-        pagebar.add_widget(self.connection_tag)
         self.status_label = _line('', size=13, color=ui_v2.INK_2,
-                                  width=230, height=48, halign='right',
+                                  width=230, height=34, halign='right',
                                   shorten=True)
-        pagebar.add_widget(self.status_label)
-        self.add_widget(pagebar)
+        self.pagebar = page_bar(kicker='SETUP', title='Camera',
+                                actions=[self.connection_tag, self.status_label])
+        self.pagebar_title = self.pagebar.title_block
+        self.pagebar_actions = self.pagebar.actions
+        self.page_meta = self.pagebar.meta_label
+        self.add_widget(self.pagebar)
         self.add_widget(ui_v2.rule())
 
         split = BoxLayout(orientation='horizontal', size_hint=(1, 1))
