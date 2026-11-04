@@ -3,13 +3,13 @@
 **Snapshot:** 2026-11-04  
 **Repo:** `/Users/rejuvenation/py-photobooth-simple-macos`  
 **Branch:** `macos-photobooth`  
-**Latest code/mockup commit:** `03b1d93` (mockup docs only)  
+**Latest product commit:** `e21ce25` (2.0.0 implementation + Montserrat license)  
 **This handoff:** docs-only addition on top of that commit  
-**Working tree:** clean  
-**Installed app:** `/Applications/InfiBooth.app`, version **1.5.0**, build **`1ec9b4f`**  
+**Working tree:** docs-only changes; product code committed  
+**Installed app:** `/Applications/InfiBooth.app`, version **2.0.0**, build **`e21ce25`**  
 **Product:** InfiBooth, a native macOS Kivy photo-booth operator app for a Sony ZV-E10.
 
-The app is functional and tested. The approved **v2 “proofing table” UI/UX is now implemented** in native Kivy (commit `1ec9b4f`, version 1.5.0). The previous v1 mockup remains rejected as “too AI slop”; the v2 design source is `docs/design/ui-v2-2026-11-03/`.
+The app is functional and tested. **InfiBooth 2.0 — the dark professional creative-tool workspace — is implemented and installed** (commit `e21ce25`, version 2.0.0). The 2.0 design source is repo-root `design.md` / `restrictions.md` / `deepseek_prompt.md`, with the implementation report at `docs/design/infibooth-2.0/PHASE-1-REPORT.md`. The earlier paper “proofing table” direction is superseded and retained only as historical reference.
 
 ---
 
@@ -110,18 +110,19 @@ Implemented and tested:
 - 1.3.9 — asynchronous “connecting” state; removed blurred preview side bars.
 - 1.4.0 — frame editor drag/reorder/UX.
 - 1.4.1 — per-event frame memory; scrollable/reachable editor panes; readable `UP`/`DN`/`::` labels.
-- 1.5.0 — operator workspace v2 proofing-table redesign; paper/ink shell, rebuilt Capture rail and proof, reskinned Frames/Events/Sessions/Camera; current installed build.
+- 1.5.0 — operator workspace v2 proofing-table redesign; paper/ink shell, rebuilt Capture rail and proof, reskinned Frames/Events/Sessions/Camera.
+- 2.0.0 — dark professional creative-tool UI; camera-first Capture, Photoshop-style Frame Editor, project Events, photographic read-only Sessions, technician Camera; readable type floor; current installed build.
 
-**Installed 1.5.0 artifact:**
+**Installed 2.0.0 artifact:**
 
-- `dist/InfiBooth-1.5.0-arm64.dmg` — SHA-256 `2e4041aafe8c76c675b0318eed1148e3e0bee34c3d9c6a7b1b5b85222ccd9a3a`
-- `dist/InfiBooth-1.5.0-arm64.zip` — SHA-256 `f4e6ae9474d97259b497485403df41024054ce9baa5c4b4221b6f3d4960fafdb`
-- Build metadata records version 1.5.0, build `1ec9b4f`, commit `1ec9b4ff9083233ddc74ea1ad2f62914ebf337f7`, clean tree at build time.
+- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `ad6cc35e21891c91a249f7868700bd61ae1599d876843927f46a33188b028755`
+- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `0ec84b122f9b11b49265c0ba434a38ecde6680aaf1264ab5d4866db5bb505a30`
+- Build metadata records version 2.0.0, build `e21ce25`, commit `e21ce25`, clean tree at build time.
 - DMG read-only self-test passes. Signing is **ad-hoc only**; Gatekeeper/notarization is not claimed.
-- Full test suite at this HEAD: **1263 passed, 98 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1360 passed, 1 skipped**.
+- Full test suite at this HEAD: **1259 passed, 105 skipped** (`.venv/bin/python -m pytest`, exit 0); widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**.
 - Installed bundle launches with `PHOTOBOOTH_DATA_ROOT` isolated and `--operator-screenshot` returns `ok: true` with both 1024×700 and 1280×800 PNGs.
 
-The product now ships the **v2 UI**. Design source, all 20 intended states, and the implementation notes are in `docs/design/ui-v2-2026-11-03/`.
+The product now ships the **2.0 UI**. Final screenshots are in `docs/screenshots/operator-*.png`; the implementation report is `docs/design/infibooth-2.0/PHASE-1-REPORT.md`.
 
 ---
 
@@ -234,14 +235,15 @@ plutil -p /Applications/InfiBooth.app/Contents/Info.plist \
 
 ---
 
-## 7. Status after v2 implementation
+## 7. Status after 2.0 implementation
 
-1. v2 mockups were completed at 10 stages × 2 sizes and approved by the user.
-2. Implemented in native Kivy without changing the capture/session/editor contracts: shell + Capture (`libs/operator_workspace.py`), frame editor (`libs/layout_editor.py`), Events (`libs/event_editor.py`), Sessions/Camera (`libs/operator_views.py`), shared theme (`libs/ui_v2.py`).
-3. Full suite and widget-enabled suite pass; screenshots at 1024×700 and 1280×800 are in `docs/screenshots/operator-*.png`.
-4. Rebuilt 1.5.0 from clean HEAD, ad-hoc signed, DMG read-only self-test passed, installed into `/Applications/InfiBooth.app`.
-5. Physical Sony capture was **not rerun** because the camera is not detected. The v2 screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `1ec9b4f`.
-6. Remaining validation if hardware becomes available: physical capture, DMG install on a second clean account, and a quick operator pass with existing production data.
+1. The 2.0 brief replaced the prior paper direction; the dark creative-tool UI is implemented in native Kivy without changing capture/session/renderer/persistence contracts.
+2. Main files: shell + Capture (`libs/operator_workspace.py`), frame editor (`libs/layout_editor.py`), Events (`libs/event_editor.py`), Sessions/Camera (`libs/operator_views.py`), theme (`libs/ui_v2.py`), screenshot isolation (`libs/operator_screenshot_mode.py`).
+3. Full default suite **1259 passed, 105 skipped**; widget-enabled suite **1356 passed, 8 skipped**; packaging **17 passed, 7 skipped**. All verification headless.
+4. Rebuilt **2.0.0** from clean HEAD `e21ce25`, ad-hoc signed, DMG read-only self-test passed, installed into `/Applications/InfiBooth.app`.
+5. Physical Sony capture was **not rerun** because the camera is not detected. Screenshots use a clearly labelled **synthetic operator camera**; do not claim physical-camera acceptance for build `e21ce25`.
+6. The host display is 1280×800; 1512×982/1920×1080 windows could not be captured pixel-for-pixel. Type scaling is driven by real window height and can be simulated with `INFIBOOTH_FONT_SCALE`.
+7. Remaining validation if hardware/large display becomes available: physical capture, 1512/1920 visual pass, DMG install on a second clean account, and a quick operator pass with existing production data.
 
 ---
 

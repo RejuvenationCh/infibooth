@@ -57,3 +57,14 @@ Version: 2.0.0. Specs: repo-root `design.md`, `restrictions.md`,
   workspace itself is dark.
 - No camera backend, capture protocol, renderer, layout schema, session store or
   production photo data was changed.
+
+## Artifact
+
+- Version: 2.0.0; build id `e21ce25`, commit `e21ce25`, built from clean HEAD.
+- `dist/InfiBooth-2.0.0-arm64.dmg` — SHA-256 `ad6cc35e21891c91a249f7868700bd61ae1599d876843927f46a33188b028755`
+- `dist/InfiBooth-2.0.0-arm64.zip` — SHA-256 `0ec84b122f9b11b49265c0ba434a38ecde6680aaf1264ab5d4866db5bb505a30`
+- DMG read-only self-test passed; installed to `/Applications/InfiBooth.app`.
+- Signing: ad-hoc only; Gatekeeper assessment rejected as expected. Not
+  distribution-ready without Developer ID/notarization.
+- Installed bundle verifies version 2.0.0/build `e21ce25` and its headless
+  `--operator-screenshot` path returns `ok: true`.
