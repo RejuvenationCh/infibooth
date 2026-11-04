@@ -1215,10 +1215,7 @@ class SessionsView(BoxLayout):
         self.inspector_proof.filled = (0 if row.get('legacy')
                                        else int(row.get('capture_count') or 0))
         session_id = row.get('id')
-        session_line = (f"Session: {session_id}" if row.get('legacy')
-                        else f"Session: #{_short_code(session_id)}")
         lines = [
-            session_line,
             f"Created: {_fmt_when(row.get('created_at')) if row.get('created_at') else 'unknown'}",
             f"Status: {row.get('status_label')}",
         ]
@@ -1233,7 +1230,6 @@ class SessionsView(BoxLayout):
             lines.append(f"Event: #{_short_code(row.get('event_id'))}"
                          if row.get('event_id') else 'Event: unknown')
             lines.append(f"Captures: {row.get('capture_count') if row.get('capture_count') is not None else 'unknown'}")
-            lines.append(f"Recorded outputs: {row.get('output_count')}")
             self._load_session_details(row, lines)
             if (self._selected_target is not None
                     and self._selected_target.is_file()):
@@ -1299,7 +1295,7 @@ class SessionsView(BoxLayout):
                     collage = existing_path(candidate)
                     break
         if output_paths:
-            lines.append('Outputs: ' + ', '.join(path.name for path in output_paths[:6]))
+            lines.append(f'Outputs: {len(output_paths)} file(s)')
         else:
             lines.append('Outputs: none recorded for this session.')
         if collage is not None:
@@ -1575,7 +1571,7 @@ class CameraView(BoxLayout):
         self.add_widget(split)
 
         self.normal_panel = _StatusWash()
-        self.selected_label = _flow('Selected camera: unknown', size=14,
+        self.selected_label = _flow('Configured camera: any Sony camera', size=14,
                                     bold=True, color=ui_v2.INK)
         self.normal_panel.add_widget(self.selected_label)
         self.detail_label = _flow('', size=12.5, color=ui_v2.INK_2)
@@ -1607,9 +1603,15 @@ class CameraView(BoxLayout):
         self.model_row = field_row('Model', self.model_input, label_width=88)
         self.body.add_widget(self.model_row)
         self.model_hint = _flow(
-            'Any gPhoto2-detected Sony model; leave empty to use the only camera.',
-            size=12, color=ui_v2.INK_3)
+            'Any gPhoto2-detected Sony model works. Leave Model empty to use '
+            'the only Sony camera found.', size=12, color=ui_v2.INK_3)
         self.body.add_widget(self.model_hint)
+        self.any_sony_button = _make_button(
+            'Use any Sony camera', self._clear_model, width=200, height=30,
+            font_size=12.5, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
+            color=ui_v2.INK_2)
+        self.any_sony_button.size_hint_x = 1
+        self.body.add_widget(self.any_sony_button)
         self.port_input = _input(height=34, font_size=13)
         self.port_row = field_row('USB port', self.port_input, label_width=88)
         self.body.add_widget(self.port_row)
@@ -1672,6 +1674,12 @@ class CameraView(BoxLayout):
         form.add_widget(ui_v2.rule(color=ui_v2.RULE))
         form.add_widget(actions_wrap)
 
+    def _clear_model(self, *_args):
+        self.model_input.text = ''
+        self.model_input.focus = True
+        self.detail_label.text = ('Model cleared. Save + reconnect to accept the '
+                                  'first gPhoto2-detected Sony camera.')
+
     # -- status ---------------------------------------------------------
 
     def _read_status(self):
@@ -1719,11 +1727,14 @@ class CameraView(BoxLayout):
         model = settings.get('model') or description['model'] or ''
         backend = settings.get('backend') or description.get('backend') or ''
         port = settings.get('port') or description.get('port') or ''
-        self.selected_label.text = f"Selected camera: {model or 'not selected'}"
+        self.selected_label.text = (f"Configured model: {model}" if model
+                                    else 'Configured model: any Sony camera')
         connection = ' · '.join(str(description[key]) for key in ('backend', 'port')
                                 if description.get(key))
-        self.detail_label.text = '\n'.join(part for part in
-                                           (connection, description['detail']) if part)
+        self.detail_label.text = '\n'.join(part for part in (
+            connection, 'Any gPhoto2-detected Sony model is accepted; '
+            'Clear the Model field to use any Sony camera.',
+            description['detail']) if part)
         self.status_label.text = 'Camera ready' if available else 'Camera not available'
         tone = ui_v2.GREEN if available else ui_v2.RED
         self.status_label.color = tone
@@ -1732,7 +1743,6 @@ class CameraView(BoxLayout):
             text='Connected' if available else 'Unavailable', color=tone,
             line=_tint(tone, 0.55), fill=_tint(tone, 0.08))
         self.page_meta.text = '  ·  '.join(part for part in (
-            model or 'No camera selected',
             backend or 'Backend not configured',
             'Connected' if available else 'Not connected') if part)
         self.signal_dot.set_color(tone)
@@ -1746,8 +1756,8 @@ class CameraView(BoxLayout):
         self.check_label.text = 'Checked ' + checked
         self.stage_headline.text = ('Camera ready' if available
                                     else 'Camera unavailable')
-        self.glyph_caption.text = (f"{model or 'Camera'}  ·  "
-                                   f"{'ready' if available else 'not detected'}")
+        self.glyph_caption.text = ('Sony camera  ·  ready' if available
+                                   else 'Sony camera  ·  not detected')
         self.stage_copy.text = (
             f'Preview and stills come from {model or "this camera"}'
             f'{" on " + port if port else ""}. The booth never switches to a '

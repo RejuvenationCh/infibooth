@@ -98,7 +98,10 @@ def test_editor_has_one_document_title_and_one_action_row(editor_screen):
     assert len(labels) == 1
     assert editor_screen.pagebar.height == pytest.approx(dp(56))
     assert editor_screen.toolbar.height == pytest.approx(dp(40))
-    assert editor_screen.save_use_button.parent is editor_screen.toolbar
+    assert editor_screen.save_use_button.parent is editor_screen.pagebar
+    assert editor_screen.global_header.active == 'frames'
+    assert set(editor_screen.global_header.nav_buttons) == {
+        'capture', 'frames', 'events', 'sessions', 'camera'}
 
 
 

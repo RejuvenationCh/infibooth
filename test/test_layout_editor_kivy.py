@@ -222,8 +222,8 @@ def test_three_pane_layout_toolbar_and_readable_sizes(monkeypatch):
         assert save_use_right <= screen.root_layout.width + 1
         assert screen.save_use_button.width > 0
         assert screen.save_use_button.height > 0
-        labels = {child.text for child in screen.toolbar.children
-                  if hasattr(child, 'text')}
+        labels = {child.text for child in list(screen.toolbar.children) +
+                  list(screen.pagebar.children) if hasattr(child, 'text')}
         assert {'SAVE', 'SAVE COPY', 'SAVE & USE', 'UNDO', 'REDO',
                 'Add photo area', 'Import frame...', 'Add text'} <= labels
 

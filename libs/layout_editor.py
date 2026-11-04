@@ -43,6 +43,7 @@ import libs.ui_v2 as ui_v2
 from libs import app_paths
 from libs import editor_geometry as geo
 from libs.kivywidgets import RoundedButton
+from libs.operator_header import OperatorHeader
 from libs.layout_editor_model import (
     LayoutEditorError,
     LayoutEditorModel,
@@ -1698,6 +1699,20 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._build_preview_manager()
         self._build_toolbar()
         self._build_body()
+        # Global operator chrome: every tab keeps the same shell header.
+        self._editor_root = self.root_layout
+        self.remove_widget(self._editor_root)
+        self._editor_root.size_hint = (1, 1)
+        self.root_layout = BoxLayout(
+            orientation='vertical', size_hint=(None, None),
+            size=(Window.width, Window.height), pos=(0, 0),
+            padding=0, spacing=0)
+        self.global_header = OperatorHeader(
+            self.app, active='frames', on_navigate=self._navigate,
+            on_photos=getattr(self.app, 'open_photo_folder', None))
+        self.root_layout.add_widget(self.global_header)
+        self.root_layout.add_widget(self._editor_root)
+        self.add_widget(self.root_layout)
         self._refresh_all()
         Clock.schedule_once(self._force_layout, 0)
 
@@ -1719,18 +1734,10 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.pagebar.bind(
             pos=lambda instance, *_: setattr(pagebar_bg, 'pos', instance.pos),
             size=lambda instance, *_: setattr(pagebar_bg, 'size', instance.size))
-        self.pagebar.add_widget(_make_button(
-            'BACK', self.on_back, width=dp(64), height=dp(38),
-            font_size=sp(12), font=ui_v2.FONT_MONO_STRONG,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
-            text_color=ui_v2.INK_2))
         title_block = BoxLayout(orientation='vertical', size_hint=(1, None),
                                 height=dp(38), spacing=0)
-        title_block.add_widget(_label(
-            'Frames', height=dp(14), font_size=sp(12), color=MUTED_COLOR,
-            font=ui_v2.FONT_MONO_MEDIUM, halign='left'))
         self.document_title = _label(
-            'Untitled layout', height=dp(24), font_size=sp(16),
+            'Untitled layout', height=dp(34), font_size=sp(16),
             color=TEXT_COLOR, font=ui_v2.FONT_DISPLAY_STRONG, halign='left')
         self.document_title.shorten = True
         self.document_title.max_lines = 1
@@ -1739,6 +1746,26 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.pagebar_title = title_block
         self.pagebar_title_label = self.document_title
         self.pagebar.add_widget(title_block)
+        self.pagebar.add_widget(Widget(size_hint=(1, 1)))
+        self.save_button = _make_button(
+            'SAVE', self.on_save, width=dp(56), height=dp(34),
+            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
+            text_color=ui_v2.INK_2)
+        self.save_copy_button = _make_button(
+            'SAVE COPY', self.on_save_as, width=dp(92), height=dp(34),
+            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
+            text_color=ui_v2.INK_2)
+        self.save_use_button = _make_button(
+            'SAVE & USE', self.on_enable_for_event, width=dp(104),
+            height=dp(34), font_size=sp(12.5),
+            fill=_tint(ACCENT_COLOR), line=_tint(ACCENT_COLOR),
+            text_color=ui_v2.PAPER)
+        self.pagebar.add_widget(self.save_button)
+        self.pagebar.add_widget(self.save_copy_button)
+        self.pagebar.add_widget(self.save_use_button)
+        self.toolbar_primary = self.save_use_button
         self.root_layout.add_widget(self.pagebar)
 
         self.toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
@@ -1776,15 +1803,6 @@ class LayoutEditorScreen(screens.ColorScreen):
         add_tool('UNDO', self.on_undo, dp(52), True)
         add_tool('REDO', self.on_redo, dp(52), True)
         self.toolbar.add_widget(Widget(size_hint=(1, 1)))
-        add_tool('SAVE', self.on_save, dp(56), True)
-        add_tool('SAVE COPY', self.on_save_as, dp(78), True)
-        self.save_use_button = _make_button(
-            'SAVE & USE', self.on_enable_for_event, width=dp(98),
-            height=dp(34), font_size=sp(12.5),
-            fill=_tint(ACCENT_COLOR), line=_tint(ACCENT_COLOR),
-            text_color=ui_v2.PAPER)
-        self.toolbar_primary = self.save_use_button
-        self.toolbar.add_widget(self.save_use_button)
         self.root_layout.add_widget(self.toolbar)
 
     def _build_body(self):
@@ -2197,10 +2215,13 @@ class LayoutEditorScreen(screens.ColorScreen):
         if getattr(self, 'left_pane', None) is not None:
             spacing = float(self.left_pane.spacing or 0)
             heading_h = dp(22) + dp(20)  # LAYERS header + hint
-            min_layer = dp(200)
+            compact = (self.width < dp(1180) or self.height < dp(760))
+            self.left_pane.spacing = dp(4 if compact else 6)
+            spacing = float(self.left_pane.spacing or 0)
+            min_layer = dp(198 if compact else 200)
             # Footer grows to its content (up to a cap) so common layer/file
             # actions are visible without scrolling when there is room.
-            footer_h = dp(150)
+            footer_h = dp(148 if compact else 148)
             padding = self.left_pane.padding
             vertical_padding = (float(padding[1]) if len(padding) > 1 else 0.0)
             vertical_padding += (float(padding[3]) if len(padding) > 3 else 0.0)
@@ -2496,6 +2517,24 @@ class LayoutEditorScreen(screens.ColorScreen):
             return None
 
     # -- toolbar actions ----------------------------------------------------
+
+    def _navigate(self, key):
+        """Global header navigation, preserving the unsaved-changes guard."""
+        if key == 'frames':
+            return
+        if self._overlays:
+            self._overlays[-1].close()
+            return
+
+        def go():
+            if key == 'events':
+                self.app.transition_to(screens.ScreenMgr.EVENT_EDITOR)
+                return
+            self.app.transition_to(screens.ScreenMgr.OPERATOR_WORKSPACE)
+            workspace = self.app.sm.get_screen(screens.ScreenMgr.OPERATOR_WORKSPACE)
+            workspace.show_page(key)
+
+        self._confirm_if_dirty(go)
 
     def on_back(self, *args):
         if self._overlays:

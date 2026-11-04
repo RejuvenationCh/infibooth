@@ -42,6 +42,7 @@ from kivy.uix.widget import Widget
 import libs.screens as screens
 from libs import app_paths, ui_v2
 from libs.ui_layout import page_bar
+from libs.operator_header import OperatorHeader
 from libs.event_editor_model import EventEditorError, EventEditorModel
 
 # Dark workspace aliases.  The palette itself lives in ``libs.ui_v2``; these
@@ -313,11 +314,6 @@ class EventCard(ButtonBehavior, BoxLayout):
             shorten=True, max_lines=1))
         self.add_widget(body)
 
-        badge_anchor = AnchorLayout(anchor_x='center', anchor_y='center',
-                                    size_hint=(None, 1), width=dp(52))
-        badge_anchor.add_widget(StatusBadge(
-            'ACTIVE' if active else 'IDLE', active, width=dp(50)))
-        self.add_widget(badge_anchor)
         self.bind(state=self._on_state)
 
     def _on_state(self, *args):
@@ -451,6 +447,19 @@ class EventEditorScreen(screens.ColorScreen):
         Window.bind(size=self._on_window_resize)
         self._build_toolbar()
         self._build_body()
+        self._event_root = self.root_layout
+        self.remove_widget(self._event_root)
+        self._event_root.size_hint = (1, 1)
+        self.root_layout = BoxLayout(
+            orientation='vertical', size_hint=(None, None),
+            size=(Window.width, Window.height), pos=(0, 0),
+            padding=0, spacing=0)
+        self.global_header = OperatorHeader(
+            self.app, active='events', on_navigate=self._navigate,
+            on_photos=getattr(self.app, 'open_photo_folder', None))
+        self.root_layout.add_widget(self.global_header)
+        self.root_layout.add_widget(self._event_root)
+        self.add_widget(self.root_layout)
         self.bind(size=lambda *_args: self._resize_columns())
         self._resize_columns()
         Clock.schedule_once(self._force_layout, 0)
@@ -474,10 +483,6 @@ class EventEditorScreen(screens.ColorScreen):
         # The pagebar's breadcrumb is the page context; no second EVENTS tab.
         self.event_pagebar.kicker_label.width = dp(0)
         self.event_pagebar.kicker_label.opacity = 0
-        back = _button('BACK', self.on_back, width=dp(64), height=dp(44),
-                       font_size=12, font=ui_v2.FONT_MONO_MEDIUM)
-        self.event_pagebar.add_widget(
-            back, index=len(self.event_pagebar.children))
         self.root_layout.add_widget(self.event_pagebar)
 
     def _build_body(self):
@@ -581,8 +586,6 @@ class EventEditorScreen(screens.ColorScreen):
         self.name_input = _input()
         identity_body.add_widget(self._field('Event name', self.name_input))
         state_row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(10))
-        self.active_state_badge = StatusBadge('NO PROJECT', False, width=dp(156))
-        state_row.add_widget(self.active_state_badge)
         self.identity_meta = _mono_label('', height=dp(28), size=FONT_META,
                                          color=ui_v2.INK_3, halign='right',
                                          shorten=True, max_lines=1)
@@ -772,14 +775,6 @@ class EventEditorScreen(screens.ColorScreen):
         if getattr(self, 'identity_id', None) is not None:
             self.identity_id.text = (f'ID {event_id}' if event_id
                                      else 'Select an event or create a new one.')
-        if getattr(self, 'active_state_badge', None) is not None:
-            try:
-                active_id = self.model.active_event_id()
-            except EventEditorError:
-                active_id = None
-            is_active = bool(event_id and event_id == active_id)
-            self.active_state_badge.set_state(
-                'ACTIVE PROJECT' if is_active else 'INACTIVE PROJECT', is_active)
         self._sync_timing_map()
 
     # -- helpers ------------------------------------------------------------
@@ -1375,6 +1370,24 @@ class EventEditorScreen(screens.ColorScreen):
     def selected_event_id(self):
         """The event draft currently open in this screen (shell integration)."""
         return getattr(self.model, 'current_event_id', None)
+
+    def _navigate(self, key):
+        """Global header navigation with the existing unsaved guard."""
+        if key == 'events':
+            return
+        if self._overlays:
+            self._dismiss_top_overlay()
+            return
+
+        def go():
+            if key == 'frames':
+                self.app.transition_to(screens.ScreenMgr.LAYOUT_EDITOR)
+                return
+            self.app.transition_to(screens.ScreenMgr.OPERATOR_WORKSPACE)
+            workspace = self.app.sm.get_screen(screens.ScreenMgr.OPERATOR_WORKSPACE)
+            workspace.show_page(key)
+
+        self._confirm_if_unsaved(go)
 
     def on_back(self, *args):
         self._confirm_if_unsaved(
