@@ -81,6 +81,20 @@ def test_section_row_right_aligns_meta_and_keeps_title_flexible():
         assert abs(child.center_y - row.center_y) <= 1
 
 
+def test_section_meta_keeps_short_text_and_ellipsizes_long_text():
+    from kivy.clock import Clock
+    from libs.ui_layout import section_row
+    short = section_row('02', 'Timing', 'Guest-facing')
+    short.size = (dp(600), dp(32))
+    long = section_row('02', 'Timing', 'meta ' * 30)
+    long.size = (dp(600), dp(32))
+    for _ in range(4):
+        Clock.tick()
+    assert not short.meta_label._label.is_shortened
+    assert long.meta_label.width <= dp(600) * 0.35 + 2
+    assert long.meta_label.right == pytest.approx(long.right, abs=1)
+
+
 def test_vertical_center_puts_a_fixed_height_child_on_the_parent_center():
     from kivy.uix.label import Label
     from libs.ui_layout import vertical_center
@@ -101,3 +115,109 @@ def test_page_bar_stacks_title_above_meta_on_the_center_line():
     assert abs(bar.title_block.center_y - bar.center_y) <= 1
     assert abs(bar.kicker_label.center_y - bar.center_y) <= 1
     assert abs(bar.actions.center_y - bar.center_y) <= 1
+
+
+def test_section_row_bounds_long_meta_and_keeps_title_width():
+    from kivy.clock import Clock
+    from libs.ui_layout import section_row
+    row = section_row('01', 'The docket',
+                      'a very long annotation that keeps going ' * 8)
+    row.size = (dp(600), dp(32))
+    for _ in range(4):
+        Clock.tick()
+    assert row.meta_label.width <= row.width * 0.35 + 1
+    assert row.meta_label.width <= dp(240) + 1
+    assert row.meta_label.text_size[0] == pytest.approx(row.meta_label.width)
+    assert row.meta_label.shorten is True
+    assert row.meta_label.shorten_from == 'right'
+    assert row.meta_label.right <= row.right + 1
+    assert row.title_label.width >= row.width * 0.4
+    assert row.meta_label.is_shortened
+
+
+def test_page_bar_empty_meta_is_dynamic_and_title_stays_centered():
+    from kivy.clock import Clock
+    from libs.ui_layout import PAGEBAR_H, page_bar
+    bar = page_bar(kicker='ARCHIVE', title='Sessions')
+    bar.size = (dp(1280), dp(PAGEBAR_H))
+    for _ in range(4):
+        Clock.tick()
+    assert bar.meta_label.text == ''
+    assert bar.meta_label.height == 0
+    assert bar.meta_label.opacity == 0
+    assert bar.title_block.height == pytest.approx(dp(32))
+    assert abs(bar.title_block.center_y - bar.center_y) <= 1
+    assert abs(bar.title_label.center_y - bar.center_y) <= 1
+
+    bar.set_meta('All events')
+    assert bar.title_block.height == pytest.approx(dp(52))
+    for _ in range(4):
+        Clock.tick()
+    assert bar.meta_label.height == pytest.approx(dp(20))
+    assert bar.meta_label.opacity == 1
+    assert bar.title_label.top >= bar.meta_label.top
+    assert abs(bar.title_block.center_y - bar.center_y) <= 1
+
+    bar.set_meta('')
+    assert bar.title_block.height == pytest.approx(dp(32))
+    for _ in range(4):
+        Clock.tick()
+    assert bar.meta_label.height == 0
+    assert bar.meta_label.opacity == 0
+    assert abs(bar.title_label.center_y - bar.center_y) <= 1
+
+    # Assigning the label directly must restore the block through the binding.
+    bar.meta_label.text = 'Direct assignment'
+    for _ in range(4):
+        Clock.tick()
+    assert bar.title_block.height == pytest.approx(dp(52))
+    assert bar.meta_label.height == pytest.approx(dp(20))
+    assert bar.meta_label.opacity == 1
+
+
+def test_page_bar_title_uses_free_width_before_shortening():
+    from kivy.clock import Clock
+    from libs.ui_layout import PAGEBAR_H, page_bar
+    bar = page_bar(
+        kicker='ARCHIVE',
+        title='Sessions for every single event in the archive, exported '
+              'and audited ' * 4)
+    bar.size = (dp(1280), dp(PAGEBAR_H))
+    for _ in range(4):
+        Clock.tick()
+    assert bar.spacer.size_hint_x == 0
+    assert bar.spacer.width == 0
+    assert bar.title_label.width >= dp(1000)
+    natural_width = bar.title_label._label.get_extents(bar.title_label.text)[0]
+    assert natural_width > bar.title_label.width
+
+
+def test_action_row_forces_fixed_width_children():
+    from kivy.metrics import dp
+    from kivy.uix.button import Button
+    from kivy.uix.label import Label
+    from libs.ui_layout import CONTROL_H, _ActionRow
+    row = _ActionRow()
+    wide = Button(text='WIDE', size_hint=(1, 1),
+                  size=(dp(80), dp(CONTROL_H)))
+    tall = Label(text='TALL', size_hint=(1, 1),
+                 size=(dp(50), dp(CONTROL_H)))
+    row.add_widget(wide)
+    row.add_widget(tall)
+    assert wide.size_hint_x is None
+    assert tall.size_hint_x is None
+    assert wide.size_hint_y is None
+    assert tall.size_hint_y is None
+    assert row.height == pytest.approx(dp(CONTROL_H))
+    assert row.width == pytest.approx(
+        sum(child.width for child in row.children) + row.spacing)
+
+
+def test_vertical_center_accepts_the_parent_widget():
+    from kivy.uix.label import Label
+    from libs.ui_layout import vertical_center
+    parent = Label(size=(dp(200), dp(56)), size_hint=(None, None))
+    child = Label(text='READY', size_hint=(None, None), size=(dp(80), dp(24)))
+    vertical_center(child, parent)
+    assert child.y == pytest.approx((parent.height - child.height) / 2.0)
+    assert child.pos_hint.get('center_y') == 0.5
