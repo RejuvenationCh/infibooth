@@ -224,8 +224,8 @@ def test_three_pane_layout_toolbar_and_readable_sizes(monkeypatch):
         assert screen.save_use_button.height > 0
         labels = {child.text for child in list(screen.toolbar.children) +
                   list(screen.pagebar.children) if hasattr(child, 'text')}
-        assert {'SAVE', 'SAVE COPY', 'SAVE & USE', 'UNDO', 'REDO',
-                'Add photo area', 'Import frame...', 'Add text'} <= labels
+        assert {'Save', 'Save copy', 'Save & use', 'Undo', 'Redo',
+                'Add photo', 'Artwork', 'Text'} <= labels
 
     # Layer names stay distinguishable in the compact left pane.
     screen.model.new_layout(600, 1800)
@@ -684,19 +684,20 @@ def test_layer_row_arrow_buttons_reorder(monkeypatch):
     bottom_id = editor.model.layers[0].id
     before = list(editor.model.layers)
     row = _find_row(editor, bottom_id)
-    row.up_button.dispatch('on_release')
+    editor.select_layer(bottom_id)
+    editor.layer_up_button.dispatch('on_release')
     assert [layer.id for layer in editor.model.layers] != [layer.id for layer in before]
     assert editor.model.layers.index(editor.model.get_layer(bottom_id)) == 1
     # The per-row DOWN button moves it back.
     editor._refresh_all()
     row = _find_row(editor, bottom_id)
-    row.down_button.dispatch('on_release')
+    editor.layer_down_button.dispatch('on_release')
     assert editor.model.layers[0].id == bottom_id
     # Both buttons have readable labels and the handle is large enough to grab.
     row = _find_row(editor, bottom_id)
-    assert row.up_button.text == 'UP'
-    assert row.down_button.text == 'DN'
-    assert row.drag_handle.width >= _kivy()['dp'](38)
+    assert editor.layer_up_button.text == 'Front'
+    assert editor.layer_down_button.text == 'Back'
+    assert row.drag_handle.width >= _kivy()['dp'](18)
 
 
 def test_layer_panel_hints_selected_row_and_inspector_empty_state(monkeypatch):
@@ -772,10 +773,13 @@ def test_layer_drag_handle_and_row_buttons_readable_at_both_sizes(monkeypatch):
         # Hint text fits the left pane width (no clipped render request).
         assert hint.texture_size[0] <= hint.width + 1
         row = _layer_rows(editor)[0]
-        for button in (row.up_button, row.down_button, row.visibility_button,
-                       row.lock_button, row.drag_handle):
-            assert button.width >= dp(38)
-            assert button.height >= dp(30) or button is row.drag_handle
+        for button in (row.visibility_button, row.lock_button):
+            assert button.width >= dp(28)
+            assert button.height >= dp(28)
+        assert row.drag_handle.width >= dp(18)
+        assert row.height == dp(46)
+        assert editor.layer_up_button.height >= dp(32)
+        assert editor.layer_down_button.height >= dp(32)
 
 
 # ---------------------------------------------------------------------------
@@ -880,18 +884,16 @@ def test_left_pane_content_reachable_and_no_overflow_both_sizes(monkeypatch):
         for pane in (editor.left_pane, editor.canvas_pane, editor.right_pane):
             assert pane.top <= editor.body.top + 2
             assert pane.y >= editor.body.y - 2
-        # Left column: header + fixed LAYERS header/hint + min-height layer list
-        # + footer all fit the pane.
+        # Document settings disclose existing secondary tools; the collapsed
+        # state gives layers the height, and both expanded scrolls stay usable.
+        if not editor.left_header_scroll.height:
+            editor.document_button.dispatch('on_release')
+        _settle_scrolls(editor)
         from kivy.metrics import dp as _dp
-        assert logical(editor.layer_panel.height) >= 198, (
-            f'LAYERS too short: {logical(editor.layer_panel.height)}')
-        assert logical(editor.left_header_scroll.height) >= 118
-        assert logical(editor.left_footer_scroll.height) >= 148
-        total = (editor.left_header_scroll.height + dp(20) + dp(18)
-                 + editor.layer_panel.height + editor.left_footer_scroll.height
-                 + (editor.left_pane.spacing or 0) * 4)
-        assert total <= editor.left_pane.height + 3, (
-            f'left column overflow: {total} > {editor.left_pane.height}')
+        assert logical(editor.layer_panel.height) >= 100
+        assert editor.left_header_scroll.height > 0
+        assert editor.left_footer_scroll.height > 0
+        _assert_within(editor.left_pane)
         # Header controls reachable by scrolling the header.
         header_controls = _assert_controls_reachable_by_scroll(
             editor.left_header_scroll, editor.left_header_content,
@@ -908,10 +910,10 @@ def test_left_pane_content_reachable_and_no_overflow_both_sizes(monkeypatch):
         panel_rect = _win_rect(editor.layer_panel)
         for row in _layer_rows(editor):
             assert logical(row.height) >= 34
-            for control in (row.up_button, row.down_button, row.drag_handle,
-                            row.visibility_button, row.lock_button):
-                assert control.width >= _dp(36)
-                assert control.height >= _dp(20)
+            for control in (row.visibility_button, row.lock_button):
+                assert control.width >= _dp(28)
+                assert control.height >= _dp(28)
+            assert row.drag_handle.width >= _dp(18)
             # Every row becomes visible at some layer-list scroll position.
         first_row = _layer_rows(editor)[0]
         _assert_controls_reachable_by_scroll(
@@ -923,10 +925,13 @@ def test_left_pane_content_reachable_and_no_overflow_both_sizes(monkeypatch):
         right_controls = _assert_controls_reachable_by_scroll(
             editor.right_scroll, editor.right_grid, 'right inspector')
         assert right_controls >= 12
-        # Status (moved into the scroll) is reachable, not clipped below window.
-        assert any(control is editor.status_label
-                   for control in _all_widgets(editor.right_grid))
+        # Status is always visible in the dedicated bottom bar.
+        assert editor.status_label.parent is not editor.right_grid
+        assert editor.status_label in list(editor.root_layout.walk())
         assert editor.status_label.top <= editor.root_layout.top + 2
+        editor.document_button.dispatch('on_release')
+        _settle_scrolls(editor)
+        assert logical(editor.layer_panel.height) >= 198
 
 
 def test_right_inspector_controls_reachable_for_photo_image_text(monkeypatch):

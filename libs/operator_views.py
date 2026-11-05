@@ -39,12 +39,14 @@ error and keeps the previous configuration/selection semantics.
 from __future__ import annotations
 
 import dataclasses
+import io
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
 from kivy.clock import Clock
+from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Ellipse, Line, Rectangle
 from kivy.metrics import dp, sp
 from kivy.properties import (AliasProperty, BooleanProperty, ListProperty,
@@ -72,7 +74,7 @@ TEXT_COLOR = ui_v2.INK
 MUTED_COLOR = ui_v2.INK_2
 ACCENT_COLOR = ui_v2.RED
 PANEL_COLOR = ui_v2.PAPER_2
-ERROR_COLOR = ui_v2.RED
+ERROR_COLOR = getattr(ui_v2, 'ERROR', ui_v2.RED)
 
 # The camera stage is the app canvas, not a second colour system.
 MONITOR_STAGE = ui_v2.BG_CANVAS
@@ -301,6 +303,8 @@ def _flow(text='', *, size=12.5, color=ui_v2.INK, font=ui_v2.FONT_BODY,
         # Wrap immediately: without an initial text_size the first texture is
         # measured on one line and the copy overflows its column.
         widget.text_size = (dp(width), None)
+    else:
+        widget.text_size = (max(1, widget.width), None)
     widget.bind(width=lambda inst, width: setattr(
         inst, 'text_size', (max(1, width), None)))
     widget.bind(texture_size=lambda inst, size: setattr(
@@ -522,78 +526,48 @@ class _ProofStrip(Widget):
 
 
 class _SessionRow(ButtonBehavior, BoxLayout):
-    """One compact archive row: proof strip, session meta, status tag."""
+    """A real saved-output contact-sheet card; no synthetic photo slots."""
 
     font_size = AliasProperty(lambda self: self._primary.font_size, None)
 
     def __init__(self, **kwargs):
-        super().__init__(orientation='horizontal', size_hint=(1, None),
-                         height=dp(36), padding=(dp(8), dp(2)),
-                         spacing=dp(6), **kwargs)
+        super().__init__(orientation='vertical', size_hint=(1, None),
+                         height=dp(260), padding=dp(8), spacing=dp(4), **kwargs)
         self._selected = False
-        self.proof = _ProofStrip(size_hint=(None, 1), width=dp(44))
-        self.add_widget(self.proof)
-        meta = BoxLayout(orientation='vertical', size_hint=(1, 1), spacing=0)
-        self._primary = Label(text='', font_name=ui_v2.FONT_MONO_STRONG,
-                              font_size=ui_v2.fs_panel(11), color=ui_v2.INK, halign='left',
-                              valign='middle', shorten=True,
-                              shorten_from='right', size_hint=(1, None),
-                              height=dp(16))
-        self._primary.bind(size=lambda inst, size: setattr(
-            inst, 'text_size', (max(1, size[0]), max(1, size[1]))))
-        self._secondary = Label(text='', font_name=ui_v2.FONT_BODY,
-                                font_size=ui_v2.fs_panel(12), color=ui_v2.INK_3,
-                                halign='left', valign='middle', shorten=True,
-                                shorten_from='right', size_hint=(1, None),
-                                height=dp(15))
-        self._secondary.bind(size=lambda inst, size: setattr(
-            inst, 'text_size', (max(1, size[0]), max(1, size[1]))))
-        meta.add_widget(self._primary)
-        meta.add_widget(self._secondary)
-        self.add_widget(meta)
-        self.stamp = _Tag('', width=dp(88), height=dp(22), size=11)
-        self.stamp.pos_hint = {'center_y': 0.5}
-        self.add_widget(self.stamp)
-        with self.canvas.before:
-            self._bg_color = Color(*ui_v2.TRANSPARENT)
-            self._bg = Rectangle(pos=self.pos, size=self.size)
-            self._rule_color = Color(*ui_v2.RULE)
-            self._rule = Rectangle(pos=(self.x, self.y),
-                                   size=(self.width, 1))
+        media = FloatLayout(size_hint=(1, 1))
+        self.preview = ImageWidget(fit_mode='contain', mipmap=True,
+                                   pos_hint={'x': 0, 'y': 0})
+        media.add_widget(self.preview)
+        self.placeholder = _line('No saved output', size=13, color=ui_v2.INK_3,
+                                  height=34, halign='center')
+        self.placeholder.size_hint = (1, 1)
+        self.placeholder.pos_hint = {'x': 0, 'y': 0}
+        media.add_widget(self.placeholder)
+        self.add_widget(media)
+        self._primary = _line('', size=13, bold=True, height=22, shorten=True)
+        self._secondary = _line('', size=12, color=ui_v2.INK_2,
+                                height=20, shorten=True)
+        self.add_widget(self._primary)
+        self.add_widget(self._secondary)
         with self.canvas.after:
             self._select_color = Color(*ui_v2.TRANSPARENT)
-            self._select = Line(rectangle=(self.x, self.y, self.width,
-                                           self.height), width=2)
+            self._select = Line(rounded_rectangle=(self.x, self.y, self.width,
+                                                   self.height, dp(5)), width=1.2)
         self.bind(pos=self._sync, size=self._sync)
-        self._sync()
 
-    def _sync(self, *args):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-        self._bg_color.rgba = ui_v2.SELECTED if self._selected else ui_v2.TRANSPARENT
-        self._rule.pos = (self.x, self.y)
-        self._rule.size = (self.width, 1)
-        self._rule_color.rgba = ui_v2.RULE
-        self._select.rectangle = (self.x + 1, self.y + 1,
-                                  max(1, self.width - 2),
-                                  max(1, self.height - 2))
+    def _sync(self, *_args):
+        self._select.rounded_rectangle = (self.x + 1, self.y + 1,
+                                          max(1, self.width - 2),
+                                          max(1, self.height - 2), dp(5))
         self._select_color.rgba = ui_v2.RED if self._selected else ui_v2.TRANSPARENT
 
-    def apply(self, index, row, selected):
-        captures = row.get('capture_count')
-        when = _fmt_when(row.get('created_at'))
-        self._primary.text = f"#{_short_code(row.get('id'))}"
-        if row.get('legacy'):
-            detail = 'legacy folder'
-        elif captures is None:
-            detail = 'captures unknown'
-        else:
-            detail = f'{captures} / 3'
-        self._secondary.text = f'{when} · {detail}' if when else detail
-        text, color = _stamp_for(row)
-        self.stamp.restyle(text=text, color=color, line=_tint(color, 0.55),
-                           fill=_tint(color, 0.08))
-        self.proof.filled = 0 if row.get('legacy') else int(captures or 0)
+    def apply(self, index, row, selected, texture=None):
+        self._primary.text = f"Session {_short_code(row.get('id'))}"
+        self._secondary.text = f"{_fmt_when(row.get('created_at'))} · {row.get('status_label')}"
+        self.preview.texture = texture
+        self.placeholder.opacity = 0 if texture is not None else 1
+        if row.get('legacy') and texture is None:
+            self.placeholder.text = 'Legacy folder'
         self.set_selected(selected)
 
     def set_selected(self, selected):
@@ -857,168 +831,147 @@ class SessionsView(BoxLayout):
     # -- construction --------------------------------------------------
 
     def _build(self):
-        self.readonly_tag = _Tag('READ-ONLY', width=dp(104), height=dp(24))
-        self.pagebar = page_bar(kicker='ARCHIVE', title='Sessions',
-                                actions=[self.readonly_tag])
+        self._thumbnail_cache = {}
+        self.readonly_tag = _Tag('Read-only', width=dp(88), height=dp(24))
+        self.pagebar = page_bar(kicker='', title='Sessions', actions=[self.readonly_tag])
+        self.pagebar.kicker_label.width = 0
+        self.pagebar.kicker_label.opacity = 0
         self.pagebar_title = self.pagebar.title_block
         self.pagebar_actions = self.pagebar.actions
         self.page_meta = self.pagebar.meta_label
         self.add_widget(self.pagebar)
         self.add_widget(ui_v2.rule())
 
-        toolbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(44), spacing=dp(12),
-                            padding=(dp(16), 0))
+        toolbar = BoxLayout(size_hint=(1, None), height=dp(44),
+                            spacing=dp(12), padding=(dp(16), 0))
         self.event_filter_row = toolbar
-        self.event_label = _line('Event', size=13, color=ui_v2.INK,
-                                 width=64, height=34)
+        self.event_label = _line('Event', size=13, width=48, height=34)
         self.event_label.pos_hint = {'center_y': 0.5}
         toolbar.add_widget(self.event_label)
-        self.event_filter = Spinner(
-            text='All events', values=['All events'], size_hint=(None, None),
-            size=(dp(236), dp(32)), shorten=True, shorten_from='right',
-            option_cls=_EventFilterOption)
-        ui_v2.style_spinner(self.event_filter, height=32, font_size=12.5)
-        self.event_filter.font_name = ui_v2.FONT_MONO
-        self.event_filter.size_hint = (None, None)
-        self.event_filter.size = (dp(236), dp(32))
-        self.event_filter.pos_hint = {'center_y': 0.5}
-        self.event_filter.bind(size=self.event_filter.setter('text_size'))
-        self.event_filter.text_size = self.event_filter.size
+        self.event_filter = Spinner(text='All events', values=['All events'],
+                                     option_cls=_EventFilterOption)
+        ui_v2.style_spinner(self.event_filter, height=32, font_size=13)
         self.event_filter.bind(text=self._on_event_filter_changed)
-        self.event_filter_wrap = _framed(self.event_filter, width=244, height=34)
+        self.event_filter.bind(size=self.event_filter.setter('text_size'))
+        self.event_filter_wrap = _framed(self.event_filter, width=220, height=34)
         self.event_filter_wrap.pos_hint = {'center_y': 0.5}
         toolbar.add_widget(self.event_filter_wrap)
-        self.counts_label = _line('', size=13, color=ui_v2.INK_3, height=34,
+        self.counts_label = _line('', size=12, color=ui_v2.INK_2, height=34,
                                   shorten=True)
+        self.counts_label.pos_hint = {'center_y': 0.5}
         toolbar.add_widget(self.counts_label)
-        refresh_button = _make_button('REFRESH', self.on_refresh, width=96,
-                                      height=34, font_size=12.5)
-        refresh_button.pos_hint = {'center_y': 0.5}
-        toolbar.add_widget(refresh_button)
+        refresh = _make_button('Refresh', self.on_refresh, width=84, height=34)
+        refresh.pos_hint = {'center_y': 0.5}
+        toolbar.add_widget(refresh)
         self.add_widget(toolbar)
         self.add_widget(ui_v2.rule())
 
-        body = BoxLayout(orientation='horizontal', size_hint=(1, 1))
-        sheet = BoxLayout(orientation='vertical', size_hint=(None, 1),
-                          width=dp(360),
-                          padding=(dp(16), dp(12), dp(10), dp(8)),
-                          spacing=dp(8))
-        caption = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                            height=dp(34))
+        body = BoxLayout(size_hint=(1, 1))
+        sheet = BoxLayout(orientation='vertical', size_hint=(0.61, 1),
+                          padding=(dp(16), dp(12)), spacing=dp(8))
+        caption = BoxLayout(size_hint=(1, None), height=dp(34))
         self.sessions_header_row = caption
-        self.sessions_header = _line('Sessions', size=13, color=ui_v2.INK,
-                                     width=110, height=34, bold=True)
-        caption.add_widget(self.sessions_header)
+        self.sessions_header = _line('Saved sessions', size=13, width=120,
+                                     height=34, bold=True)
         self.list_hint = _line('', size=12, color=ui_v2.INK_3, height=34,
                                halign='right', shorten=True)
+        caption.add_widget(self.sessions_header)
         caption.add_widget(self.list_hint)
         sheet.add_widget(caption)
-        list_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
-                                 bar_width=dp(3),
-                                 bar_color=(0.6, 0.65, 0.72, 0.45),
-                                 bar_inactive_color=(0.6, 0.65, 0.72, 0.12))
-        self.rows_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(6),
+        self.list_scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
+        self.rows_grid = GridLayout(cols=3, size_hint_y=None, spacing=dp(12),
                                     padding=(0, dp(2)))
         self.rows_grid.bind(minimum_height=self.rows_grid.setter('height'))
-        list_scroll.add_widget(self.rows_grid)
-        sheet.add_widget(list_scroll)
+        self.list_scroll.add_widget(self.rows_grid)
+        sheet.add_widget(self.list_scroll)
         body.add_widget(sheet)
 
-        self.preview = _PreviewStage()
+        inspector = _PaperColumn(size_hint=(0.39, 1),
+                                 padding=(dp(16), dp(12)), spacing=dp(6))
+        self.inspector_kicker = _line('Session', size=18, height=34, bold=True,
+                                      shorten=True)
+        inspector.add_widget(self.inspector_kicker)
+        self.inspector_date = _line('—', size=12, color=ui_v2.INK_2, height=20)
+        inspector.add_widget(self.inspector_date)
+        self.preview = _PreviewStage(padding=0, spacing=dp(4), size_hint=(1, 1))
         self.collage_header = self.preview.collage_header
-        body.add_widget(self.preview)
+        self.preview.header_row.height = 0
+        self.preview.header_row.opacity = 0
+        inspector.add_widget(self.preview)
 
-        inspector = _PaperColumn(size_hint=(None, 1), width=dp(340),
-                                 padding=(dp(12), dp(12)), spacing=dp(8))
-        head = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                         height=dp(34), spacing=dp(8))
-        self.inspector_kicker = _line('SESSION', size=12, color=ui_v2.INK_3,
-                                      height=34, bold=True)
-        head.add_widget(self.inspector_kicker)
-        self.inspector_tag = _Tag('READ-ONLY', width=dp(104), height=dp(22))
-        self.inspector_tag.pos_hint = {'center_y': 0.5}
-        head.add_widget(self.inspector_tag)
-        inspector.add_widget(head)
-        inspector.add_widget(ui_v2.rule())
-
-        proof_row = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                              height=dp(100), spacing=dp(12))
-        self.inspector_proof = _ProofStrip(vertical=True, size_hint=(None, 1),
-                                           width=dp(70))
-        proof_row.add_widget(self.inspector_proof)
-        proof_meta = BoxLayout(orientation='vertical', size_hint=(1, 1),
-                               spacing=dp(6))
-        self.inspector_date = _line('—', size=20, color=ui_v2.INK, height=30,
-                                    font=ui_v2.FONT_DISPLAY_STRONG,
-                                    halign='left')
-        proof_meta.add_widget(self.inspector_date)
-        self.inspector_stamp = _Tag('', width=dp(104), height=dp(22),
-                                    size=11.5)
-        proof_meta.add_widget(self.inspector_stamp)
-        self.inspector_file = _line('', size=12, color=ui_v2.INK_3,
-                                    height=20, shorten=True)
-        proof_meta.add_widget(self.inspector_file)
-        proof_row.add_widget(proof_meta)
-        inspector.add_widget(proof_row)
-        inspector.add_widget(ui_v2.rule())
-
-        self.inspector_id_value = _line('—', size=12, color=ui_v2.INK,
-                                        height=34, font=ui_v2.FONT_MONO,
-                                        shorten=True)
+        # The full recorded metadata stays readable in a bounded scroll area.
+        self.inspector_id_value = _line('—', size=12, height=34,
+                                        font=ui_v2.FONT_MONO, shorten=True)
         self.inspector_id_row = field_row('Session', self.inspector_id_value)
         self.inspector_id_label = self.inspector_id_row.label_widget
         self.inspector_rows = [self.inspector_id_row]
-        inspector.add_widget(self.inspector_id_row)
-
-        self.details_scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
-                                         bar_width=dp(3),
-                                         bar_color=(0.6, 0.65, 0.72, 0.45),
-                                         bar_inactive_color=(0.6, 0.65, 0.72, 0.12))
-        self.details_label = _flow(
-            'Select a session to inspect it (read-only).', size=12.5,
-            font=ui_v2.FONT_MONO, color=ui_v2.INK_2)
+        self.details_scroll = ScrollView(size_hint=(1, None), height=dp(112),
+                                         do_scroll_x=False, bar_width=dp(3))
+        self.details_label = _flow('Select a session to inspect it (read-only).',
+                                   size=12.5, color=ui_v2.INK_2)
         self.details_scroll.add_widget(self.details_label)
         inspector.add_widget(self.details_scroll)
-        self.sharing_label = _flow('Sharing not configured', size=12,
-                                   color=ui_v2.INK_3)
+        self.sharing_label = _flow('Sharing not configured', size=12, color=ui_v2.INK_3)
         inspector.add_widget(self.sharing_label)
-        actions = BoxLayout(size_hint=(1, None), height=dp(42), spacing=dp(8))
-        self.finder_button = _make_button(
-            'OPEN IN FINDER', self.open_selected_in_finder, width=150,
-            height=40, font_size=10, fill=ui_v2.PAPER_4)
-        self.finder_button.disabled = True
+        actions = BoxLayout(size_hint=(1, None), height=dp(36), spacing=dp(8))
+        self.finder_button = _make_button('Show in Finder', self.open_selected_in_finder,
+                                          height=34, fill=ui_v2.RED)
         self.finder_button.size_hint_x = 1
-        actions.add_widget(self.finder_button)
-        self.share_button = _make_button(
-            'SHOW QR / SHARING', self.on_share_action, width=150,
-            height=40, font_size=10, fill=ui_v2.PAPER_4)
-        self.share_button.disabled = True
+        self.finder_button.disabled = True
+        self.share_button = _make_button('Show QR code', self.on_share_action, height=34)
         self.share_button.size_hint_x = 1
+        self.share_button.disabled = True
+        actions.add_widget(self.finder_button)
         actions.add_widget(self.share_button)
         inspector.add_widget(actions)
         self.details_status = _flow('', size=12, color=ui_v2.INK_3)
         inspector.add_widget(self.details_status)
-        note = _flow(
-            "Read-only archive. Finder reveals the originals and the saved "
-            "collage; this screen never edits either. QR comes from this "
-            "session's share token.",
-            size=12, color=ui_v2.INK_3)
-        inspector.add_widget(note)
+        inspector.add_widget(_line('Saved sessions are read-only.', size=12,
+                                    color=ui_v2.INK_3, height=20))
+        # Compatibility attributes for the existing selection/status methods.
+        self.inspector_file = _line('', size=12, height=20)
+        self.inspector_stamp = _Tag('', width=dp(88), height=dp(22))
+        self.inspector_tag = self.readonly_tag
+        self.inspector_proof = _ProofStrip()
         body.add_widget(inspector)
         self.add_widget(body)
-
         self.add_widget(ui_v2.rule())
-        statusbar = BoxLayout(orientation='horizontal', size_hint=(1, None),
-                              height=dp(28), padding=(dp(16), 0),
-                              spacing=dp(10))
-        statusbar.add_widget(_line('Read-only archive', size=12,
-                                   color=ui_v2.INK_3, width=170, height=28))
         self.status_label = _line('Loading sessions...', size=12,
-                                  color=ui_v2.INK_2, height=28,
-                                  halign='right', shorten=True)
-        statusbar.add_widget(self.status_label)
-        self.add_widget(statusbar)
+                                  color=ui_v2.INK_2, height=26, shorten=True)
+        self.add_widget(self.status_label)
+        self.bind(width=self._resize_contact_sheet)
+        self._resize_contact_sheet()
+
+    def _resize_contact_sheet(self, *_args):
+        self.rows_grid.cols = 2 if self.width < dp(1120) else 3
+
+    def _thumbnail(self, row):
+        """Decode a bounded display texture; never write to the session library."""
+        if row.get('legacy') or self.session_store is None:
+            return None
+        from PIL import Image
+        try:
+            session = self.session_store.get(row.get('event_id'), row.get('id'))
+            directory = Path(session.directory)
+            candidates = [directory / 'outputs' / 'collage.jpg']
+            candidates.extend(directory / output['path']
+                              for output in session.data.get('outputs', [])
+                              if isinstance(output, dict) and isinstance(output.get('path'), str))
+            path = next((path for path in candidates if path.is_file()), None)
+            if path is None:
+                return None
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            if key not in self._thumbnail_cache:
+                with Image.open(path) as original:
+                    original.thumbnail((240, 360))
+                    data = io.BytesIO()
+                    original.convert('RGB').save(data, format='PNG')
+                    data.seek(0)
+                    self._thumbnail_cache[key] = CoreImage(data, ext='png').texture
+            return self._thumbnail_cache[key]
+        except (OSError, ValueError, TypeError, KeyError, Image.DecompressionBombError):
+            return None
 
     # -- data ----------------------------------------------------------
 
@@ -1111,6 +1064,7 @@ class SessionsView(BoxLayout):
         self._diagnostics.extend(diagnostics)
         self._total_rows = len(rows)
         self._rows = rows[: self.limit]
+        self._thumbnail_cache.clear()
         self._selected_index = -1
         self._selected_session = None
         self._selected_target = None
@@ -1121,7 +1075,7 @@ class SessionsView(BoxLayout):
             self._render_empty_state()
         self._refresh_sharing_status()
         self.status_label.text = self._status_text()
-        self.status_label.color = ui_v2.RED if self._diagnostics else ui_v2.INK_2
+        self.status_label.color = ERROR_COLOR if self._diagnostics else ui_v2.INK_2
         self._update_chrome()
 
     def _update_chrome(self):
@@ -1135,7 +1089,7 @@ class SessionsView(BoxLayout):
         if complete or abandoned:
             summary += f'  ·  {complete} completed  ·  {abandoned} abandoned'
         self.counts_label.text = summary
-        self.counts_label.color = ui_v2.RED if self._diagnostics else ui_v2.INK_3
+        self.counts_label.color = ERROR_COLOR if self._diagnostics else ui_v2.INK_3
         self.page_meta.text = (f'{event_name}  ·  {self._total_rows} sessions'
                                '  ·  read-only')
         if self._rows:
@@ -1165,7 +1119,7 @@ class SessionsView(BoxLayout):
         self.rows_grid.clear_widgets()
         for index, row in enumerate(self._rows):
             widget = _SessionRow()
-            widget.apply(index, row, index == self._selected_index)
+            widget.apply(index, row, index == self._selected_index, self._thumbnail(row))
             widget.bind(on_release=lambda _instance, row_index=index:
                         self.select_row(row_index))
             self.rows_grid.add_widget(widget)
@@ -1204,7 +1158,7 @@ class SessionsView(BoxLayout):
         self._selected_target = None
         self._selected_session = None
         stamp_text, stamp_color = _stamp_for(row)
-        self.inspector_kicker.text = f"SESSION {_short_code(row.get('id'))}"
+        self.inspector_kicker.text = f"Session {_short_code(row.get('id'))}"
         self.inspector_date.text = _fmt_when(row.get('created_at') or row.get('id'))
         self.inspector_stamp.restyle(
             text=stamp_text, color=stamp_color,
@@ -1327,21 +1281,21 @@ class SessionsView(BoxLayout):
         target = existing_path(self._selected_target)
         if target is None:
             self.details_status.text = 'Nothing existing to reveal for this session.'
-            self.details_status.color = ui_v2.RED
+            self.details_status.color = ERROR_COLOR
             return False
         if callable(self.finder_opener):
             try:
                 self.finder_opener(target)
             except Exception as exc:
                 self.details_status.text = f'Could not open Finder: {exc}'
-                self.details_status.color = ui_v2.RED
+                self.details_status.color = ERROR_COLOR
                 return False
         else:
             try:
                 subprocess.Popen(['open', '-R', str(target)])
             except Exception as exc:
                 self.details_status.text = f'Could not open Finder: {exc}'
-                self.details_status.color = ui_v2.RED
+                self.details_status.color = ERROR_COLOR
                 return False
         self.details_status.text = f'Revealed {target.name} in Finder.'
         self.details_status.color = ui_v2.INK_3
@@ -1432,13 +1386,13 @@ class SessionsView(BoxLayout):
         action = getattr(self, '_share_action', None)
         if not callable(action):
             self.details_status.text = self.sharing_label.text
-            self.details_status.color = ui_v2.RED
+            self.details_status.color = ERROR_COLOR
             return False
         try:
             action()
         except Exception as exc:
             self.details_status.text = f'Sharing action failed: {_safe_text(exc, 160)}'
-            self.details_status.color = ui_v2.RED
+            self.details_status.color = ERROR_COLOR
             return False
         self.details_status.text = 'Opened existing sharing action.'
         self.details_status.color = ui_v2.INK_3
@@ -1488,8 +1442,10 @@ class CameraView(BoxLayout):
         self.status_label = _line('', size=13, color=ui_v2.INK_2,
                                   width=230, height=34, halign='right',
                                   shorten=True)
-        self.pagebar = page_bar(kicker='SETUP', title='Camera',
+        self.pagebar = page_bar(kicker='', title='Camera',
                                 actions=[self.connection_tag, self.status_label])
+        self.pagebar.kicker_label.width = 0
+        self.pagebar.kicker_label.opacity = 0
         self.pagebar_title = self.pagebar.title_block
         self.pagebar_actions = self.pagebar.actions
         self.page_meta = self.pagebar.meta_label
@@ -1497,7 +1453,7 @@ class CameraView(BoxLayout):
         self.add_widget(ui_v2.rule())
 
         split = BoxLayout(orientation='horizontal', size_hint=(1, 1))
-        self.stage = _Monitor(size_hint=(1, 1))
+        self.stage = _Monitor(size_hint=(0.64, 1))
         top = BoxLayout(orientation='horizontal', size_hint=(1, None),
                         height=dp(34), spacing=dp(10))
         self.connection_row = top
@@ -1516,29 +1472,34 @@ class CameraView(BoxLayout):
         top.add_widget(self.check_label)
         self.stage.add_widget(top)
         self.stage.add_widget(ui_v2.rule(color=MONITOR_RULE))
-        centre = BoxLayout(orientation='vertical', size_hint=(1, 1),
-                           spacing=dp(6))
-        centre.add_widget(Widget())
-        self.glyph = _CameraGlyph(size=(dp(190), dp(110)))
+        centre = FloatLayout(size_hint=(1, 1))
+        from libs.kivywidgets import KivyCamera
+        self.live_preview = KivyCamera(
+            app=self.app, fit_mode='contain',
+            pos_hint={'center_x': 0.5, 'center_y': 0.5})
+        self.live_preview.opacity = 0
+        self._preview_running = False
+        self._preview_device = None
+        centre.add_widget(self.live_preview)
+        placeholder = BoxLayout(orientation='vertical', size_hint=(0.9, None),
+                                 height=dp(220), spacing=dp(8),
+                                 pos_hint={'center_x': 0.5, 'center_y': 0.5})
+        self.preview_placeholder = placeholder
+        self.live_preview.bind(texture=self._preview_received)
+        self.glyph = _CameraGlyph(size=(dp(110), dp(64)))
         self.glyph.pos_hint = {'center_x': 0.5}
-        centre.add_widget(self.glyph)
+        placeholder.add_widget(self.glyph)
         self.glyph_caption = _line('', size=12, color=MONITOR_LABEL,
                                    height=20, halign='center', shorten=True)
-        centre.add_widget(self.glyph_caption)
-        self.stage_kicker = _line('TETHERED CAMERA', size=12,
-                                  color=MONITOR_LABEL, height=20,
-                                  halign='center', bold=True)
-        centre.add_widget(self.stage_kicker)
-        self.stage_headline = _flow('Camera unavailable', size=26,
+        self.stage_kicker = _line('', size=12, height=20)
+        self.stage_headline = _flow('Camera unavailable', size=22,
                                     font=ui_v2.FONT_DISPLAY_MEDIUM,
-                                    color=ui_v2.MONITOR_INK,
-                                    halign='center')
-        centre.add_widget(self.stage_headline)
+                                    color=ui_v2.MONITOR_INK, halign='center')
+        placeholder.add_widget(self.stage_headline)
         self.stage_copy = _flow('', size=13, color=ui_v2.MONITOR_MUTED,
-                                halign='center', width=520)
-        self.stage_copy.pos_hint = {'center_x': 0.5}
-        centre.add_widget(self.stage_copy)
-        centre.add_widget(Widget())
+                                halign='center')
+        placeholder.add_widget(self.stage_copy)
+        centre.add_widget(placeholder)
         self.stage.add_widget(centre)
         self.stage.add_widget(ui_v2.rule(color=MONITOR_RULE))
         self.stage_message = _flow('', size=12.5, color=ui_v2.MONITOR_MUTED)
@@ -1548,12 +1509,12 @@ class CameraView(BoxLayout):
         self.stage.add_widget(self.stage_check)
         split.add_widget(self.stage)
 
-        form = _PaperColumn(size_hint=(None, 1), width=dp(380))
+        form = _PaperColumn(size_hint=(0.36, 1), width=dp(360))
         form_head = BoxLayout(orientation='horizontal', size_hint=(1, None),
                               height=dp(40), padding=(dp(16), 0), spacing=dp(10))
-        form_head.add_widget(_line('Connection', size=14, color=ui_v2.INK,
+        form_head.add_widget(_line('Selected camera', size=14, color=ui_v2.INK,
                                    width=130, height=40, bold=True))
-        form_head.add_widget(_line('config.ini', size=12, color=ui_v2.INK_3,
+        form_head.add_widget(_line('', size=12, color=ui_v2.INK_3,
                                    height=40, halign='right', shorten=True))
         form.add_widget(form_head)
         form.add_widget(ui_v2.rule(color=ui_v2.RULE_STRONG))
@@ -1579,11 +1540,10 @@ class CameraView(BoxLayout):
         self.body.add_widget(self.normal_panel)
 
         self.retry_button = _make_button(
-            'RETRY CONNECTION', self.on_retry, width=200, height=40,
-            font_size=13.5, fill=ui_v2.RED, line=ui_v2.RED,
-            color=ui_v2.PAPER_2)
+            'Retry connection', self.on_retry, width=200, height=40,
+            font_size=13, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
+            color=ui_v2.INK)
         self.retry_button.size_hint_x = 1
-        self.body.add_widget(self.retry_button)
 
         self.backend_spinner = Spinner(
             text='gphoto2', values=list(CAMERA_BACKENDS),
@@ -1597,7 +1557,6 @@ class CameraView(BoxLayout):
             size=self.backend_spinner.setter('text_size'))
         self.backend_spinner.text_size = self.backend_spinner.size
         self.backend_row = field_row('Backend', self.backend_spinner, label_width=88)
-        self.body.add_widget(self.backend_row)
 
         self.model_input = _input(height=34, font_size=13)
         self.model_row = field_row('Model', self.model_input, label_width=88)
@@ -1614,13 +1573,12 @@ class CameraView(BoxLayout):
         self.body.add_widget(self.any_sony_button)
         self.port_input = _input(height=34, font_size=13)
         self.port_row = field_row('USB port', self.port_input, label_width=88)
-        self.body.add_widget(self.port_row)
         self.form_rows = [(self.backend_row.label_widget, self.backend_spinner),
                           (self.model_row.label_widget, self.model_input),
                           (self.port_row.label_widget, self.port_input)]
 
         self.advanced_button = _make_button(
-            'Advanced diagnostics  +', self.toggle_advanced, width=120,
+            'Advanced connection settings  +', self.toggle_advanced, width=120,
             height=38, font_size=13, fill=ui_v2.TRANSPARENT,
             line=ui_v2.RULE, color=ui_v2.INK_2, halign='left')
         self.advanced_button.size_hint_x = 1
@@ -1631,6 +1589,8 @@ class CameraView(BoxLayout):
                                         padding=(0, dp(2)))
         self.advanced_panel.bind(
             minimum_height=self.advanced_panel.setter('height'))
+        self.advanced_panel.add_widget(self.backend_row)
+        self.advanced_panel.add_widget(self.port_row)
         self.advanced_panel.add_widget(_line(
             'Diagnostics', size=13, color=ui_v2.INK, height=20,
             bold=True))
@@ -1645,7 +1605,7 @@ class CameraView(BoxLayout):
         port_row, self.diag_port = _diag_row('Configured port', width=140)
         self.advanced_panel.add_widget(port_row)
         self.advanced_status = _flow('', size=12.5, color=ui_v2.INK_3)
-        self.advanced_panel.add_widget(self.advanced_status)
+        self.body.add_widget(self.advanced_status)
         self.advanced_panel.opacity = 0
         self.advanced_panel.disabled = True
         self._advanced_visible = False
@@ -1663,16 +1623,37 @@ class CameraView(BoxLayout):
                                      size_hint=(1, None), height=dp(40),
                                      spacing=dp(8))
         self.save_button = _make_button(
-            'SAVE + RECONNECT', self.on_apply, width=160, height=40,
-            font_size=13, fill=ui_v2.PAPER_4)
+            'Save & reconnect', self.on_apply, width=160, height=40,
+            font_size=13, fill=ui_v2.RED, line=ui_v2.RED)
         self.save_button.size_hint_x = 1
         self.actions_row.add_widget(self.save_button)
+        self.actions_row.add_widget(self.retry_button)
         actions_wrap = BoxLayout(orientation='horizontal',
                                  size_hint=(1, None), height=dp(56),
                                  padding=(dp(16), dp(8)))
         actions_wrap.add_widget(self.actions_row)
         form.add_widget(ui_v2.rule(color=ui_v2.RULE))
         form.add_widget(actions_wrap)
+
+    def on_parent(self, _instance, parent):
+        if not hasattr(self, 'live_preview'):
+            return
+        event = getattr(self, '_poll_event', None)
+        if event is not None:
+            event.cancel()
+            self._poll_event = None
+        if parent is not None:
+            self._poll_event = Clock.schedule_interval(self._poll_status, 0.5)
+        self.refresh(update_fields=False)
+
+    def _poll_status(self, _dt):
+        self.refresh(update_fields=False)
+
+    def _preview_received(self, _preview, texture):
+        ready = (self._preview_running and texture is not None
+                 and self._preview_device is getattr(self.app, 'devices', None))
+        self.live_preview.opacity = 1 if ready else 0
+        self.preview_placeholder.opacity = 0 if ready else 1
 
     def _clear_model(self, *_args):
         self.model_input.text = ''
@@ -1719,7 +1700,7 @@ class CameraView(BoxLayout):
         except Exception:
             return {}
 
-    def refresh(self):
+    def refresh(self, update_fields=True):
         self._status = self._read_status()
         description = describe_camera_status(self._status)
         available = bool(description['available'])
@@ -1736,7 +1717,7 @@ class CameraView(BoxLayout):
             'Clear the Model field to use any Sony camera.',
             description['detail']) if part)
         self.status_label.text = 'Camera ready' if available else 'Camera not available'
-        tone = ui_v2.GREEN if available else ui_v2.RED
+        tone = ui_v2.GREEN if available else ERROR_COLOR
         self.status_label.color = tone
         self.normal_panel.set_tone(tone)
         self.connection_tag.restyle(
@@ -1754,8 +1735,23 @@ class CameraView(BoxLayout):
             if part)
         checked = datetime.now().strftime('%H:%M:%S')
         self.check_label.text = 'Checked ' + checked
-        self.stage_headline.text = ('Camera ready' if available
+        device = getattr(self.app, 'devices', None)
+        can_preview = available and callable(getattr(device, 'get_preview', None))
+        self.stage_headline.text = ('Waiting for preview' if can_preview
+                                    else 'Preview unavailable' if available
                                     else 'Camera unavailable')
+        if (not can_preview or self.parent is None
+                or device is not self._preview_device):
+            if self._preview_running:
+                self.live_preview.stop()
+            self._preview_running = False
+            self._preview_device = None
+            self.live_preview.texture = None
+        if can_preview and self.parent is not None and not self._preview_running:
+            self._preview_device = device
+            self._preview_running = True
+            self.live_preview.start()
+        self._preview_received(self.live_preview, self.live_preview.texture)
         self.glyph_caption.text = ('Sony camera  ·  ready' if available
                                    else 'Sony camera  ·  not detected')
         self.stage_copy.text = (
@@ -1772,7 +1768,7 @@ class CameraView(BoxLayout):
             self._status.get('message') or self._status.get('state')
             or ('Camera matched' if available else 'No camera matched'), 64)
         self.diag_port.text = _safe_text(port or 'Auto-detect', 40)
-        if not self._advanced_visible:
+        if update_fields and not self._advanced_visible:
             if backend:
                 self.backend_spinner.text = str(backend)
             self.model_input.text = str(model)
@@ -1799,8 +1795,8 @@ class CameraView(BoxLayout):
                 self.body.remove_widget(self.advanced_panel)
         if hasattr(self, 'advanced_button'):
             self.advanced_button.text = (
-                'Advanced diagnostics  −' if self._advanced_visible
-                else 'Advanced diagnostics  +')
+                'Advanced connection settings  −' if self._advanced_visible
+                else 'Advanced connection settings  +')
         return self._advanced_visible
 
     def _scroll_diagnostics_into_view(self, *_args):
@@ -1811,13 +1807,13 @@ class CameraView(BoxLayout):
         callback = self.reconnect_callback or getattr(self.app, 'request_camera_reconnect', None)
         if not callable(callback):
             self.status_label.text = 'Retry is not available from the app.'
-            self.status_label.color = ui_v2.RED
+            self.status_label.color = ERROR_COLOR
             return False
         try:
             callback()
         except Exception as exc:
             self.status_label.text = f'Retry failed: {_safe_text(exc, 160)}'
-            self.status_label.color = ui_v2.RED
+            self.status_label.color = ERROR_COLOR
             return False
         self.status_label.text = 'Retrying camera connection...'
         self.status_label.color = ui_v2.INK_2
@@ -1837,25 +1833,25 @@ class CameraView(BoxLayout):
             settings = self._build_settings()
         except Exception as exc:
             self.advanced_status.text = f'Invalid camera selection: {_safe_text(exc, 180)}'
-            self.advanced_status.color = ui_v2.RED
+            self.advanced_status.color = ERROR_COLOR
             return False
         callback = self.apply_callback or getattr(self.app, 'apply_camera_settings', None)
         if not callable(callback):
             self.advanced_status.text = 'Applying camera settings is not available from the app.'
-            self.advanced_status.color = ui_v2.RED
+            self.advanced_status.color = ERROR_COLOR
             return False
         try:
             result = callback(settings)
         except Exception as exc:
             self.advanced_status.text = f'Camera selection failed: {_safe_text(exc, 180)}'
-            self.advanced_status.color = ui_v2.RED
+            self.advanced_status.color = ERROR_COLOR
             return False
         if isinstance(result, tuple) and len(result) == 2:
             ok, message = bool(result[0]), result[1]
         else:
             ok, message = bool(result), 'Camera selection applied.'
         self.advanced_status.text = str(message or ('Camera ready.' if ok else 'Camera unavailable.'))
-        self.advanced_status.color = ui_v2.GREEN if ok else ui_v2.RED
+        self.advanced_status.color = ui_v2.GREEN if ok else ERROR_COLOR
         self.refresh()
         return ok
 

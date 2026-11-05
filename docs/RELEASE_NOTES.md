@@ -1,5 +1,19 @@
 # InfiBooth release / installation notes
 
+## 2.1.0: operator studio overhaul
+
+- Implements the approved graphite/periwinkle direction across Capture, Frames,
+  Events, Sessions and Camera using the existing Python/Kivy runtime.
+- Compact shared navigation and logical typography, dominant live preview,
+  horizontal photo filmstrip and clearer session actions.
+- Compact layer rows, larger artboard, contextual properties and discoverable
+  document settings with existing file/recovery controls retained.
+- Searchable Events with persistent sections and explicit save/use actions.
+- Sessions contact sheet uses real saved outputs and remains read-only.
+- Camera has a real selected-device preview and collapsible connection settings.
+- Existing camera, capture, rendering, storage and loss-prevention systems remain.
+  Physical Sony operation and Developer ID notarization are not claimed.
+
 ## 2.0.1 — consistent operator header
 
 - One global operator header (brand, Capture/Frames/Events/Sessions/Camera,

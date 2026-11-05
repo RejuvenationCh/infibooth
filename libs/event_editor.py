@@ -59,7 +59,7 @@ FONT_META = ui_v2.fs_panel(12)
 INPUT_FONT = sp(13)
 
 SELECTION_FILL = getattr(ui_v2, 'SELECTED', ui_v2.hex_rgba('#3a2a24'))
-FIELD_FILL = ui_v2.PAPER if ui_v2.IS_DARK else ui_v2.hex_rgba('#fbf7ee')
+FIELD_FILL = ui_v2.PAPER_3 if ui_v2.IS_DARK else ui_v2.hex_rgba('#fbf7ee')
 FIELD_BORDER = ui_v2.RULE
 FOCUS_RING = getattr(ui_v2, 'FOCUS', ui_v2.RED)
 DANGER = getattr(ui_v2, 'ERROR', ui_v2.RED)
@@ -72,7 +72,7 @@ def _contrast_text(fill):
     except (TypeError, IndexError):
         return ui_v2.INK
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return ui_v2.PAPER if luminance < 0.62 else ui_v2.INK
+    return ui_v2.hex_rgba('#1d1e20') if luminance > 0.5 else ui_v2.WHITE
 
 
 def _paint(widget, fill, line=None):
@@ -160,7 +160,7 @@ def _button(text, on_release, color=None, width=dp(112), height=dp(38), font_siz
         default_fill = color
         default_line = color
         default_text = _contrast_text(color)
-    points = font_size if font_size is not None else 10.4
+    points = font_size if font_size is not None else 13
     button = ui_v2.PaperButton(
         text=text,
         size_hint=(None, None),
@@ -188,9 +188,9 @@ def _mono_label(text='', height=dp(20), size=FONT_META, color=ui_v2.INK_3,
 
 
 class EventField(TextInput):
-    """Text field sized for the dark workspace: 40 pt, 13 pt mono, focus ring."""
+    """Readable event field with the shared operator type and focus ring."""
 
-    def __init__(self, text='', width=None, height=dp(40), multiline=False, **kwargs):
+    def __init__(self, text='', width=None, height=dp(34), multiline=False, **kwargs):
         super().__init__(
             text=str(text or ''),
             multiline=multiline,
@@ -198,12 +198,12 @@ class EventField(TextInput):
             width=width or 0,
             height=height,
             size_hint_y=None,
-            font_name=ui_v2.FONT_MONO,
+            font_name=ui_v2.FONT_BODY,
             font_size=INPUT_FONT,
             foreground_color=ui_v2.INK,
             background_color=FIELD_FILL,
             cursor_color=ui_v2.RED,
-            padding=(dp(10), dp(9), dp(10), dp(9)),
+            padding=(dp(10), dp(7), dp(10), dp(7)),
             **kwargs,
         )
         self.background_normal = ''
@@ -220,7 +220,7 @@ class EventField(TextInput):
         self._border_color.rgba = FOCUS_RING if self.focus else FIELD_BORDER
 
 
-def _input(text='', width=None, height=dp(40), multiline=False):
+def _input(text='', width=None, height=dp(34), multiline=False):
     return EventField(text=text, width=width, height=height, multiline=multiline)
 
 
@@ -277,39 +277,25 @@ class EventCard(ButtonBehavior, BoxLayout):
         super().__init__(
             orientation='horizontal',
             size_hint_y=None,
-            height=dp(96),
-            padding=(dp(8), dp(8), dp(8), dp(8)),
+            height=dp(76),
+            padding=dp(12),
             spacing=dp(6),
             **kwargs,
         )
         self._selected = selected
+        self.event_id = event['id']
         self._on_select = on_select
-        _paint(self, SELECTION_FILL if selected else ui_v2.PAPER_2,
-               ui_v2.RED if selected else ui_v2.RULE)
-        if selected:
-            with self.canvas.after:
-                Color(*ui_v2.RED)
-                self._bar = Rectangle(pos=(self.x, self.y),
-                                      size=(dp(3), self.height))
-            self.bind(pos=lambda _w, value: setattr(
-                self._bar, 'pos', (value[0], value[1])))
-            self.bind(size=lambda _w, value: setattr(
-                self._bar, 'size', (dp(3), value[1])))
-
-        self.add_widget(_mono_label(
-            f'{index:02d}', height=dp(76), size=FONT_META,
-            color=ui_v2.INK_2 if selected else ui_v2.INK_3,
-            halign='center', width=dp(18), valign='top'))
+        _paint(self, SELECTION_FILL if selected else ui_v2.PAPER_2)
 
         body = BoxLayout(orientation='vertical', size_hint=(1, 1),
                          spacing=dp(2), padding=(0, dp(2)))
         body.add_widget(_label(
-            str(event.get('name') or 'Untitled event'), height=dp(52),
+            str(event.get('name') or 'Untitled event'), height=dp(28),
             font_size=ui_v2.fs_panel(15), font=ui_v2.FONT_DISPLAY_STRONG,
-            color=ui_v2.INK, shorten=False, max_lines=2))
-        body.add_widget(_mono_label(
+            color=ui_v2.INK, shorten=True, max_lines=1))
+        body.add_widget(_label(
             'Updated ' + _format_stamp(event.get('updated_at'))[:10],
-            height=dp(20), size=FONT_META,
+            height=dp(20), font_size=FONT_META,
             color=ui_v2.INK_2 if selected else ui_v2.INK_3,
             shorten=True, max_lines=1))
         self.add_widget(body)
@@ -467,16 +453,17 @@ class EventEditorScreen(screens.ColorScreen):
     # -- construction -------------------------------------------------------
 
     def _build_toolbar(self):
-        self.save_button = _button('SAVE', self.on_save, width=dp(88),
-                                   height=dp(44), font_size=12)
-        self.activate_button = _button('ACTIVATE', self.on_activate,
-                                       width=dp(104), height=dp(44), font_size=12)
-        self.launch_button = _button('LAUNCH BOOTH', self.on_launch_booth,
-                                     color=ui_v2.RED, width=dp(154),
-                                     height=dp(44), font_size=12)
+        self.save_button = _button('Save changes', self.on_save,
+                                   color=ui_v2.RED, width=dp(118), height=dp(34))
+        self.activate_button = _button('Use event', self.on_activate,
+                                       width=dp(96), height=dp(34))
+        self.launch_button = _button('Open in Capture', self.on_launch_booth,
+                                     width=dp(140), height=dp(34))
+        self.new_event_button = _button('New event', self.on_new_event,
+                                        width=dp(112), height=dp(34))
         self.event_pagebar = page_bar(
-            kicker='EVENTS', title='Events', meta='Projects · local',
-            actions=[self.save_button, self.activate_button, self.launch_button])
+            kicker='', title='Events', meta='Set up a booth for each event.',
+            actions=[self.new_event_button])
         self.pagebar = self.event_pagebar
         self.page_title = self.event_pagebar.title_label
         self.state_label = self.event_pagebar.meta_label
@@ -500,7 +487,7 @@ class EventEditorScreen(screens.ColorScreen):
         width = self.width if self.width > 1 else Window.width
         density = dp(1) or 1
         logical_width = width / density
-        list_width = max(272, min(340, logical_width * 0.26))
+        list_width = max(250, min(330, logical_width * 0.27))
         self.list_panel.width = dp(list_width)
 
     def _build_event_list_panel(self):
@@ -511,7 +498,7 @@ class EventEditorScreen(screens.ColorScreen):
 
         head = BoxLayout(orientation='horizontal', size_hint_y=None,
                          height=dp(32), spacing=dp(8))
-        head.add_widget(_label('Projects', height=dp(32), font_size=FONT_SECTION,
+        head.add_widget(_label('Your events', height=dp(32), font_size=FONT_SECTION,
                                font=ui_v2.FONT_DISPLAY_STRONG, color=ui_v2.INK))
         self.event_count_label = _mono_label('', height=dp(32), size=FONT_META,
                                              color=ui_v2.INK_3, halign='right',
@@ -519,10 +506,11 @@ class EventEditorScreen(screens.ColorScreen):
         head.add_widget(self.event_count_label)
         panel.add_widget(head)
 
-        new_button = _button('NEW EVENT', self.on_new_event, color=ui_v2.RED,
-                             width=dp(10), height=dp(44), font_size=10.4)
-        new_button.size_hint_x = 1
-        panel.add_widget(new_button)
+        self.event_search = _input()
+        self.event_search.hint_text = 'Search events'
+        self.event_search.hint_text_color = ui_v2.INK_3
+        self.event_search.bind(text=lambda *_args: self._refresh_events())
+        panel.add_widget(self.event_search)
 
         scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
                             bar_width=dp(3), bar_color=ui_v2.RULE_STRONG,
@@ -534,21 +522,16 @@ class EventEditorScreen(screens.ColorScreen):
         scroll.add_widget(self.event_list)
         panel.add_widget(scroll)
 
-        self.events_hint = _mono_label('', height=dp(44), size=FONT_META,
-                                       color=ui_v2.INK_3, max_lines=2)
+        self.events_hint = _label('', height=dp(40), font_size=FONT_META,
+                                  color=ui_v2.INK_3, max_lines=2)
         panel.add_widget(self.events_hint)
-        panel.add_widget(_label(
-            'Select a project to open its docket. The active project is used '
-            'for every new session.',
-            height=dp(64), font_size=FONT_META, font=ui_v2.FONT_BODY,
-            color=ui_v2.INK_3, max_lines=3))
 
         actions = BoxLayout(size_hint=(1, None), height=dp(40), spacing=dp(8))
-        duplicate = _button('DUPLICATE', self.on_duplicate_event, width=dp(10),
-                            height=dp(40), font_size=9.8)
+        duplicate = _button('Duplicate', self.on_duplicate_event, width=dp(10),
+                            height=dp(34), font_size=12)
         duplicate.size_hint_x = 1
-        rename = _button('RENAME', self.on_rename_event, width=dp(10),
-                         height=dp(40), font_size=9.8)
+        rename = _button('Rename', self.on_rename_event, width=dp(10),
+                         height=dp(34), font_size=12)
         rename.size_hint_x = 1
         actions.add_widget(duplicate)
         actions.add_widget(rename)
@@ -562,27 +545,45 @@ class EventEditorScreen(screens.ColorScreen):
         head = BoxLayout(orientation='horizontal', size_hint_y=None,
                          height=dp(56), spacing=dp(12),
                          padding=(dp(20), 0, dp(20), 0))
-        head.add_widget(_mono_label('EVENT DOCKET', height=dp(56), size=FONT_META,
-                                    color=ui_v2.INK_2, strong=True))
-        self.docket_meta = _mono_label('', height=dp(56), size=FONT_META,
-                                       color=ui_v2.INK_3, halign='right',
-                                       shorten=True, max_lines=1)
+        self.detail_title = _label('Select an event', height=dp(56),
+                                   font_size=FONT_TITLE,
+                                   font=ui_v2.FONT_DISPLAY_STRONG,
+                                   shorten=True, max_lines=1)
+        head.add_widget(self.detail_title)
+        self.docket_meta = _label('', height=dp(56), font_size=FONT_META,
+                                  color=ui_v2.INK_2, halign='right',
+                                  width=dp(120), shorten=True, max_lines=1)
         head.add_widget(self.docket_meta)
         panel.add_widget(head)
+
+        tabs = BoxLayout(size_hint=(1, None), height=dp(40),
+                         spacing=dp(6), padding=(dp(20), 0))
+        self.event_section_buttons = {}
+        self.event_sections = {}
+        self._event_grids = {}
+        for key, title in (('general', 'General'), ('capture', 'Capture'),
+                           ('frames', 'Frames'), ('branding', 'Branding')):
+            button = ui_v2.TabButton(title, size_hint=(None, 1), width=dp(100))
+            button.bind(on_release=lambda _button, section=key:
+                        self.show_event_section(section))
+            self.event_section_buttons[key] = button
+            tabs.add_widget(button)
+            scroll = ScrollView(do_scroll_x=False, bar_width=dp(3),
+                                bar_color=ui_v2.RULE_STRONG,
+                                bar_inactive_color=ui_v2.RULE)
+            grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(24),
+                              padding=(dp(20), dp(20), dp(20), dp(20)))
+            grid.bind(minimum_height=grid.setter('height'))
+            scroll.add_widget(grid)
+            self.event_sections[key] = scroll
+            self._event_grids[key] = grid
+        panel.add_widget(tabs)
         panel.add_widget(ui_v2.rule())
+        self.event_section_host = BoxLayout()
+        panel.add_widget(self.event_section_host)
+        grid = self._event_grids['general']
 
-        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False,
-                            bar_width=dp(3), bar_color=ui_v2.RULE_STRONG,
-                            bar_inactive_color=ui_v2.RULE,
-                            scroll_type=['bars', 'content'])
-        grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(14),
-                          padding=(dp(20), dp(16), dp(20), dp(20)))
-        grid.bind(minimum_height=grid.setter('height'))
-        scroll.add_widget(grid)
-        panel.add_widget(scroll)
-
-        identity, identity_body = self._section(
-            '01', 'Event details', 'Name, ID and saved state')
+        identity, identity_body = self._section('Event details')
         self.name_input = _input()
         identity_body.add_widget(self._field('Event name', self.name_input))
         state_row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(10))
@@ -597,7 +598,8 @@ class EventEditorScreen(screens.ColorScreen):
         identity_body.add_widget(self.identity_id)
         grid.add_widget(identity)
 
-        timing, timing_body = self._section('02', 'Timing', 'Seconds')
+        grid = self._event_grids['capture']
+        timing, timing_body = self._section('Capture timing', 'Seconds')
         timing_grid = GridLayout(cols=2, size_hint_y=None,
                                  spacing=(dp(12), dp(12)))
         timing_grid.bind(minimum_height=timing_grid.setter('height'))
@@ -612,36 +614,9 @@ class EventEditorScreen(screens.ColorScreen):
             self.timing_inputs[field] = field_input
             timing_grid.add_widget(self._field(field_label, field_input))
         timing_body.add_widget(timing_grid)
-        timing_body.add_widget(ui_v2.rule())
-        self.timing_map_labels = {}
-        strip = BoxLayout(orientation='horizontal', size_hint_y=None,
-                          height=dp(68), spacing=0)
-        timing_captions = (
-            ('countdown_first', 'FIRST COUNTDOWN'),
-            ('countdown_next', 'NEXT COUNTDOWN'),
-            ('confirm_timeout_seconds', 'CONFIRM TIMEOUT'),
-            ('review_timeout_seconds', 'REVIEW TIMEOUT'),
-        )
-        for index, (field, caption) in enumerate(timing_captions):
-            if index:
-                strip.add_widget(_vrule(height=dp(48)))
-            cell = BoxLayout(orientation='vertical', spacing=dp(2),
-                             padding=(dp(8), 0, dp(8), 0))
-            value = _label('—', height=dp(38), font_size=ui_v2.fs_panel(20),
-                           font=ui_v2.FONT_DISPLAY_BOLD, color=ui_v2.INK,
-                           shorten=True, max_lines=1)
-            cell.add_widget(value)
-            cell.add_widget(_mono_label(caption, height=dp(20), size=FONT_META,
-                                        color=ui_v2.INK_3, shorten=True,
-                                        max_lines=1))
-            self.timing_map_labels[field] = value
-            strip.add_widget(cell)
-        timing_body.add_widget(strip)
-        for field_input in self.timing_inputs.values():
-            field_input.bind(text=lambda *_args: self._sync_timing_map())
         grid.add_widget(timing)
 
-        filters, filters_body = self._section('03', 'Booth filters', 'Guest-facing')
+        filters, filters_body = self._section('Booth filters', 'Guest-facing')
         filters_row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(12))
         filters_copy = BoxLayout(orientation='vertical', spacing=dp(2))
         filters_copy.add_widget(_label('Guest filters', height=dp(24),
@@ -650,15 +625,15 @@ class EventEditorScreen(screens.ColorScreen):
             'Shown on the guest confirm screen.', height=dp(20), size=FONT_META,
             color=ui_v2.INK_3, shorten=True, max_lines=1))
         filters_row.add_widget(filters_copy)
-        self.filters_button = _button('FILTERS: ON', self.on_toggle_filters,
-                                      width=dp(152), height=dp(40),
-                                      font_size=9.8)
+        self.filters_button = _button('Filters: ON', self.on_toggle_filters,
+                                      width=dp(128), height=dp(34),
+                                      font_size=12)
         filters_row.add_widget(self.filters_button)
         filters_body.add_widget(filters_row)
         grid.add_widget(filters)
 
-        branding, branding_body = self._section(
-            '04', 'Branding', 'Start and share screens')
+        grid = self._event_grids['branding']
+        branding, branding_body = self._section('Branding', 'Start and share screens')
         branding_grid = GridLayout(cols=2, size_hint_y=None,
                                    spacing=(dp(12), dp(12)))
         branding_grid.bind(minimum_height=branding_grid.setter('height'))
@@ -675,8 +650,8 @@ class EventEditorScreen(screens.ColorScreen):
         branding_body.add_widget(branding_grid)
         grid.add_widget(branding)
 
-        layouts, layouts_body = self._section(
-            '05', 'Assigned layouts', 'Real template files')
+        grid = self._event_grids['frames']
+        layouts, layouts_body = self._section('Assigned frames')
         layouts_head = BoxLayout(size_hint_y=None, height=dp(24), spacing=dp(8))
         layouts_head.add_widget(_mono_label('Capture frames', height=dp(24),
                                            size=FONT_META, color=ui_v2.INK_3))
@@ -688,17 +663,17 @@ class EventEditorScreen(screens.ColorScreen):
         self.layouts_grid = GridLayout(cols=1, size_hint_y=None, spacing=dp(6))
         self.layouts_grid.bind(minimum_height=self.layouts_grid.setter('height'))
         layouts_body.add_widget(self.layouts_grid)
-        edit_button = _button('EDIT LAYOUT', self.on_edit_layout, width=dp(10),
-                              height=dp(40), font_size=9.8)
+        edit_button = _button('Edit frame', self.on_edit_layout, width=dp(10),
+                              height=dp(34), font_size=13)
         edit_button.size_hint_x = 1
         layouts_body.add_widget(edit_button)
         grid.add_widget(layouts)
 
-        preflight, preflight_body = self._section(
-            '06', 'Preflight', 'Live readiness checks')
+        grid = self._event_grids['general']
+        preflight, preflight_body = self._section('Booth readiness')
         self.preflight_label = _label('', height=dp(180),
                                       font_size=ui_v2.fs_panel(12.5),
-                                      font=ui_v2.FONT_MONO, color=ui_v2.INK_2,
+                                      font=ui_v2.FONT_BODY, color=ui_v2.INK_2,
                                       halign='left', valign='top')
         self.preflight_label.bind(width=lambda *_args: self._queue_preflight_fit())
         preflight_body.add_widget(self.preflight_label)
@@ -706,36 +681,57 @@ class EventEditorScreen(screens.ColorScreen):
 
         panel.add_widget(ui_v2.rule())
         footer = BoxLayout(orientation='horizontal', size_hint_y=None,
-                           height=dp(60), padding=(dp(20), dp(8), dp(20), dp(8)))
+                           height=dp(56), spacing=dp(8),
+                           padding=(dp(20), dp(11), dp(20), dp(11)))
         _paint(footer, ui_v2.PAPER_2)
-        self.status_label = _label('Ready', height=dp(44),
+        self.status_label = _label('Ready', height=dp(34), size_hint=(1, 1),
                                    font_size=ui_v2.fs_panel(12.5),
-                                   font=ui_v2.FONT_MONO, color=ui_v2.INK_2,
+                                   font=ui_v2.FONT_BODY, color=ui_v2.INK_2,
                                    shorten=True, max_lines=2)
         footer.add_widget(self.status_label)
+        footer.add_widget(self.activate_button)
+        footer.add_widget(self.launch_button)
+        footer.add_widget(self.save_button)
+        self.event_action_bar = footer
         panel.add_widget(footer)
+        for field in [self.name_input, *self.timing_inputs.values(),
+                      *self.branding_inputs.values(), self.filters_button]:
+            field.bind(text=self._on_form_changed)
+        self.show_event_section('general')
         return panel
+
+    def _on_form_changed(self, *_args):
+        if not self._updating:
+            self.set_status('Unsaved changes' if self.has_unsaved_changes() else 'Ready')
+
+    def show_event_section(self, section):
+        """Reparent the existing form pages so pending, even invalid, edits survive."""
+        if section not in self.event_sections:
+            return False
+        for widget in self.event_section_host.walk():
+            if isinstance(widget, TextInput):
+                widget.focus = False
+        self.event_section_host.clear_widgets()
+        self.event_section_host.add_widget(self.event_sections[section])
+        self.current_event_section = section
+        for key, button in self.event_section_buttons.items():
+            button.active = key == section
+        return True
 
     # -- docket composition -------------------------------------------------
 
-    def _section(self, number, title, note=''):
+    def _section(self, title, note=''):
         section = BoxLayout(orientation='vertical', size_hint_y=None,
-                            spacing=dp(10),
-                            padding=(dp(16), dp(14), dp(16), dp(16)))
-        _paint(section, ui_v2.PAPER_2, ui_v2.RULE)
+                            spacing=dp(12), padding=0)
         header = BoxLayout(orientation='horizontal', size_hint_y=None,
                            height=dp(28), spacing=dp(8))
-        header.add_widget(_mono_label(number, height=dp(28), size=FONT_META,
-                                      color=ui_v2.INK_3, width=dp(28),
-                                      strong=True))
         header.add_widget(_label(title, height=dp(28), font_size=FONT_SECTION,
                                  font=ui_v2.FONT_DISPLAY_STRONG, color=ui_v2.INK,
                                  shorten=True, max_lines=1))
         if note:
-            header.add_widget(_mono_label(note, height=dp(28), size=FONT_META,
-                                          color=ui_v2.INK_3, halign='right',
-                                          width=dp(200), shorten=True,
-                                          max_lines=1))
+            header.add_widget(_label(note, height=dp(28), font_size=FONT_META,
+                                     color=ui_v2.INK_3, halign='right',
+                                     width=dp(180), shorten=True, max_lines=1))
         section.add_widget(header)
         content = BoxLayout(orientation='vertical', size_hint_y=None,
                             spacing=dp(10))
@@ -746,16 +742,11 @@ class EventEditorScreen(screens.ColorScreen):
 
     def _field(self, text, field):
         cell = BoxLayout(orientation='vertical', size_hint_y=None,
-                         height=dp(68), spacing=dp(4))
+                         height=dp(60), spacing=dp(4))
         cell.add_widget(_label(text, height=dp(22), font_size=FONT_SMALL,
                                color=ui_v2.INK_2))
         cell.add_widget(field)
         return cell
-
-    def _sync_timing_map(self):
-        for field, label in getattr(self, 'timing_map_labels', {}).items():
-            raw = (self.timing_inputs[field].text or '').strip()
-            label.text = f'{raw}s' if raw else '—'
 
     def _refresh_docket_meta(self):
         event = self.model.draft or {}
@@ -763,11 +754,10 @@ class EventEditorScreen(screens.ColorScreen):
         settings = event.get('settings') or {}
         frames = list(settings.get('templates') or [])
         if event_id:
-            self.docket_meta.text = (
-                f"SCHEMA V1 · {len(frames)} FRAME" + ('' if len(frames) == 1 else 'S'))
+            self.docket_meta.text = f"{len(frames)} frame" + ('' if len(frames) == 1 else 's')
         else:
-            self.docket_meta.text = 'NO PROJECT SELECTED'
-        name = str(event.get('name') or 'Events')
+            self.docket_meta.text = ''
+        self.detail_title.text = str(event.get('name') or 'Select an event')
         if getattr(self, 'identity_meta', None) is not None:
             self.identity_meta.text = (
                 f"Created {_format_stamp(event.get('created_at'))} · "
@@ -775,7 +765,6 @@ class EventEditorScreen(screens.ColorScreen):
         if getattr(self, 'identity_id', None) is not None:
             self.identity_id.text = (f'ID {event_id}' if event_id
                                      else 'Select an event or create a new one.')
-        self._sync_timing_map()
 
     # -- helpers ------------------------------------------------------------
 
@@ -867,7 +856,7 @@ class EventEditorScreen(screens.ColorScreen):
             self.branding_inputs['accent_color'].text = str(branding.get('accent_color') or '')
             self.branding_inputs['logo'].text = str(branding.get('logo') or '')
             filters_on = bool(settings.get('filters', True))
-            self.filters_button.text = 'FILTERS: ON' if filters_on else 'FILTERS: OFF'
+            self.filters_button.text = 'Filters: ON' if filters_on else 'Filters: OFF'
             self._refresh_layouts()
             self._refresh_docket_meta()
         finally:
@@ -928,7 +917,7 @@ class EventEditorScreen(screens.ColorScreen):
             'subtitle': str(branding.get('subtitle') or ''),
             'accent_color': str(branding.get('accent_color') or ''),
             'logo': str(branding.get('logo') or ''),
-            'filters': 'FILTERS: ON' if settings.get('filters', True) else 'FILTERS: OFF',
+            'filters': 'Filters: ON' if settings.get('filters', True) else 'Filters: OFF',
         }
         actual = {
             'name': self.name_input.text,
@@ -959,7 +948,7 @@ class EventEditorScreen(screens.ColorScreen):
         self._refresh_events()
         self._load_form_from_model()
         self._refresh_preflight()
-        self.state_label.text = 'Projects · local'
+        self.state_label.text = 'Set up a booth for each event.'
 
     def _active_event_name(self):
         try:
@@ -975,6 +964,7 @@ class EventEditorScreen(screens.ColorScreen):
 
     def _refresh_events(self):
         self.event_list.clear_widgets()
+        self.project_cards = []
         self.event_count_label.text = ''
         if self.event_store is None:
             self.events_hint.text = 'Event storage is unavailable.'
@@ -988,10 +978,16 @@ class EventEditorScreen(screens.ColorScreen):
         if not events:
             self.events_hint.text = 'No events yet. Create one to begin.'
             return
+        query = self.event_search.text.strip().casefold()
+        if query:
+            events = [event for event in events
+                      if query in str(event.get('name') or '').casefold()]
+        if not events:
+            self.events_hint.text = 'No events match your search.'
+            return
         self.events_hint.text = ''
         self.event_count_label.text = (
-            f'{len(events)} project' + ('' if len(events) == 1 else 's'))
-        self.project_cards = []
+            f'{len(events)} event' + ('' if len(events) == 1 else 's'))
         for index, event in enumerate(events, start=1):
             selected = event['id'] == self.model.current_event_id
             active = event['id'] == active_id
@@ -1019,7 +1015,7 @@ class EventEditorScreen(screens.ColorScreen):
                 max_lines=2))
             return
         assigned_count = len([name for name in filenames if name in assigned])
-        self.layouts_note.text = f'{assigned_count} OF {len(filenames)} ASSIGNED'
+        self.layouts_note.text = f'{assigned_count} of {len(filenames)} assigned'
         for filename in filenames:
             try:
                 info = readiness.get(filename) or self.model.inspect_layout(filename)
@@ -1049,16 +1045,16 @@ class EventEditorScreen(screens.ColorScreen):
         has_errors = any(
             str(issue.get('severity')) == 'error' for issue in result['issues'])
         if result['can_launch']:
-            lines.append('READY TO LAUNCH')
+            lines.append('Ready to capture')
             self.preflight_label.color = ui_v2.GREEN
         elif result['can_author']:
-            lines.append('AUTHORING OK - fix launch blockers before capturing:')
+            lines.append('Editing available. Resolve these issues before capturing:')
             self.preflight_label.color = DANGER if has_errors else ui_v2.AMBER
         else:
-            lines.append('NOT READY')
+            lines.append('Setup needs attention')
             self.preflight_label.color = DANGER
         for issue in result['issues']:
-            prefix = 'ERROR' if issue['severity'] == 'error' else 'WARN'
+            prefix = 'Error' if issue['severity'] == 'error' else 'Warning'
             lines.append(f'{prefix}: {issue["message"]}')
         if not result['issues']:
             lines.append('All checks passed.')
@@ -1187,7 +1183,7 @@ class EventEditorScreen(screens.ColorScreen):
     # -- settings actions ---------------------------------------------------
 
     def on_toggle_filters(self, *args):
-        self.filters_button.text = 'FILTERS: OFF' if self.filters_button.text.endswith('ON') else 'FILTERS: ON'
+        self.filters_button.text = 'Filters: OFF' if self.filters_button.text.endswith('ON') else 'Filters: ON'
         self._refresh_preflight()
 
     def on_toggle_layout(self, filename):
