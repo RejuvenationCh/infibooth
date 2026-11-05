@@ -63,6 +63,7 @@ KivyConfig.set('kivy', 'log_level', 'info')
 KivyConfig.set('kivy', 'log_dir', str(LOG_DIRECTORY))
 KivyConfig.set('kivy', 'log_name', 'photobooth_%y-%m-%d_%_.txt')
 KivyConfig.set('kivy', 'exit_on_escape', '0')
+KivyConfig.set('input', 'mouse', 'mouse,disable_multitouch')
 
 # os.environ['KIVY_NO_CONSOLELOG'] = '1'
 from kivy.app import App

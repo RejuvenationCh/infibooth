@@ -21,7 +21,10 @@ import cv2
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
-from kivy.graphics import Canvas, Color, Ellipse, Line, Rectangle
+from kivy.graphics import (Canvas, Color, Ellipse, Line, Rectangle, PushMatrix,
+                           PopMatrix, Rotate, StencilPush, StencilUse,
+                           StencilUnUse, StencilPop)
+from kivy.graphics.texture import Texture
 from kivy.metrics import dp, sp
 from kivy.properties import AliasProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -32,6 +35,7 @@ from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.relativelayout import RelativeLayout
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.stencilview import StencilView
 from kivy.uix.spinner import Spinner
 from kivy.uix.stacklayout import StackLayout
 from kivy.uix.widget import Widget
@@ -42,6 +46,7 @@ import libs.screens as screens
 import libs.ui_v2 as ui_v2
 from libs import app_paths
 from libs import editor_geometry as geo
+from libs.editor_live_preview import build_layer_tiles
 from libs.kivywidgets import RoundedButton
 from libs.operator_header import OperatorHeader
 from libs.layout_editor_model import (
@@ -731,6 +736,10 @@ class _ProofingGrid(Widget):
                 y += step
 
 
+class _CanvasViewport(StencilView, FloatLayout):
+    """Keep panned artwork and selection handles inside the canvas workspace."""
+
+
 class EditorCanvas(RelativeLayout):
     """Zoomable layered canvas: rendered composition under interactive overlays."""
 
@@ -740,6 +749,14 @@ class EditorCanvas(RelativeLayout):
         self.preview = Image(fit_mode='fill', allow_stretch=True)
         self.preview.size_hint = (None, None)
         self.add_widget(self.preview)
+        self._live_canvas = Canvas()
+        self.canvas.add(self._live_canvas)
+        self._live_layers = {}
+        self._live_active = False
+        self._live_page = None
+        self._live_clip = []
+        self._tiles_revision = None
+        self._live_ready = False
         # Draw above the preview but inside RelativeLayout's Push/PopMatrix.
         self._overlay_canvas = Canvas()
         self.canvas.add(self._overlay_canvas)
@@ -782,6 +799,62 @@ class EditorCanvas(RelativeLayout):
             0, 0, page.width, page.height)
         self.preview.pos = (view_x, view_y)
         self.preview.size = (max(1, view_w), max(1, view_h))
+        self._sync_live_position()
+
+    def set_layer_tiles(self, tiles):
+        self._live_canvas.clear()
+        self._live_layers = {}
+        self._live_page = None
+        self._live_clip = []
+        self._tiles_revision = self.editor.model.revision if tiles is not None else None
+        if tiles is None:
+            self._live_active = False
+            self.preview.opacity = 1
+            return
+        with self._live_canvas:
+            StencilPush()
+            self._live_clip.append(Rectangle())
+            StencilUse()
+            self._live_colour = Color(1, 1, 1, 0)
+            self._live_page = Rectangle()
+            for layer_id, width, height, pixels in tiles:
+                texture = Texture.create(size=(width, height), colorfmt='rgba')
+                texture.blit_buffer(pixels, colorfmt='rgba', bufferfmt='ubyte')
+                texture.flip_vertical()
+                PushMatrix()
+                rotation = Rotate()
+                rectangle = Rectangle(texture=texture)
+                PopMatrix()
+                self._live_layers[layer_id] = (rectangle, rotation)
+            StencilUnUse()
+            self._live_clip.append(Rectangle())
+            StencilPop()
+        self._sync_live_position()
+
+    def _sync_live_position(self):
+        if self._live_page is None or self.transform is None:
+            return
+        page = self.editor.model.document.page
+        x, y, width, height = self._doc_to_widget(0, 0, page.width, page.height)
+        self._live_page.pos, self._live_page.size = (x, y), (width, height)
+        for clip in self._live_clip:
+            clip.pos, clip.size = (x, y), (width, height)
+        self._live_colour.a = 1 if self._live_active else 0
+        for layer in self.editor.model.layers:
+            if layer.id not in self._live_layers:
+                continue
+            rectangle, rotation = self._live_layers[layer.id]
+            x, y, width, height = self._doc_to_widget(
+                layer.x, layer.y, layer.width, layer.height)
+            rectangle.pos, rectangle.size = (x, y), (width, height)
+            rotation.origin = (x + width / 2, y + height / 2)
+            rotation.angle = -layer.rotation
+        self.preview.opacity = 0 if self._live_active else 1
+
+    def actual_size(self):
+        if self.transform is None:
+            self._layout_preview()
+        self.zoom_by(1 / self.transform.scale)
 
     def fit(self):
         self.transform = None
@@ -790,6 +863,11 @@ class EditorCanvas(RelativeLayout):
 
     def set_preview_texture(self, texture):
         self.preview.texture = texture
+        if texture is None:
+            self.set_layer_tiles(None)
+        if self._drag is None:
+            self._live_active = False
+        self._sync_live_position()
         self._redraw_overlay()
 
     def zoom_by(self, factor, anchor_view=None):
@@ -965,7 +1043,9 @@ class EditorCanvas(RelativeLayout):
         if touch.button in ('scrollup', 'scrolldown'):
             self._on_scroll(touch, local_x, local_y)
             return True
-        if touch.button in ('middle', 'right'):
+        if (touch.button in ('middle', 'right')
+                or (touch.button == 'left' and self.editor.space_pressed
+                    and not self.editor._text_entry_active())):
             self._pan = {'start_view': (local_x, local_y),
                          'start_offset': self.transform.offset}
             touch.grab(self)
@@ -1015,6 +1095,7 @@ class EditorCanvas(RelativeLayout):
     # -- gestures -----------------------------------------------------------
 
     def _grab(self, touch):
+        self._live_ready = self._tiles_revision == self.editor.model.revision
         if hasattr(touch, 'grab'):
             touch.grab(self)
 
@@ -1030,6 +1111,7 @@ class EditorCanvas(RelativeLayout):
             'boxes': {layer.id: (layer.x, layer.y, layer.width, layer.height)
                       for layer in selected},
             'ids': [layer.id for layer in selected],
+            'bounds': geo.selection_bounds(selected),
         }
         self._grab(touch)
 
@@ -1100,7 +1182,12 @@ class EditorCanvas(RelativeLayout):
             self._rotate_drag(local_x, local_y)
         elif mode == 'crop':
             self._crop_drag(local_x, local_y)
-        self.editor.on_canvas_changed(numeric=False)
+        if mode != 'crop' and self._live_ready and self._live_layers:
+            self._live_active = True
+            self._sync_live_position()
+            self.editor.on_canvas_changed(preview=False, numeric=False)
+        else:
+            self.editor.on_canvas_changed(numeric=False)
         return True
 
     def _move_drag(self, local_x, local_y):
@@ -1117,7 +1204,7 @@ class EditorCanvas(RelativeLayout):
         if any(layer.locked for layer in layers):
             return
         # Snap the moving selection as one axis-aligned rectangle.
-        bounds = geo.selection_bounds(layers)
+        bounds = self._drag['bounds']
         if bounds is not None and self.editor.snap_enabled:
             candidates = geo.snapping_candidates(
                 self.editor.model.document.page.width,
@@ -1220,11 +1307,14 @@ class EditorCanvas(RelativeLayout):
         if hasattr(touch, 'ungrab'):
             touch.ungrab(self)
         was_gesture = self._drag is not None
+        keep_live = was_gesture and self._drag['mode'] != 'crop' and self._live_ready
         self._pan = None
         self._drag = None
         self._guides = []
         if was_gesture:
             added = self.editor.model.end_gesture()
+            if keep_live:
+                self._tiles_revision = self.editor.model.revision
             self.editor.on_canvas_changed()
             if added:
                 self.editor.set_status('Edit applied (undo available)')
@@ -1293,7 +1383,7 @@ class LayerRow(BoxLayout):
         self.selected = layer.id in editor.model.selected_ids
         self._drag_active = False
         self._drop_target = False
-        self._last_click = 0.0
+        self._press_pos = None
         with self.canvas.before:
             Color(*SELECTED_FILL[:3], 1.0 if self.selected else 0.0)
             self._selection_rect = Rectangle(pos=self.pos, size=self.size)
@@ -1336,6 +1426,48 @@ class LayerRow(BoxLayout):
         self.lock_button.action_label = 'Unlock layer' if layer.locked else 'Lock layer'
         self.add_widget(self.lock_button)
 
+    def on_touch_down(self, touch):
+        if (not self.collide_point(*touch.pos)
+                or getattr(touch, 'button', 'left') != 'left'
+                or any(control.collide_point(*touch.pos) for control in
+                       (self.visibility_button, self.lock_button))):
+            return super().on_touch_down(touch)
+        self._press_pos = self.to_window(*touch.pos)
+        touch.grab(self)
+        self.name_button.state = 'down'
+        return True
+
+    def on_touch_move(self, touch):
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_move(touch)
+        pointer = self.to_window(*touch.pos)
+        if self._press_pos is None:
+            return True
+        if not self._drag_active:
+            dx = pointer[0] - self._press_pos[0]
+            dy = pointer[1] - self._press_pos[1]
+            if dx * dx + dy * dy < dp(6) ** 2:
+                return True
+            self.editor._last_layer_click = (None, 0.0)
+            self.editor.layer_panel.start_drag(self.layer_id)
+            self.name_button.state = 'normal'
+        self.editor.layer_panel.update_drag(*pointer)
+        return True
+
+    def on_touch_up(self, touch):
+        if getattr(touch, 'grab_current', None) is not self:
+            return super().on_touch_up(touch)
+        touch.ungrab(self)
+        self._press_pos = None
+        self.name_button.state = 'normal'
+        if self._drag_active:
+            target = self.editor.layer_panel.finish_drag(*self.to_window(*touch.pos))
+            if target is not None:
+                self.editor.move_layer_row(self.layer_id, target)
+        elif self.collide_point(*touch.pos):
+            self.name_button.dispatch('on_release')
+        return True
+
     def _sync_selection_rect(self, *args):
         self._selection_rect.pos = self.pos
         self._selection_rect.size = self.size
@@ -1364,11 +1496,12 @@ class LayerRow(BoxLayout):
 
     def _on_name_release(self, *args):
         now = time.monotonic()
-        if now - self._last_click <= 0.45:
-            self._last_click = 0.0
+        last_id, last_time = getattr(self.editor, '_last_layer_click', (None, 0.0))
+        if last_id == self.layer_id and now - last_time <= 0.45:
+            self.editor._last_layer_click = (None, 0.0)
             self.editor.begin_layer_rename(self.layer_id)
             return
-        self._last_click = now
+        self.editor._last_layer_click = (self.layer_id, now)
         self.editor.on_layer_row_click(self.layer_id,
                                        shift=self.editor.shift_pressed)
 
@@ -1381,6 +1514,7 @@ class LayerListPanel(ScrollView):
 
     def __init__(self, editor, **kwargs):
         kwargs.setdefault('do_scroll_x', False)
+        kwargs.setdefault('scroll_type', ['bars'])
         super().__init__(**kwargs)
         self.editor = editor
         self.grid = GridLayout(cols=1, spacing=dp(3), size_hint_y=None)
@@ -1595,6 +1729,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.grid_enabled = False
         self.aspect_lock = False
         self.shift_pressed = False
+        self.space_pressed = False
         self._overlays = []
         self._text_inputs = set()
         self._focused_inputs = set()
@@ -1622,9 +1757,11 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._window_size_handler = self._on_window_resize
         self._key_down_handler = self._on_key_down
         self._key_up_handler = self._on_key_up
+        self._window_focus_handler = self._on_window_focus
         Window.bind(size=self._window_size_handler)
         Window.bind(on_key_down=self._key_down_handler)
         Window.bind(on_key_up=self._key_up_handler)
+        Window.bind(focus=self._window_focus_handler)
         self._build_preview_manager()
         self._build_toolbar()
         self._build_body()
@@ -2060,7 +2197,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             text_color=ui_v2.INK_2)
         tools.add_widget(self.crop_button)
         pane.add_widget(tools)
-        wrapper = FloatLayout(size_hint=(1, 1))
+        wrapper = _CanvasViewport(size_hint=(1, 1))
         with wrapper.canvas.before:
             Color(*CANVAS_COLOR)
             self._canvas_bg = Rectangle(pos=wrapper.pos, size=wrapper.size)
@@ -2181,7 +2318,19 @@ class LayoutEditorScreen(screens.ColorScreen):
         ok, encoded = cv2.imencode('.png', canvas)
         if not ok:
             raise LayoutEditorError('Could not encode the preview image')
-        return encoded.tobytes()
+        try:
+            tiles = build_layer_tiles(snapshot, image_paths, include_foreground)
+        except Exception as exc:
+            screens.Logger.warning(f'LayoutEditorScreen: Live cache unavailable: {exc}')
+            tiles = None
+        return {'png': encoded.tobytes(), 'tiles': tiles}
+
+    def _set_preview_tiles(self, tiles):
+        try:
+            self.canvas_widget.set_layer_tiles(tiles)
+        except Exception as exc:
+            self.canvas_widget.set_layer_tiles(None)
+            screens.Logger.warning(f'LayoutEditorScreen: Live texture unavailable: {exc}')
 
     def _dispatch_preview_result(self, token, result):
         Clock.schedule_once(lambda _dt: self._apply_preview(token, result), 0)
@@ -2189,6 +2338,8 @@ class LayoutEditorScreen(screens.ColorScreen):
     def _apply_preview(self, token, result):
         if self._preview_manager is None or not self._preview_manager.is_current(token):
             return  # stale result: a newer snapshot is pending
+        if getattr(self, '_preview_revision', self.model.revision) != self.model.revision:
+            return
         if isinstance(result, Exception):
             self.canvas_widget.set_preview_texture(None)
             self.set_status(f'Preview unavailable: {result}', error=True)
@@ -2197,6 +2348,8 @@ class LayoutEditorScreen(screens.ColorScreen):
             self.canvas_widget.set_preview_texture(None)
             self.set_status('Preview unavailable', error=True)
             return
+        tiles = result.get('tiles') if isinstance(result, dict) else None
+        result = result['png'] if isinstance(result, dict) else result
         self._preview_png = result
         try:
             texture = CoreImage(io.BytesIO(result), ext='png').texture
@@ -2204,11 +2357,12 @@ class LayoutEditorScreen(screens.ColorScreen):
             self.set_status(f'Preview texture failed: {exc}', error=True)
             return
         self.canvas_widget.set_preview_texture(texture)
+        self._set_preview_tiles(tiles)
         self.set_status('Preview updated')
 
     def schedule_preview(self):
         if self._preview_clock is not None:
-            Clock.unschedule(self._preview_clock)
+            return
         self._preview_clock = Clock.schedule_once(self._start_preview_job,
                                                   PREVIEW_DEBOUNCE)
 
@@ -2216,6 +2370,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._preview_clock = None
         if self._preview_manager is None:
             self._build_preview_manager()
+        self._preview_revision = self.model.revision
         self._preview_manager.request(
             self.model.snapshot_document(), self.model.sample_image_paths(),
             include_foreground=self.model.foreground_visible)
@@ -2228,6 +2383,14 @@ class LayoutEditorScreen(screens.ColorScreen):
             self._preview_png = encoded.tobytes()
             texture = CoreImage(io.BytesIO(self._preview_png), ext='png').texture
             self.canvas_widget.set_preview_texture(texture)
+            try:
+                tiles = build_layer_tiles(
+                    self.model.snapshot_document(), self.model.sample_image_paths(),
+                    self.model.foreground_visible)
+            except Exception as exc:
+                screens.Logger.warning(f'LayoutEditorScreen: Live cache unavailable: {exc}')
+                tiles = None
+            self._set_preview_tiles(tiles)
         return canvas
 
     def _shutdown_preview(self):
@@ -2242,6 +2405,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def on_text_input_focus(self, widget, focused):
         if focused:
+            self.space_pressed = False
             self._focused_inputs.add(widget)
         else:
             self._focused_inputs.discard(widget)
@@ -2252,10 +2416,17 @@ class LayoutEditorScreen(screens.ColorScreen):
     def _modifier_names(self, modifiers):
         return {str(modifier).lower() for modifier in (modifiers or ())}
 
+    def _on_window_focus(self, _window, focused):
+        if not focused:
+            self.shift_pressed = False
+            self.space_pressed = False
+
     def _on_key_up(self, _window, keycode, *_args):
         name = self._key_name(keycode)
         if name in ('shift', 'lshift', 'rshift'):
             self.shift_pressed = False
+        if name == 'spacebar':
+            self.space_pressed = False
         return False
 
     @staticmethod
@@ -2267,7 +2438,7 @@ class LayoutEditorScreen(screens.ColorScreen):
             name = ''
         mapping = {273: 'up', 274: 'down', 275: 'right', 276: 'left',
                    8: 'backspace', 127: 'delete', 27: 'escape', 13: 'enter',
-                   304: 'shift', 303: 'shift'}
+                   304: 'shift', 303: 'shift', 32: 'spacebar'}
         return mapping.get(int(keycode), (name or '').lower())
 
     def _on_key_down(self, _window, keycode, scancode, codepoint, modifiers):
@@ -2301,6 +2472,21 @@ class LayoutEditorScreen(screens.ColorScreen):
                     self.on_save()
                 return True
             return False
+        if name == 'spacebar' and not command:
+            self.space_pressed = True
+            return True
+        if command and letter == '0':
+            self.on_fit()
+            return True
+        if command and letter == '1':
+            self.canvas_widget.actual_size()
+            return True
+        if command and letter in ('+', '='):
+            self.on_zoom_in()
+            return True
+        if command and letter == '-':
+            self.on_zoom_out()
+            return True
         if name == 'escape':
             if self.crop_mode:
                 self.on_toggle_crop_mode()
@@ -2365,6 +2551,10 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def on_exit(self, kwargs={}):
         screens.Logger.info('LayoutEditorScreen: on_exit().')
+        self.shift_pressed = False
+        self.space_pressed = False
+        self._last_layer_click = (None, 0.0)
+        self.layer_panel.cancel_drag()
         try:
             self.flush_pending_edits()
         except LayoutEditorError as exc:

@@ -1,5 +1,17 @@
 # InfiBooth release / installation notes
 
+## 2.1.1: direct frame editing
+
+- Cached layer artwork follows move, resize and rotation gestures immediately;
+  the original full-resolution renderer refreshes exact results after release.
+- Fixed snapping drift by measuring movement from the gesture's initial bounds.
+- Layer names and grips drag to reorder, with insertion feedback and one undo.
+- Space + drag pans; Command + 0 fits, Command + 1 shows actual size,
+  Command + +/- zooms. Text fields retain normal typing.
+- Panned artwork stays clipped inside the workspace. Middle/right mouse clicks
+  no longer create Kivy simulated-touch red dots.
+- Saving, document formats, camera and export rendering stay unchanged.
+
 ## 2.1.0: operator studio overhaul
 
 - Implements the approved graphite/periwinkle direction across Capture, Frames,

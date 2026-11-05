@@ -29,3 +29,8 @@ Use OperatorHeader everywhere: restrained wordmark, five text destinations, frie
 
 ## Validation
 Check 1280x800 and 1024x700 logical points. Use dp() for Retina comparisons. Native screenshots/checks use isolated data and explicitly labelled synthetic acceptance cameras. Production never shows mock photos/status. Domain, renderer and loss-prevention regressions remain authoritative.
+
+## Direct editor interactions (2.1.1)
+The user requested smoother moving, familiar controls, overlap and drag/drop layer order. Layer names and grips drag with a 6pt threshold; the list retains wheel/bar scrolling and drag auto-scroll. Space + left drag pans without editing a layer. Command + 0 fits, Command + 1 shows document pixels at scale 1, Command + +/- zooms. Text fields keep normal typing.
+
+Canvas geometry updates the existing validated model and keeps one undo per gesture. Cached RGBA tiles reuse the authoritative renderer rasterizers; the GPU moves them immediately in document order. Resize temporarily scales the cached raster, then the original full-resolution render refreshes crop and text after release. A 16 million pixel cache budget falls back to bounded rendered previews. Both the workspace and page clip drawing; middle/right clicks use normal desktop mouse input without simulated-touch markers. Export, saving and document formats are unchanged.
