@@ -1587,6 +1587,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
                                     pos_hint={'center_y': 0.5},
                                     color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
                                     font_size=ui_v2.fs(10.5), halign='right')
+        self.version_label.max_lines = 1
+        self.version_label.shorten = True
+        self.version_label.bind(size=lambda inst, size: setattr(inst, 'text_size', (max(1, size[0]), max(1, size[1]))))
         header.add_widget(self.version_label)
 
         self.photos_button = _button('Open photos', self.open_photo_folder,
@@ -1653,12 +1656,6 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             text = f'{model} · unavailable'
             self.camera_badge.color = ui_v2.RED
         self.camera_badge.text = text
-        if self._header.width < dp(1120):
-            self._camera_box.width = dp(190)
-            self.camera_badge.font_size = ui_v2.fs(11.5)
-        else:
-            self._camera_box.width = dp(250)
-            self.camera_badge.font_size = ui_v2.fs(12)
 
     # -- layout ------------------------------------------------------------
     def _on_window_resize(self, _window, size):
@@ -1676,11 +1673,11 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self._brand_box.width = dp(150 if header_compact else 168)
             self._brand_box.height = dp(32)
         if getattr(self, '_nav', None) is not None:
-            self._nav.width = dp(356 if header_compact else 430)
+            self._nav.width = dp(400 if header_compact else 430)
             for button in self.nav_buttons.values():
                 button.font_size = ui_v2.fs(12 if header_compact else 13)
         if getattr(self, '_camera_box', None) is not None:
-            self._camera_box.width = dp(190 if header_compact else 250)
+            self._camera_box.width = dp(150 if header_compact else 250)
             self._camera_box.height = dp(32)
             self.camera_badge.font_size = ui_v2.fs(11.5 if header_compact else 12)
         if getattr(self, 'clock_label', None) is not None:
@@ -1688,12 +1685,12 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self.clock_label.height = dp(32)
             self.clock_label.font_size = ui_v2.fs(11.5 if header_compact else 12)
         if getattr(self, 'version_label', None) is not None:
-            self.version_label.width = dp(46 if header_compact else 56)
+            self.version_label.width = dp(48 if header_compact else 56)
             self.version_label.font_size = ui_v2.fs(9.5 if header_compact else 10.5)
         if getattr(self, 'photos_button', None) is not None:
-            self.photos_button.width = dp(104 if header_compact else 112)
+            self.photos_button.width = dp(108 if header_compact else 112)
             self.photos_button.height = dp(32)
-            self.photos_button.font_size = ui_v2.fs(12)
+            self.photos_button.font_size = ui_v2.fs(11.5 if compact else 12)
 
     # -- lifecycle ---------------------------------------------------------
     def on_entry(self, kwargs={}):

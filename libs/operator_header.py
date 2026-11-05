@@ -100,7 +100,8 @@ class OperatorHeader(BoxLayout):
             text=f'v{APP_VERSION}', size_hint=(None, None),
             size=(dp(52), dp(30)), pos_hint={'center_y': 0.5},
             color=ui_v2.INK_3, font_name=ui_v2.FONT_MONO,
-            font_size=ui_v2.fs(10.5), halign='right', valign='middle')
+            font_size=ui_v2.fs(10.5), halign='right', valign='middle',
+            shorten=True, max_lines=1, text_size=(dp(48), dp(30)))
         self.add_widget(self.version_label)
 
         self.clock_label = Label(
@@ -180,17 +181,17 @@ class OperatorHeader(BoxLayout):
                         dp(12 if compact else 16), 0)
         self.spacing = dp(8 if compact else 12)
         self.brand_box.width = dp(150 if compact else 168)
-        self.nav.width = dp(356 if compact else 430)
+        self.nav.width = dp(400 if compact else 430)
         for button in self.nav_buttons.values():
             button.font_size = ui_v2.fs(12 if compact else 13)
-        self.camera_box.width = dp(190 if compact else 250)
+        self.camera_box.width = dp(150 if compact else 250)
         self.camera_badge.font_size = ui_v2.fs(11.5 if compact else 12)
         self.clock_label.width = dp(76 if compact else 84)
         self.clock_label.font_size = ui_v2.fs(11.5 if compact else 12)
-        self.version_label.width = dp(46 if compact else 56)
+        self.version_label.width = dp(48 if compact else 56)
         self.version_label.font_size = ui_v2.fs(9.5 if compact else 10.5)
-        self.photos_button.width = dp(104 if compact else 112)
-        self.photos_button.font_size = ui_v2.fs(12)
+        self.photos_button.width = dp(108 if compact else 112)
+        self.photos_button.font_size = ui_v2.fs(11.5 if compact else 12)
 
 
 def build_global_header(app, active, on_navigate, on_photos=None):
