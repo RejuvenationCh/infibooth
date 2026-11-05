@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pyc
+DCIM/
+.DS_Store
+logs/
+.venv/
+.team/
+.pytest_cache/
+dist/
+packaging/build/
+

@@ -1,0 +1,5 @@
+# Automated test dependencies for the project .venv (macOS arm64 verified).
+pytest==9.2.0
+# Optional real-browser editor checks (audit findings 3-4); uses installed Chrome:
+# PHOTOBOOTH_BROWSER_TESTS=1 .venv/bin/python -m pytest test/test_editor_browser.py -q
+playwright>=1.40

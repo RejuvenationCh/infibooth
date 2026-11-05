@@ -1,0 +1,663 @@
+# PhotoBooth guest/operator API contract (branch `macos-photobooth`)
+#
+# Authoritative route contract for the Flask layer in libs/web_server.py.
+# Back end stores are libs/events.py, libs/sessions.py, libs/guest_access.py,
+# libs/delivery.py, libs/sharing.py. HTML pages are described by state, not
+# markup: visual layout stays free as long as the states and data rules below
+# hold. Status codes, JSON shapes, auth scope and no-path-leak rules are exact.
+
+openapi: 3.1.0
+info:
+  title: PhotoBooth guest and operator API
+  version: 1.0.0
+  description: |
+    Guest routes are public and authorized only by an opaque session token in
+    the URL. Operator routes require the existing Flask admin session created by
+    POST /admin/login. A guest token never authorizes admin, legacy, event CRUD
+    or filesystem access.
+
+servers:
+  - url: 'http://{lan_host}:{port}'
+    variables:
+      lan_host:
+        default: 192.168.1.25
+        description: Routed LAN address or configured public base host.
+      port:
+        default: '5000'
+        description: '[Sharing] PORT / Config.get_web_port().'
+
+tags:
+  - name: guest
+  - name: operator
+  - name: legacy
+
+# ---------------------------------------------------------------------------
+# Non-route rules consumed by the Flask layer.
+# ---------------------------------------------------------------------------
+x-integration:
+  injected_constructor_kwargs:
+    events_store: libs.events.EventStore | None
+    sessions_store: libs.sessions.SessionStore | None
+    guest_access: libs.guest_access.GuestAccessStore | None
+    outbox: libs.delivery.Outbox | None
+    delivery_worker: libs.delivery.DeliveryWorker | None
+    sharing_config:
+      type: dict | None
+      keys:
+        mode: "'auto' | 'lan' | 'hotspot'"
+        base_url: "absolute http(s) share base without trailing slash, or None"
+        whatsapp_enabled: bool
+        email_enabled: bool
+        public_gallery: bool (default False)
+        token_ttl_seconds: int
+  token_resolution:
+    rules: |
+      1. token = guest_access.resolve(raw_token). None => the token is not an
+         active grant. Classify without reading session data via
+         guest_access.status(raw_token): 'expired' or 'revoked' => 410 generic
+         page/JSON; 'unknown' (or a malformed token) => 404. Zero
+         event/session/photo data is rendered in either case.
+      2. session = sessions_store.find(resolved['session_id']). None => 404.
+      3. session.event_id must equal resolved['event_id'], else 404.
+      4. session.status == 'abandoned' => 410; session.data['share']['revoked']
+         is True => 410 (defense in depth; the token store is otherwise
+         authoritative). A completed session is normal (200 ready).
+      5. Never enumerate sessions, event ids or tokens, and never log the token.
+  primary_output:
+    rule: |
+      session.data['outputs'] is [{kind, path}] with path relative to
+      session.directory (POSIX separators). The guest photo/download/email file
+      is the last entry with kind == 'collage', else the last entry overall.
+      Resolve it with session.resolve(path) (raises ValueError on escaping paths;
+      that is a 404). If the list is empty or the file is missing the session is
+      still processing: page shows the processing state, photo/download 404,
+      email 409. Only this rendered file is guest-visible; originals/,
+      working/, session.json and other sessions are never exposed.
+    final_collage_kind: collage
+  email_enqueue:
+    rule: |
+      On accepted POST /s/<token>/email call exactly once per
+      (session, output, channel='email', recipient):
+      outbox.enqueue(channel='email', session_id=session.id,
+        output_path=str(absolute primary-output path), recipient=address,
+        session_token=token, event_id=session.event_id).
+      output_path and session_token stay server-side (job JSON only, never the
+      response). If outbox/delivery_worker/sharing_config says email is not
+      configured, return 200 state=not_configured and do not fabricate a job.
+  operator_error_mapping:
+    rule: |
+      EventStore/SessionStore raise ValueError for invalid input or malformed ids
+      and FileNotFoundError for well-formed but missing records. Map
+      ValueError -> 400, FileNotFoundError -> 404, StaleSessionError -> 409.
+      Do not leak exception text or paths to guests; operator messages may name
+      the invalid field.
+  same_origin:
+    rule: |
+      Every operator POST/PUT rejects cross-site requests: if the `Origin`
+      request header is present its host:port must match the request host:port,
+      otherwise if only `Referer` is present its host:port must match. Mismatch
+      -> 403 forbidden_origin. Missing both headers is allowed (same-origin form
+      posts that browsers do not decorate); no CSRF token is required.
+  legacy_routing:
+    rule: |
+      Existing timestamp sessions stay in DCIM/save and are never moved or
+      rewritten. Only ids matching ^\d{8}_\d{6}$ are valid on legacy routes;
+      UUID event/session ids are never accepted there. Discovery is read-only
+      (SessionStore.legacy_sessions(save_dir)); no bulk migration. When
+      sharing_config.public_gallery is false (default), every legacy gallery,
+      image, collage, download and ZIP route requires the operator session and
+      responds 302 Location: /admin/login for unauthenticated browser requests
+      (or 401 Error for JSON/API clients). When true they behave as today.
+      New session UUIDs are served only through /s/<token>.
+
+paths:
+  /s/{token}:
+    get:
+      tags: [guest]
+      summary: Branded guest share page
+      description: |
+        200 ready: token/session valid and a primary output exists; show the
+        large photo, download, email form and WhatsApp handoff button (or an
+        explicit unavailable label).
+        200 processing: token/session valid but no primary output yet; honest
+        "processing" state, never a broken image.
+        404: unknown or malformed token; generic page with zero session data.
+        410: expired/revoked token, or a resolved session that is abandoned or
+        whose manifest share is revoked.
+        The page renders only this session's frozen event branding
+        (session.event_snapshot['branding']) and may include token-scoped URLs
+        only. Never emit filesystem paths, event/session UUIDs, other sessions,
+        originals or admin links.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      responses:
+        '200':
+          description: ready or processing HTML page
+          content:
+            text/html:
+              schema: { type: string }
+        '404': { description: 'Unknown/malformed token (generic page)' }
+        '410': { description: 'Expired/revoked token, or resolved session abandoned/share revoked (generic page)' }
+
+  /s/{token}/photo:
+    get:
+      tags: [guest]
+      summary: Primary rendered JPEG for inline display
+      description: |
+        Returns the primary output (rule above) as image/jpeg. Only the rendered
+        output is served, never originals. Adds Cache-Control private, no-store.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      responses:
+        '200':
+          description: JPEG bytes
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+
+  /s/{token}/download:
+    get:
+      tags: [guest]
+      summary: Primary rendered JPEG as attachment
+      description: |
+        Same file and gating as /s/<token>/photo, sent as
+        Content-Disposition attachment; filename="photobooth_<session_id[:8]>.jpg".
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      responses:
+        '200':
+          description: JPEG attachment
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+
+  /s/{token}/email:
+    post:
+      tags: [guest]
+      summary: Queue durable email delivery of the primary output
+      description: |
+        Validates the address, then enqueues exactly one durable outbox job (see
+        x-integration.email_enqueue). Repeat POSTs for the same session/output/
+        recipient must not duplicate the job. The response never claims delivery.
+        Rate limit: at most 3 accepted requests per token per 60 seconds; further
+        requests get 429 with Retry-After. Page reloads must not resubmit.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRequest'
+      responses:
+        '202':
+          description: Durable job queued (state=queued, job_id present)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailQueued'
+        '200':
+          description: Email provider not configured; nothing queued or sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailQueued'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Session has no rendered output yet (still processing)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /s/{token}/whatsapp:
+    get:
+      tags: [guest]
+      summary: Guest-initiated WhatsApp handoff (never an automatic send)
+      description: |
+        When a usable share base is configured (sharing_config.base_url, or the
+        resolved LAN base) and whatsapp_enabled, respond 302 Location:
+        https://wa.me/?text=<urlencoded message containing
+        libs.sharing.session_share_url(base_url, token)>.
+        Otherwise respond 200 with an honest text/html "sharing link not
+        configured" page and no redirect. A handoff is not a delivery receipt.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Token'
+      responses:
+        '200':
+          description: Unavailable/not configured HTML page
+          content:
+            text/html:
+              schema: { type: string }
+        '302':
+          description: Redirect to the wa.me handoff URL
+          headers:
+            Location:
+              schema: { type: string }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+
+  /admin/events:
+    get:
+      tags: [operator]
+      summary: Operator event management page
+      description: |
+        Existing web/assets theme, clean event list/create/duplicate/activate.
+        Unauthenticated browser requests redirect to /admin/login (302).
+      security:
+        - operatorSession: []
+      responses:
+        '200':
+          description: HTML page
+          content:
+            text/html:
+              schema: { type: string }
+        '302':
+          description: Redirect to /admin/login
+
+  /api/events:
+    get:
+      tags: [operator]
+      summary: List events and the active event pointer
+      security:
+        - operatorSession: []
+      responses:
+        '200':
+          description: Events newest first (EventStore.list_events order)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [operator]
+      summary: Create an event
+      description: |
+        Creates an independent event. Missing settings/branding get module
+        defaults; invalid shapes are 400 invalid_event. Response is the created
+        event including its generated 32-hex id.
+      security:
+        - operatorSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/events/{event_id}:
+    get:
+      tags: [operator]
+      summary: Read one event
+      security:
+        - operatorSession: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: Event document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [operator]
+      summary: Update one event
+      description: |
+        Provided top-level fields replace stored values; omitted fields are
+        unchanged. `id`, `schema_version`, timestamps are server-managed and
+        ignored if sent. Unknown body keys -> 400 invalid_event. Event settings
+        changes apply to future sessions only; a started session keeps its
+        frozen event_snapshot.
+      security:
+        - operatorSession: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventUpdate'
+      responses:
+        '200':
+          description: Updated event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/events/{event_id}/duplicate:
+    post:
+      tags: [operator]
+      summary: Duplicate an event
+      description: |
+        Copies settings, branding, assets and asset files into a new independent
+        event; later edits never leak between the two. name defaults to
+        "<source name> (copy)".
+      security:
+        - operatorSession: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+              additionalProperties: false
+      responses:
+        '201':
+          description: Duplicated event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/events/{event_id}/activate:
+    post:
+      tags: [operator]
+      summary: Select the active event for the booth
+      description: |
+        Sets DCIM/events/active_event.json. A booth session already started keeps
+        its frozen snapshot; activation affects the next session.
+      security:
+        - operatorSession: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: Active pointer updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # Legacy routes: preserved exactly as today, but operator-gated by default.
+  # See x-integration.legacy_routing. Included so web-eng keeps them working.
+  /gallery:
+    get:
+      tags: [legacy]
+      summary: Existing timestamp gallery (admin-gated unless public_gallery)
+      security:
+        - operatorSession: []
+      responses:
+        '200': { description: Existing gallery page or empty page }
+        '302': { description: Redirect to /admin/login when gated }
+  /collage/{session}:
+    get:
+      tags: [legacy]
+      parameters:
+        - $ref: '#/components/parameters/LegacySession'
+      responses:
+        '200': { description: Existing collage page }
+        '302': { description: Redirect to /admin/login when gated }
+  /image/{session}/{filename}:
+    get:
+      tags: [legacy]
+      parameters:
+        - $ref: '#/components/parameters/LegacySession'
+        - $ref: '#/components/parameters/LegacyFilename'
+      responses:
+        '200': { description: Existing JPEG }
+        '302': { description: Redirect to /admin/login when gated }
+  /download/{session}/{filename}:
+    get:
+      tags: [legacy]
+      parameters:
+        - $ref: '#/components/parameters/LegacySession'
+        - $ref: '#/components/parameters/LegacyFilename'
+      responses:
+        '200': { description: Existing JPEG attachment }
+        '302': { description: Redirect to /admin/login when gated }
+  /download/all-photos:
+    get:
+      tags: [legacy]
+      responses:
+        '200': { description: Existing ZIP download }
+        '302': { description: Redirect to /admin/login when gated }
+
+components:
+  securitySchemes:
+    operatorSession:
+      type: apiKey
+      in: cookie
+      name: session
+      description: 'Existing Flask admin session (is_admin_authenticated). 401 JSON for API routes, 302 /admin/login for pages.'
+
+  parameters:
+    Token:
+      name: token
+      in: path
+      required: true
+      description: Opaque guest token from GuestAccessStore (secrets.token_urlsafe(24)).
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{16,64}$' }
+    EventId:
+      name: event_id
+      in: path
+      required: true
+      description: 'uuid4().hex event id; malformed -> 400, missing -> 404.'
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
+    LegacySession:
+      name: session
+      in: path
+      required: true
+      description: Legacy timestamp directory name only; never a UUID.
+      schema: { type: string, pattern: '^\d{8}_\d{6}$' }
+    LegacyFilename:
+      name: filename
+      in: path
+      required: true
+      schema: { type: string, pattern: '^(collage|capture-[0-9]+)\.jpg$' }
+
+  responses:
+    BadRequest:
+      description: 'Invalid JSON/input (code: invalid_json | invalid_event | invalid_event_id | invalid_email)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: 'Operator session missing (code: unauthorized)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: 'Cross-origin mutation rejected (code: forbidden_origin)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: 'Missing record, unknown/malformed token or file (code: not_found)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Gone:
+      description: 'Expired/revoked token, or resolved session that is abandoned/share-revoked (code: gone)'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: 'Guest email rate limit (code: rate_limited)'
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: Safe human-readable message (no paths, no token, no traceback) }
+        code: { type: string, description: Machine-readable code, e.g. invalid_event, invalid_event_id, unauthorized, forbidden_origin, not_found, gone, rate_limited, invalid_email }
+      additionalProperties: false
+
+    EventSettings:
+      type: object
+      description: Complete event snapshot settings. Unknown extra keys are preserved.
+      properties:
+        templates:
+          type: array
+          description: Template file names from templates/ (never paths).
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' }
+        countdown: { type: integer, minimum: 0, description: Seconds before first shot. }
+        filters: { type: boolean }
+        share_enabled: { type: boolean }
+        print_enabled: { type: boolean }
+        public_gallery: { type: boolean, description: Explicit operator opt-in for the legacy gallery. }
+      additionalProperties: true
+
+    Branding:
+      type: object
+      description: Frozen into event snapshots and rendered by the guest page.
+      properties:
+        title: { type: string, maxLength: 200 }
+        subtitle: { type: string, maxLength: 200 }
+        accent_color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        logo:
+          type: [string, 'null']
+          description: Relative path under the event's assets/ directory; never absolute or containing '..'.
+      additionalProperties: true
+
+    Event:
+      type: object
+      required: [schema_version, id, name, created_at, updated_at, settings, branding, assets]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        settings: { $ref: '#/components/schemas/EventSettings' }
+        branding: { $ref: '#/components/schemas/Branding' }
+        assets:
+          type: object
+          description: Name -> relative asset path under the event assets/ directory.
+          additionalProperties: { type: string }
+      additionalProperties: true
+
+    EventCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        settings: { $ref: '#/components/schemas/EventSettings' }
+        branding: { $ref: '#/components/schemas/Branding' }
+      additionalProperties: false
+
+    EventUpdate:
+      type: object
+      description: Provided fields replace stored values; omitted fields unchanged.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        settings: { $ref: '#/components/schemas/EventSettings' }
+        branding: { $ref: '#/components/schemas/Branding' }
+        assets:
+          type: object
+          additionalProperties: { type: string }
+      additionalProperties: false
+
+    EventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/Event' }
+        active_event_id:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{32}$'
+
+    ActiveEvent:
+      type: object
+      required: [active_event_id]
+      properties:
+        active_event_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+
+    EmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+      additionalProperties: false
+
+    EmailQueued:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, enum: [queued, not_configured] }
+        job_id: { type: string, description: Present only when state=queued. }
+      additionalProperties: false

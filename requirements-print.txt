@@ -1,0 +1,6 @@
+# Optional CUPS printing support (installed only with --with-print).
+# Import name is "cups". No macOS wheel is published: pip builds this from
+# source, which needs the Xcode command-line tools and the CUPS headers that
+# ship in the macOS SDK. Unverified on this Mac; printing stays disabled in
+# config.ini until a printer is configured.
+pycups

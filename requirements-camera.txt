@@ -1,0 +1,8 @@
+# Optional tethered-camera support (installed only with --with-camera).
+#
+# The PyPI distribution is named "gphoto2" (the GitHub project is
+# "python-gphoto2"). Verified wheel on this Mac:
+#   gphoto2-2.6.4-cp312-cp312-macosx_14_0_arm64.whl
+# It bundles its own libgphoto2 (2.5.34) and libusb dynamic libraries, so a
+# Homebrew libgphoto2 installation is not required for Python tethering.
+gphoto2==2.6.4
