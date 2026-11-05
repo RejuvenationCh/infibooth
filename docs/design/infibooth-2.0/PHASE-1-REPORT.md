@@ -100,9 +100,9 @@ synthetic-camera captures in isolated data roots.
 - Editor compact-pane overflow fixed for the added header at 1024×700.
 - Tests: default **1292 passed, 120 skipped**; widget-enabled **1411 passed,
   1 skipped**; packaging 17 passed, 7 skipped.
-- Artifact: version 2.0.1, build `02a53af`; DMG SHA-256
-  `63a9b9d05196e172b4443ac6a2ae80a69c4972a5475d9a63f1d15ae4823c930c`;
+- Artifact: version 2.0.1, build `8d45383`; DMG SHA-256
+  `896270f3c8359ba320c62786c5e0fe00a796abe2caf9fffa3deb98f177750967`;
   ZIP SHA-256
-  `5f9229de2a2460b9ed0a7b450f2472f9742667a95025652e386143af87d2b598`.
+  `3f3b1a8d7bae8cb3e24ca4077b5b927b163eda71b704ffb1d4cfd9b9569d4ae8`.
   Ad-hoc signed; Gatekeeper rejected as expected. Physical Sony capture not
   rerun (camera undetected).
