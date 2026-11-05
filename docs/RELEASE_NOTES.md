@@ -1,5 +1,13 @@
 # InfiBooth release / installation notes
 
+## 2.1.2: dropdown text layout
+
+- Keep Capture divider rules one pixel high instead of painting over the full panels.
+- Vertically center dropdown text with consistent inner spacing.
+- Shared sizing and single-line shortening prevent Capture, Sessions, Camera
+  and editor dropdowns from drawing text along their bottom edges.
+- Regression checks inspect rendered text positions after resize and title changes.
+
 ## 2.1.1: direct frame editing
 
 - Cached layer artwork follows move, resize and rotation gestures immediately;

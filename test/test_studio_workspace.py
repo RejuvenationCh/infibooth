@@ -48,6 +48,8 @@ def test_many_photos_scroll_horizontally_without_shrinking_thumbnails(workspace)
     from kivy.metrics import dp
     _, _, screen = workspace
     view = screen._capture_view
+    # Keep the synthetic 8-photo state from being replaced by fixture polling.
+    view._clock.cancel()
     view._sync_tiles(8, [False] * 8, [], None)
     for _ in range(4):
         Clock.tick()

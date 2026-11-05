@@ -310,8 +310,16 @@ def style_spinner(spinner, *, height=30, font_size=13):
     spinner.font_size = fs(font_size)
     spinner.height = dp(height)
     spinner.size_hint_y = None
+    spinner.halign = 'left'
+    spinner.valign = 'middle'
+    spinner.padding = (dp(10), 0)
+    spinner.shorten = True
+    spinner.shorten_from = 'right'
+    spinner.max_lines = 1
+    spinner.text_size = spinner.size
 
     if not getattr(spinner, '_v2_spinner_bg', None):
+        spinner.bind(size=spinner.setter('text_size'))
         spinner.canvas.before.clear()
         with spinner.canvas.before:
             fill_color = Color(*(PAPER_3 if not spinner.disabled else PAPER_4))

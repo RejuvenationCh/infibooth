@@ -354,7 +354,8 @@ class CaptureWorkspaceView(BoxLayout):
             Color(*ui_v2.RULE)
             self._job_rule = Rectangle(pos=job.pos, size=(job.width, dp(1)))
         job.bind(pos=self._sync_rect(self._job_bg), size=self._sync_rect(self._job_bg))
-        job.bind(pos=self._sync_rect(self._job_rule), size=self._sync_rect(self._job_rule))
+        job.bind(pos=self._sync_rect(self._job_rule, height=dp(1)),
+                 size=self._sync_rect(self._job_rule, height=dp(1)))
 
         self.event_spinner = Spinner(text='No events', values=[], size_hint=(1, None))
         self.event_spinner.bind(text=self._on_event_changed)
@@ -376,11 +377,6 @@ class CaptureWorkspaceView(BoxLayout):
                                    font_size=ui_v2.fs(10.5))
             column.add_widget(caption_label)
             ui_v2.style_spinner(widget, height=field_height, font_size=field_font)
-            widget.shorten = True
-            widget.shorten_from = 'right'
-            widget.max_lines = 1
-            widget.bind(size=lambda field, size: setattr(
-                field, 'text_size', (max(dp(1), size[0] - dp(18)), size[1])))
             column.add_widget(widget)
             column.add_widget(Widget(size_hint=(1, 1)))
             self.job_columns.append(column)
@@ -557,8 +553,8 @@ class CaptureWorkspaceView(BoxLayout):
             self._session_rule = Rectangle(pos=session_box.pos, size=(session_box.width, dp(1)))
         session_box.bind(pos=self._sync_rect(self._session_bg),
                          size=self._sync_rect(self._session_bg))
-        session_box.bind(pos=self._sync_rect(self._session_rule),
-                         size=self._sync_rect(self._session_rule))
+        session_box.bind(pos=self._sync_rect(self._session_rule, height=dp(1)),
+                         size=self._sync_rect(self._session_rule, height=dp(1)))
 
         header = BoxLayout(size_hint=(1, None), height=dp(22), spacing=dp(6))
         heading = _label('Current session', height=dp(20), size=(1, 1),
@@ -661,10 +657,10 @@ class CaptureWorkspaceView(BoxLayout):
         self._side = side
         body.add_widget(side)
     @staticmethod
-    def _sync_rect(rect):
+    def _sync_rect(rect, height=None):
         def sync(instance, *args):
             rect.pos = instance.pos
-            rect.size = instance.size
+            rect.size = (instance.width, instance.height if height is None else height)
         return sync
 
     def _layout_proof(self, *args):

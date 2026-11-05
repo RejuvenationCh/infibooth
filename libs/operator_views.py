@@ -852,7 +852,6 @@ class SessionsView(BoxLayout):
                                      option_cls=_EventFilterOption)
         ui_v2.style_spinner(self.event_filter, height=32, font_size=13)
         self.event_filter.bind(text=self._on_event_filter_changed)
-        self.event_filter.bind(size=self.event_filter.setter('text_size'))
         self.event_filter_wrap = _framed(self.event_filter, width=220, height=34)
         self.event_filter_wrap.pos_hint = {'center_y': 0.5}
         toolbar.add_widget(self.event_filter_wrap)
@@ -1551,11 +1550,6 @@ class CameraView(BoxLayout):
             shorten_from='right')
         ui_v2.style_spinner(self.backend_spinner, height=34, font_size=13)
         self.backend_spinner.font_name = ui_v2.FONT_MONO
-        self.backend_spinner.halign = 'left'
-        self.backend_spinner.padding = (dp(8), 0)
-        self.backend_spinner.bind(
-            size=self.backend_spinner.setter('text_size'))
-        self.backend_spinner.text_size = self.backend_spinner.size
         self.backend_row = field_row('Backend', self.backend_spinner, label_width=88)
 
         self.model_input = _input(height=34, font_size=13)
