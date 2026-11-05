@@ -12,6 +12,7 @@ from kivy.uix.label import Label
 from kivy.uix.widget import Widget
 
 from libs import ui_v2
+from libs.version import APP_VERSION
 
 NAV_ITEMS = (
     ('capture', 'Capture'),
@@ -94,6 +95,13 @@ class OperatorHeader(BoxLayout):
         camera_box.add_widget(self.camera_badge)
         self.camera_box = camera_box
         self.add_widget(camera_box)
+
+        self.version_label = Label(
+            text=f'v{APP_VERSION}', size_hint=(None, None),
+            size=(dp(52), dp(30)), pos_hint={'center_y': 0.5},
+            color=ui_v2.INK_3, font_name=ui_v2.FONT_MONO,
+            font_size=ui_v2.fs(10.5), halign='right', valign='middle')
+        self.add_widget(self.version_label)
 
         self.clock_label = Label(
             text='', size_hint=(None, None), size=(dp(84), dp(32)),
@@ -179,6 +187,8 @@ class OperatorHeader(BoxLayout):
         self.camera_badge.font_size = ui_v2.fs(11.5 if compact else 12)
         self.clock_label.width = dp(76 if compact else 84)
         self.clock_label.font_size = ui_v2.fs(11.5 if compact else 12)
+        self.version_label.width = dp(46 if compact else 56)
+        self.version_label.font_size = ui_v2.fs(9.5 if compact else 10.5)
         self.photos_button.width = dp(104 if compact else 112)
         self.photos_button.font_size = ui_v2.fs(12)
 

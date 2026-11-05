@@ -28,6 +28,7 @@ from kivy.uix.widget import Widget
 
 import libs.screens as screens
 from libs import app_paths, ui_v2
+from libs.version import APP_VERSION
 from libs.kivywidgets import KivyCamera, RoundedButton
 
 BG = ui_v2.PAPER
@@ -1581,6 +1582,12 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
                                   color=ui_v2.INK_2, font=ui_v2.FONT_MONO,
                                   font_size=ui_v2.fs(11.5), halign='right')
         header.add_widget(self.clock_label)
+        self.version_label = _label(f'v{APP_VERSION}', height=dp(30),
+                                    size=(dp(52), dp(30)),
+                                    pos_hint={'center_y': 0.5},
+                                    color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
+                                    font_size=ui_v2.fs(10.5), halign='right')
+        header.add_widget(self.version_label)
 
         self.photos_button = _button('Open photos', self.open_photo_folder,
                                      width=dp(112), height=dp(32), font_size=12,
@@ -1680,6 +1687,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             self.clock_label.width = dp(76 if header_compact else 84)
             self.clock_label.height = dp(32)
             self.clock_label.font_size = ui_v2.fs(11.5 if header_compact else 12)
+        if getattr(self, 'version_label', None) is not None:
+            self.version_label.width = dp(46 if header_compact else 56)
+            self.version_label.font_size = ui_v2.fs(9.5 if header_compact else 10.5)
         if getattr(self, 'photos_button', None) is not None:
             self.photos_button.width = dp(104 if header_compact else 112)
             self.photos_button.height = dp(32)
