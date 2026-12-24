@@ -259,7 +259,8 @@ def test_freeze_embeds_legacy_relative_artwork_and_renders(tmp_path):
     (templates / 'art' / 'frame.png').unlink()
 
     for serial in range(3):
-        capture(session, serial, source=serial)
+        _, working = capture(session, serial, source=serial)
+        assert cv2.imwrite(str(working), np.full((80, 80, 3), serial * 40, np.uint8))
         session.set_source_selection(serial, serial)
     output = session.output_path('collage.jpg')
     rendered = operator_session.render_frozen_collage(session, output, for_print=False)
@@ -298,13 +299,32 @@ def test_freeze_rejects_invalid_template_json(tmp_path):
         operator_session.freeze_layout_for_session(session, templates / 'missing.json')
 
 
+def test_corrupt_working_jpeg_blocks_publication_until_repaired(tmp_path):
+    _, _, session = make_operator_session(tmp_path)
+    template = write_template(tmp_path, 'six.json', v3_layout([0]))
+    operator_session.freeze_layout_for_session(session, template)
+    original, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(original), np.full((80, 80, 3), 42, np.uint8))
+    digest = sha256(original)
+    session.set_source_selection(0, 0)
+    output = session.output_path('collage.jpg')
+    with pytest.raises(operator_session.FrozenLayoutError, match='capture'):
+        operator_session.render_frozen_collage(session, output)
+    assert not output.exists()
+    working.write_bytes(original.read_bytes())
+    operator_session.render_frozen_collage(session, output)
+    assert cv2.imread(str(output))[5, 5, 0] == 42
+    assert sha256(original) == digest
+
+
 def test_frozen_layout_isolated_from_later_template_edit(tmp_path):
     sessions, event, session = make_operator_session(tmp_path)
     templates = tmp_path / 'templates'
     template = write_template(templates, 'six.json', v3_layout([0, 0, 1, 1, 2, 2]))
     operator_session.freeze_layout_for_session(session, template)
     for serial in range(3):
-        capture(session, serial, source=serial)
+        _, working = capture(session, serial, source=serial)
+        assert cv2.imwrite(str(working), np.full((80, 80, 3), serial * 40, np.uint8))
         session.set_source_selection(serial, serial)
 
     first_output = session.output_path('first.jpg')

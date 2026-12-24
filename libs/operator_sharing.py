@@ -1,5 +1,6 @@
 """Read-only sharing bridge for a selected, already completed session."""
 
+from libs.guest_access import sharing_allowed
 from libs.sharing import classify_share_url, session_share_url
 
 
@@ -17,7 +18,7 @@ def selected_session_share_status(app, session):
         return unavailable('Select a completed session to view sharing.')
     if getattr(session, 'status', None) != 'completed':
         return unavailable('Sharing is available only for completed sessions.')
-    if not getattr(app, 'SHARE', False):
+    if not getattr(app, 'SHARE', False) or not sharing_allowed(session):
         return unavailable('Sharing is disabled on this booth.')
     share = session.data.get('share')
     token = share.get('token') if isinstance(share, dict) else None

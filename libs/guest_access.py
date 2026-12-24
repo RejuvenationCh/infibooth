@@ -26,6 +26,12 @@ TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{16,64}$')
 _ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
+def sharing_allowed(session):
+    """The frozen event policy follows the session even after switching events."""
+    snapshot = getattr(session, 'event_snapshot', None) or {}
+    return (snapshot.get('settings') or {}).get('share_enabled', True) is True
+
+
 def is_valid_token(token: object) -> bool:
     return isinstance(token, str) and bool(TOKEN_PATTERN.fullmatch(token))
 

@@ -76,6 +76,19 @@ def test_event_branding_defaults_are_empty():
     assert branding['subtitle'] is None
 
 
+def test_save_reconnect_retains_unsafe_owner(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from libs.camera_settings import CameraSettings
+    monkeypatch.setenv('PHOTOBOOTH_DATA_ROOT', str(tmp_path))
+    owner = SimpleNamespace(close=lambda: None, restart_required=True)
+    app = make_app(devices=owner)
+    builds = []
+    app._build_devices = lambda: builds.append(True)
+    ok, message = app.apply_camera_settings(CameraSettings(backend='gphoto2'))
+    assert not ok and 'restart' in message
+    assert app.devices is owner and not builds
+
+
 def test_share_state_is_honest_when_unconfigured():
     app = make_app(_share_state=None)
     state = app.get_share_state()
@@ -666,7 +679,8 @@ def test_init_delivery_uses_durable_outbox_across_restarts(tmp_path, monkeypatch
     started = []
 
     class FakeWorker:
-        def __init__(self, outbox, adapters):
+        def __init__(self, outbox, adapters, *, authorize):
+            assert callable(authorize)
             self.outbox = outbox
             self.adapters = adapters
 

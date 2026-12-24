@@ -811,6 +811,22 @@ class PhotoboothApp(App):
         if getattr(self, '_pending_layout_reload', False) and not self.has_active_session():
             self.reload_layouts()
 
+    def _framedays_state(self, state):
+        outbox = getattr(self, 'delivery_outbox', None)
+        url = getattr(self, 'FRAMEDAYS_SHARE_URL', None)
+        if outbox and url:
+            for job in reversed(outbox.jobs()):
+                if (job['channel'] == 'public_link' and job['session_id'] == state['session_id']
+                        and job.get('event_id') == state['event_id'] and job.get('link') == url
+                        and Path(job['output_path']).name == 'collage_web.jpg'):
+                    state['delivery'] = job['state']
+                    if job['state'] == 'delivered':
+                        state.update(url=url, kind='public', reason=None)
+                        return state
+                    break
+        state.update(url=None, reason=self.t('qr.unavailable'))
+        return state
+
     def get_share_state(self):
         """Guest link state for the review/share popup; never fake a configured link."""
         state = getattr(self, '_share_state', None)
@@ -822,6 +838,8 @@ class PhotoboothApp(App):
                 'reason': self.t('qr.unavailable'),
             }
         state = dict(state)
+        if state.get('static'):
+            return self._framedays_state(state)
         if state.get('url') and state.get('kind') == 'local' and state.get('token'):
             # A LAN address can change (Wi-Fi switch/DHCP); rebuild the same token's link.
             try:
@@ -862,7 +880,10 @@ class PhotoboothApp(App):
             devices = None
             error = None
             try:
-                devices = self._build_devices()
+                with self._device_reconnect_lock:
+                    if self.devices is None:
+                        self.devices = self._build_devices()
+                    devices = self.devices
             except Exception as exc:  # noqa: BLE001 - reported on the UI thread
                 Logger.error('PhotoboothApp: camera initialization failed: %s', exc)
                 Logger.error(traceback.format_exc())
@@ -875,8 +896,9 @@ class PhotoboothApp(App):
         self._camera_connect_thread.start()
 
     def _finish_initial_camera_connect(self, devices, error):
+        if devices is not self.devices:
+            return
         if devices is not None:
-            self.devices = devices
             self._camera_init_error = None
             self._camera_init_state = 'connected'
             Logger.info('PhotoboothApp: camera connected')
@@ -957,13 +979,21 @@ class PhotoboothApp(App):
                 whatsapp_enabled=self.WHATSAPP_ENABLED,
                 email_enabled=self.EMAIL_ENABLED,
             )
-            self.delivery_worker = delivery.DeliveryWorker(self.delivery_outbox, adapters)
+            self.delivery_worker = delivery.DeliveryWorker(
+                self.delivery_outbox, adapters, authorize=self._authorize_delivery)
             self.delivery_worker.start()
             Logger.info('PhotoboothApp: delivery worker started adapters=%s', sorted(adapters))
         except Exception as exc:
             Logger.warning('PhotoboothApp: delivery worker unavailable: %s', exc)
             self.delivery_outbox = None
             self.delivery_worker = None
+
+    def _authorize_delivery(self, job):
+        from libs.guest_access import sharing_allowed
+        session = self.session_store.find(job['session_id'])
+        return (session is not None and session.status == 'completed'
+                and session.event_id == job.get('event_id') and sharing_allowed(session)
+                and not session.data.get('share', {}).get('revoked'))
 
     def _resolved_share_base(self):
         try:
@@ -1506,6 +1536,9 @@ class PhotoboothApp(App):
 
     def _enqueue_framed_share(self, session, framed_path):
         """Mirror and/or enqueue only the web-sized framed JPEG for fast external sharing."""
+        from libs.guest_access import sharing_allowed
+        if not getattr(self, 'SHARE', True) or not sharing_allowed(session):
+            return
         sync_dir = getattr(self, 'FRAMED_SYNC_DIRECTORY', None)
         upload_cfg = getattr(self, 'PUBLIC_UPLOAD_SETTINGS', None) or {}
         upload_url = upload_cfg.get('upload_url')
@@ -1638,15 +1671,14 @@ class PhotoboothApp(App):
             'url': None, 'kind': 'unconfigured', 'token': None,
             'session_id': getattr(session, 'id', None), 'reason': None,
         }
-        if not getattr(self, 'SHARE', True):
+        from libs.guest_access import sharing_allowed
+        if not getattr(self, 'SHARE', True) or not sharing_allowed(session):
             state['reason'] = self.t('qr.not_configured')
             return state
         framedays_url = getattr(self, 'FRAMEDAYS_SHARE_URL', None)
         if framedays_url:
-            state['url'] = framedays_url
-            state['kind'] = 'public'
-            state['static'] = True
-            return state
+            state.update(static=True, event_id=session.event_id, delivery='unavailable')
+            return PhotoboothApp._framedays_state(self, state)
         try:
             from libs.sharing import classify_share_url, resolve_share_base, session_share_url
         except Exception as exc:
@@ -1995,17 +2027,12 @@ class PhotoboothApp(App):
                 if lock is not None:
                     lock.acquire()
                 self._camera_init_state = 'connecting'
-                old_devices = getattr(self, 'devices', None)
-                if old_devices is not None:
-                    old_devices.close()
-                    self.devices = None
-                self.devices = self._build_devices()
+                self._reset_devices_locked()
                 self._camera_init_error = None
                 self._camera_init_state = 'ready'
                 status = self.get_camera_status()
                 return bool(status.get('available')), status.get('message') or 'Camera ready.'
             except Exception as exc:
-                self.devices = None
                 self._camera_init_error = str(exc) or exc.__class__.__name__
                 self._camera_init_state = 'error'
                 Logger.error('PhotoboothApp: camera setup failed: %s', exc)
@@ -2052,7 +2079,7 @@ class PhotoboothApp(App):
         if devices is None:
             detail = (getattr(self, '_camera_init_error', None)
                       or getattr(self, '_camera_settings_error', None))
-            message = ('The selected Sony camera is not available. Connect it and use the '
+            message = ('The selected camera is not available. Connect it and use the '
                        'documented USB/PTP steps; the built-in camera is never substituted.')
             if detail:
                 message = f'{message} Detail: {detail}'
@@ -2139,35 +2166,15 @@ class PhotoboothApp(App):
             self._device_reconnect_last_attempt = now
 
         def reconnect():
-            replacement = None
-            # Hold the lock for the whole close/build so a diagnostics-triggered
-            # reconnect can never race reset_devices into two camera owners.
             with self._device_reconnect_lock:
-                old_devices = getattr(self, 'devices', None)
                 try:
-                    if old_devices is not None:
-                        # A disconnected gPhoto/Picamera handle must be released first.
-                        old_devices.close()
-                        if getattr(old_devices, 'restart_required', False):
-                            # The old handle may still own the native camera; building a
-                            # replacement would create two owners of one physical device.
-                            Logger.error(
-                                'PhotoboothApp: camera reconnect blocked: previous handle '
-                                'requires an application restart'
-                            )
-                            return
-                    replacement = self._build_devices()
-                    self.devices = replacement
+                    self._reset_devices_locked()
                     self._camera_init_error = None
                     self._camera_init_state = 'connected'
                     Logger.info('PhotoboothApp: camera reconnected')
                 except Exception as exc:
                     Logger.warning('PhotoboothApp: camera reconnect failed: %s', exc)
                     self._camera_init_error = str(exc) or exc.__class__.__name__
-                    if replacement:
-                        replacement.close()
-                    if getattr(self, 'devices', None) is None:
-                        self.devices = None
                     self._camera_init_state = 'error'
                 finally:
                     self._device_reconnecting = False
@@ -2277,9 +2284,10 @@ class PhotoboothApp(App):
                 raise RuntimeError(
                     'Camera handle is still owned by a stuck native operation; restart the booth.'
                 ) from exc
-            if getattr(old_devices, 'restart_required', False):
-                Logger.error('PhotoboothApp: previous camera requires an app restart before reuse')
+            if (getattr(old_devices, 'restart_required', False)
+                    or getattr(old_devices, 'released', True) is False):
                 raise RuntimeError('Camera handle could not be released; restart the booth.')
+            self.devices = None
         self.devices = self._build_devices()
 
     def recover_devices_and_return_home(self, reason='unknown'):

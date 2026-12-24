@@ -1311,7 +1311,9 @@ class WebServer:
         data = getattr(session, 'data', None)
         share = data.get('share') if isinstance(data, dict) else None
         share_revoked = isinstance(share, dict) and share.get('revoked') is True
-        abandoned = self._session_status(session) == 'abandoned' or share_revoked
+        from libs.guest_access import sharing_allowed
+        abandoned = (self._session_status(session) == 'abandoned' or share_revoked
+                     or not sharing_allowed(session))
         try:
             output = None if abandoned else self._session_rendered_output(session)
         except ValueError:

@@ -476,9 +476,10 @@ class Outbox:
 class DeliveryWorker:
     """Background worker that delivers due jobs through injected adapters."""
 
-    def __init__(self, outbox: Outbox, adapters, interval: float = DEFAULT_WORKER_INTERVAL, *, clock=None, sleep=None):
+    def __init__(self, outbox: Outbox, adapters, interval: float = DEFAULT_WORKER_INTERVAL, *, clock=None, sleep=None, authorize=None):
         self.outbox = outbox
         self.adapters = dict(adapters or {})
+        self.authorize = authorize
         self.interval = max(0.01, float(interval))
         self._clock = clock or _utcnow
         self._sleep = sleep
@@ -531,6 +532,14 @@ class DeliveryWorker:
             processed.append(self._process(job))
 
     def _process(self, job: dict) -> dict:
+        if self.authorize is not None:
+            try:
+                allowed = self.authorize(job)
+            except Exception:
+                allowed = False
+            if not allowed:
+                return self.outbox.mark_failed(job['id'], 'Session sharing unavailable or disabled',
+                                               permanent=True)
         channel = job.get('channel')
         adapter = self.adapters.get(channel)
         if adapter is None or not hasattr(adapter, 'deliver'):

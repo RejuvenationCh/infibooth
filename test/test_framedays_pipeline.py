@@ -122,6 +122,17 @@ def test_enqueue_framed_share_mirrors_and_enqueues_only_framed_photo(tmp_path):
     app.delivery_outbox = outbox
 
     app._enqueue_framed_share(FakeSession(), framed)
+    from test_app_integration import FakeI18n
+    app.i18n = FakeI18n()
+    session = FakeSession()
+    assert app._build_share_state(session)['url'] is None
+    outbox.mark_delivered(outbox.jobs()[0]['id'])
+    assert app._build_share_state(session)['url'] == app.FRAMEDAYS_SHARE_URL
+    session.event_snapshot = {'settings': {'share_enabled': False}}
+    app.FRAMED_SYNC_DIRECTORY = str(tmp_path / 'disabled')
+    app._enqueue_framed_share(session, framed)
+    assert not (tmp_path / 'disabled').exists()
+    assert app._build_share_state(session)['url'] is None
 
     # Only the single framed web JPEG is mirrored (no originals folder/files).
     mirrored = list(sync_dir.rglob('*'))

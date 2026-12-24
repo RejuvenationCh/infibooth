@@ -260,6 +260,13 @@ def test_share_page_works_offline_without_cdn(tmp_path):
     assert '<link rel="stylesheet" href="http' not in html
 
 
+def test_disabled_snapshot_denies_existing_token(tmp_path):
+    session = make_session(tmp_path)
+    session.event_snapshot['settings']['share_enabled'] = False
+    client = make_booth(tmp_path, sessions=[session])['client']
+    assert client.get(f'/s/{TOKEN}/photo').status_code == 410
+
+
 def test_share_page_does_not_require_admin_login(tmp_path):
     booth = make_booth(tmp_path)
     response = booth['client'].get(f'/s/{TOKEN}')

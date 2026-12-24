@@ -315,7 +315,7 @@ class TemplateCollage:
         self._preview_cache = tmp_output
         return tmp_output
     
-    def assemble(self, image_paths, output_path=None, for_print=False):
+    def assemble(self, image_paths, output_path=None, for_print=False, *, strict=False):
         """
         Assemble photos into a collage based on the template.
         Simple approach: create canvas, apply background, paste photos (clipping if needed), apply foreground.
@@ -334,7 +334,7 @@ class TemplateCollage:
         image_paths = list(image_paths or [])
 
         if self._is_v3:
-            return self._assemble_v3(image_paths, output_path=output_path, for_print=for_print)
+            return self._assemble_v3(image_paths, output_path=output_path, for_print=for_print, strict=strict)
 
         # Step 1: Create canvas with white background
         canvas = np.full((self._page_height, self._page_width, 3), 255, dtype=np.uint8)
@@ -425,7 +425,7 @@ class TemplateCollage:
         
         return canvas
 
-    def _assemble_v3(self, image_paths, output_path=None, for_print=False):
+    def _assemble_v3(self, image_paths, output_path=None, for_print=False, *, strict=False):
         """Render a layered v3 document through the shared layer renderer.
 
         Contract (docs/contracts/LAYOUT-V3.md section 2): the proof/preview and
@@ -437,6 +437,8 @@ class TemplateCollage:
 
         canvas = render_document(self._document, image_paths)
         self._last_render_warnings = last_render_warnings()
+        if strict and self._last_render_warnings:
+            raise ValueError(self._last_render_warnings[0])
         for warning in self._last_render_warnings:
             Logger.warning(f'TemplateCollage: {warning}')
 

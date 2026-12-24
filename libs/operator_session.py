@@ -257,12 +257,22 @@ def render_frozen_collage(session, output_path, for_print=True):
     # Lazy import keeps the pure freeze/validation path free of Kivy/OpenCV.
     from libs.template_collage import TemplateCollage
 
+    from PIL import Image
+
+    load_frozen_layout(session)
     collage = TemplateCollage(str(layout_path))
-    collage.assemble(
-        selection_paths,
-        output_path=str(output),
-        for_print=bool(for_print),
-    )
+    try:
+        for path in selection_paths:
+            with Image.open(path) as image:
+                image.load()
+        collage.assemble(selection_paths, output_path=str(output),
+                         for_print=bool(for_print), strict=True)
+        with Image.open(output) as image:
+            image.load()
+            if image.size != (collage._page_width, collage._page_height):
+                raise ValueError('unexpected output dimensions')
+    except (OSError, ValueError) as exc:
+        raise FrozenLayoutError(f'Cannot render selected capture or layout: {exc}') from exc
     if not output.is_file():
         raise FrozenLayoutError('Collage renderer did not produce an output file')
     return output
