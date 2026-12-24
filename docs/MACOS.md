@@ -210,12 +210,19 @@ v1/v2 layouts only and cannot modify layered v3 documents.
 
 ## Camera claimed by macOS (`ptpcamerad`)
 
-If the booth shows a camera error containing `Could not claim the USB device (-53)`, macOS's
-Image Capture/PTP daemon is holding the camera before tethering can. Quit Image Capture, Photos
-and Sony Imaging Edge, then run `killall PTPCamera ptpcamerad` in Terminal (add `sudo` if it
-reports "Operation not permitted") and reconnect the camera. Setting Image Capture → the camera →
-"Connecting this camera opens: **No application**" reduces recurrences. The booth never kills
-camera processes automatically.
+For `Could not claim the USB device (-53)`, quit Image Capture, Photos and
+competing camera utilities. Set Image Capture to open **No application** for
+that device, reconnect the cable and retry. Leave `RECLAIM_PTP_DAEMON = False`
+unless you have confirmed that other imports can be interrupted. Selection,
+preview and capture-only modes are covered in [Camera compatibility](CAMERA-COMPATIBILITY.md).
+
+## Admin and guest access
+
+Keep the built-in HTTP server on a trusted venue LAN. Use an authenticated
+HTTPS reverse proxy for remote administration. Set a unique local admin
+password. An empty password disables admin access. Rotation invalidates old
+cookies. Guest links expire independently. Public gallery settings apply to
+legacy files, so keep `PUBLIC_GALLERY = False` for private events.
 
 ## macOS permissions
 

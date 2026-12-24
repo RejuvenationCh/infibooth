@@ -1,11 +1,15 @@
 # InfiBooth
 
-A simple and intuitive photobooth application designed to be easy to use, even for young children (tested with 3-5 year olds). This project provides a straightforward photo-taking experience without unnecessary complexity.
+InfiBooth is a macOS operator photobooth with event-scoped sessions, automatic
+or manual sequences, individual retakes, layered frames and separate camera
+originals and framed exports. Each session freezes its layout and sharing policy.
+
+[Camera compatibility](docs/CAMERA-COMPATIBILITY.md) · [Production checklist](docs/PRODUCTION-CHECKLIST.md) · [Testing](docs/TESTING.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Features
 
 - **Multiple Camera Support:** Compatible with Raspberry Pi Camera Module 3, DSLR cameras (via gPhoto2), and USB webcams
-- **Intelligent Camera Selection:** Automatically uses the best available camera (DSLR for capture, Pi Camera for preview)
+- **Camera selection:** One tethered camera or an explicitly selected video input on macOS
 - **Direct Printing:** Support for DNP DS620 and other CUPS-compatible printers
 - **LED Ring Effects:** Visual feedback with WS2812 LED ring support
 - **USB Photo Export:** Automatic photo dump to USB drives
@@ -13,7 +17,7 @@ A simple and intuitive photobooth application designed to be easy to use, even f
 - **Touch Screen Interface:** Optimized for 7" Ingcool touchscreen and above
 - **WiFi Sharing:** Share photos via WiFi network (QR code generation)
 
-## Screenshots
+## Legacy kiosk screens
 
 ![Waiting Screen](docs/waiting.jpeg)
 ![Select Format](docs/select_format.jpeg)
@@ -97,28 +101,12 @@ Note: All screens have a "Home" button to return to the Start Screen
 - **Error Screen:** Displayed when an error occurs during the process
 - **Maintenance Screen:** Displayed for operator intervention, such as storage, camera, web server, printer, or USB export issues
 
-## Camera Support
+## Camera support
 
-The application is compatible with multiple camera types:
-
-- **Raspberry Pi Camera Module 3** (recommended)
-- **DSLR cameras** via gPhoto2 (e.g., Canon EOS 2000D/Rebel T7)
-- **USB webcams** via OpenCV
-
-The application automatically selects the best available camera configuration:
-- If a Pi Camera is connected, it's used for live preview
-- If a DSLR is connected, it's used for high-quality photo capture
-- If only one camera type is available, it's used for both preview and capture
-
-## Compatibility
-
-Tested on:
-- macOS Sonoma/Sequoia (upstream baseline only — this macOS 27 port was verified
-  with mocked tests and a real isolated fresh-copy install; real window launch
-  and camera/phone/printer hardware are still pending. See
-  [docs/MACOS.md](docs/MACOS.md))
-- Raspberry Pi 5 (8GB) with Raspberry Pi Camera Module 3
-- Raspberry Pi OS (Debian-based)
+On macOS, `auto` discovers tethered cameras. Select `opencv` and a video index
+for webcams and capture cards. See [Camera compatibility](docs/CAMERA-COMPATIBILITY.md)
+for model selection, capture-only operation and evidence. The following
+hardware recommendations describe the legacy Raspberry Pi installation.
 
 ## Recommended Hardware Components
 | Product                              | Links                                                                                                             |
@@ -137,37 +125,12 @@ Tested on:
 
 For detailed installation instructions, please see [INSTALLATION.md](INSTALLATION.md).
 
-### Quick Start
+### macOS quick start
 
-Install and launch the interactive setup in one command:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/IArchi/py-photobooth-simple/main/bootstrap.sh | bash
-```
-
-By default, the repository is cloned into `~/py-photobooth-simple`. To use another directory:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/IArchi/py-photobooth-simple/main/bootstrap.sh | PHOTOBOOTH_INSTALL_DIR=/opt/photobooth bash
-```
-
-Alternatively, clone and install it manually:
-
-```bash
-# Clone the repository
-git clone https://github.com/IArchi/py-photobooth-simple.git
-cd py-photobooth-simple
-
-# Run automated installation (recommended)
-chmod +x install.sh
-./install.sh
-
-# Or install manually
-pip3 install -r requirements.txt --break-system-packages
-
-# Run the application
-python3 photoboothapp.py
-```
+From the checkout, run `bash install.sh --with-camera` and launch with
+`bash run-photobooth.command`. Use `bash install.sh` for an OpenCV-only setup.
+Keep your writable library separate from the source and back it up before an
+upgrade. See [macOS setup](docs/MACOS.md) and [Packaging](docs/PACKAGING.md).
 
 ## Customization
 
@@ -184,11 +147,11 @@ You can edit `config.ini` to change various parameters such as:
 
 ### Web server
 
-The web server uses the fixed port `5000`. You can download photos from `<localip>:5000`.
+The web server uses the fixed port `5000`. Guests use their session QR link. Keep administrative access on a trusted LAN.
 
 ### Template Editor
 
-The application includes a **visual template editor** - a browser-based tool for creating and customizing photo layouts without coding.
+The legacy kiosk includes a **visual template editor** - a browser-based tool for creating and customizing photo layouts without coding.
 The editor is reachable from `<localip>:5000/admin/editor` after admin authentication.
 A web instance is also available directly on this page: https://iarchi.github.io/py-photobooth-simple/
 
@@ -202,14 +165,14 @@ A web instance is also available directly on this page: https://iarchi.github.io
 
 ![Template Editor](docs/template_editor.png)
 
-## USB Photo Export
+## Legacy USB Photo Export
 
 A dedicated background thread monitors for USB drives and automatically exports all photos:
 
 - Insert a FAT32-formatted USB drive
 - The application will automatically copy all photos from the `DCIM_DIRECTORY` to the USB drive
 - A progress screen is displayed during the copy process
-- Safely remove thUe USB drive when the process completes
+- Safely remove the USB drive when the process completes
 
 **Important:** USB drives must be formatted as FAT32 for compatibility.
 
@@ -259,6 +222,6 @@ bash run-photobooth.command
 The launcher works from any working directory, uses `.venv/bin/python
 photoboothapp.py`, and never installs packages on launch. Camera selection uses
 the `[Camera]` section of `config.ini` (webcam vs. tethered); see
-[docs/MACOS.md](docs/MACOS.md) and [docs/CAMERA.md](docs/CAMERA.md) for Sony
+[docs/MACOS.md](docs/MACOS.md) and [docs/CAMERA.md](docs/CAMERA.md) for tethered
 setup. Camera and Local Network permission prompts are described there; the
 installer does not change them.
