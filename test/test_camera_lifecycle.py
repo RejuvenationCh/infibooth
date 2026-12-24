@@ -430,6 +430,62 @@ def test_gphoto_transient_preview_failures_stay_healthy_below_threshold(lifecycl
     camera.close()
 
 
+def test_serial_and_writable_controls_use_actual_widgets(lifecycle):
+    from types import SimpleNamespace
+    widgets = {}
+    for name, value, readonly in [('iso', '100', False), ('focusmode', 'AF', True),
+                                  ('capturetarget', 'card', False), ('batterylevel', '80%', True),
+                                  ('serialnumber', 'A123', True)]:
+        widgets['/main/status/' + name] = SimpleNamespace(
+            is_readonly=lambda flag=readonly: flag, get_value=lambda v=value: v)
+    lifecycle.config = SimpleNamespace(list_paths=lambda: list(widgets), get_path=widgets.get)
+    camera = device_utils.Gphoto2Camera(serial='A123')
+    assert camera.capabilities['storage']
+    assert camera.capabilities['exposure'] == ['iso']
+    assert not camera.capabilities['focus']
+    assert camera.capabilities['battery'] == '80%'
+    camera.close()
+    lifecycle.closed = 0
+    with pytest.raises(CameraBackendError, match='serial mismatch'):
+        device_utils.Gphoto2Camera(serial='B123')
+    assert lifecycle.closed == 1
+
+
+def test_truncated_jpeg_never_becomes_an_original(lifecycle, tmp_path):
+    lifecycle.jpeg_bytes = lifecycle.jpeg_bytes[:-2]
+    camera = _camera(lifecycle)
+    try:
+        with pytest.raises(CameraBackendError, match='JPEG'):
+            camera.capture(str(tmp_path / 'working.jpg'), preserve_original_path=tmp_path / 'original.jpg')
+        assert not (tmp_path / 'original.jpg').exists()
+        assert camera.capabilities['jpeg'] is False
+    finally:
+        camera.close()
+
+
+def test_capture_only_requires_explicit_mode_and_skips_preview(lifecycle, tmp_path):
+    lifecycle.capabilities = {'still': True, 'preview': False}
+    with pytest.raises(CameraBackendError, match='CAPTURE_ONLY'):
+        _camera(lifecycle)
+    assert lifecycle.closed == 1
+    lifecycle.closed = 0
+    camera = device_utils.Gphoto2Camera(capture_only=True)
+    try:
+        assert camera.get_preview() is None and camera._preview_thread is None
+        camera.capture(str(tmp_path / 'working.jpg'), preserve_original_path=tmp_path / 'original.jpg')
+        assert camera.capabilities['jpeg'] is True
+    finally:
+        camera.close()
+
+
+@pytest.mark.parametrize('preview', [True, False])
+def test_unsupported_still_releases_device(lifecycle, preview):
+    lifecycle.capabilities = {'still': False, 'preview': preview}
+    with pytest.raises(CameraBackendError, match='still'):
+        _camera(lifecycle)
+    assert lifecycle.closed == 1
+
+
 def test_sony_preview_is_not_rotated_180(lifecycle):
     """Physical ZV-E10 preview frames are upright; legacy 180 would flip them."""
     lifecycle.summary_text = 'Manufacturer: Sony Corporation\nModel: ZV-E10'
@@ -437,22 +493,21 @@ def test_sony_preview_is_not_rotated_180(lifecycle):
     try:
         assert camera._manufacturer_hint == 'Sony Corporation'
         assert camera.get_preview_rotation() == 0
-        assert camera._preview_rotate_180 is False
     finally:
         camera.close()
 
 
-def test_non_sony_preview_keeps_legacy_180_rotation(lifecycle):
+def test_non_sony_preview_uses_configured_orientation(lifecycle):
     lifecycle.summary_text = 'Manufacturer: Canon Inc.\nModel: EOS 2000D'
     camera = _camera(lifecycle)
     try:
-        assert camera.get_preview_rotation() == 180
+        assert camera.get_preview_rotation() == 0
     finally:
         camera.close()
 
 
-def test_unknown_manufacturer_preview_keeps_legacy_rotation(lifecycle):
-    camera = _camera(lifecycle)  # fake adapter has no summary()
+def test_unknown_manufacturer_preview_uses_explicit_rotation(lifecycle):
+    camera = device_utils.Gphoto2Camera(preview_rotation=180)
     try:
         assert camera._manufacturer_hint is None
         assert camera.get_preview_rotation() == 180

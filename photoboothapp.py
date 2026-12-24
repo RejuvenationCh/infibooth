@@ -602,12 +602,6 @@ class PhotoboothApp(App):
         path = os.path.join(self.last_saved_session_directory, 'collage.jpg')
         return path if os.path.exists(path) else None
 
-    def get_saved_collage(self):
-        if not self.last_saved_session_directory:
-            return None
-        path = os.path.join(self.last_saved_session_directory, 'collage.jpg')
-        return path if os.path.exists(path) else None
-
     def get_shots_to_take(self, format=0):
         """Number of unique camera captures a layout needs (repeated slots share one)."""
         template = self.print_formats[format]
@@ -925,7 +919,9 @@ class PhotoboothApp(App):
 
     def _build_devices(self):
         """Single construction path so camera selection is preserved everywhere."""
-        return DeviceUtils(
+        if getattr(self, '_camera_settings_error', None):
+            raise RuntimeError(self._camera_settings_error)
+        devices = DeviceUtils(
             printer_name=self.PRINTER,
             zoom=self.CALIBRATION,
             dslr_liveview_params=self._dslr_liveview_params,
@@ -933,6 +929,14 @@ class PhotoboothApp(App):
             camera_settings=getattr(self, '_camera_settings', None),
             reclaim_ptp_daemon=getattr(self, 'RECLAIM_PTP_DAEMON', False),
         )
+        if getattr(devices, '_backend', None) == 'gphoto2':
+            from dataclasses import replace
+            from libs.camera_settings import CameraSettings
+            settings = self._camera_settings or CameraSettings()
+            serial = getattr(devices._capture, 'capabilities', {}).get('serial')
+            self._camera_settings = replace(settings, backend='gphoto2', model=devices._model,
+                                            serial=serial or settings.serial)
+        return devices
 
     def _init_event_session_stores(self, config):
         """Attach event/session/sharing stores; heavy modules stay optional and lazy."""
@@ -2051,9 +2055,9 @@ class PhotoboothApp(App):
                 Clock.schedule_once(lambda _dt: on_complete(*result), 0)
             return result
         try:
-            self._camera_settings = CameraSettings(
-                backend=saved['backend'], model=saved['model'],
-                port=saved['port'], opencv_index=saved['opencv_index'])
+            from dataclasses import replace
+            current = getattr(self, '_camera_settings', None) or CameraSettings()
+            self._camera_settings = replace(current, **saved, serial=None)
             self._camera_settings_error = None
         except Exception as exc:
             result = (False, f'Invalid camera selection: {exc}')
@@ -2135,8 +2139,8 @@ class PhotoboothApp(App):
         except Exception as exc:
             return {'available': False, 'message': f'Camera status unavailable: {exc}'}
         available = bool(status.get('camera_ok'))
-        message = '' if available else ('The selected camera is not ready. Check the USB cable, '
-                                        'camera mode and "killall PTPCamera ptpcamerad" guidance.')
+        message = '' if available else ('Check the USB cable and tether mode. Close other camera '
+                                        'applications and reconnect. See docs/CAMERA-COMPATIBILITY.md.')
         return {
             'available': available,
             'connecting': False,
@@ -2145,6 +2149,7 @@ class PhotoboothApp(App):
             'model': status.get('model') or configured_model,
             'port': status.get('port'),
             'name': status.get('camera_name'),
+            'capabilities': status.get('capabilities', {}),
             'message': message,
         }
 

@@ -137,7 +137,10 @@ class Config:
         if opencv_index < -1:
             raise ValueError('[Camera] OPENCV_INDEX must be -1 or greater')
         return validate_camera_settings(CameraSettings(
-            backend=backend, model=model, port=port, opencv_index=opencv_index))
+            backend=backend, model=model, port=port, opencv_index=opencv_index,
+            capture_only=self._get_boolean(('Camera',), 'CAPTURE_ONLY', fallback=False),
+            preview_rotation=int(self._get_string(('Camera',), 'PREVIEW_ROTATION', fallback='0')),
+            serial=self._get_string(('Camera',), 'SERIAL', fallback='')))
 
     def get_sharing_mode(self):
         mode = self._get_string(('Sharing',), 'MODE', fallback='auto').strip().lower() or 'auto'

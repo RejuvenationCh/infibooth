@@ -169,26 +169,36 @@ def test_auto_uses_one_tethered_camera_for_preview_and_capture(cameras):
     assert status['port'] == 'usb:001,004'
 
 
-def test_auto_uses_opencv_only_when_no_tethered_camera_present(cameras):
+@pytest.mark.parametrize('model,detected', [
+    ('ILCE-7M2', 'Sony ILCE-7M2 (Control)'),
+    ('Sony A7C', 'Sony ILCE-7C (Control)'),
+    ('Sony ZV-E10', 'Sony ZV-E10 (Control)'),
+    ('Canon EOS 5D Mark IV', 'Canon EOS 5D Mark IV'),
+    ('canon eos r6', 'Canon EOS R6'),
+    ('Nikon D850', 'Nikon DSC D850'),
+    ('Nikon Z6', 'Nikon Z6'),
+    ('Fujifilm X-T3', 'Fuji Fujifilm X-T3'),
+    ('Panasonic DC-GH5', 'Panasonic DC-GH5'),
+    ('Olympus E-M1', 'Olympus E-M1'),
+    ('OM System OM-1', 'Olympus OM-1'),
+    ('Generic PTP Camera', 'Generic PTP Camera'),
+])
+def test_model_selection_across_brands(cameras, model, detected):
+    fake_gp, _ = cameras
+    fake_gp.detected = [(detected, 'usb:001,003'), ('Canon EOS R5', 'usb:001,005')]
+    devices = _build(camera_settings=CameraSettings(backend='gphoto2', model=model,
+                                                   port='usb:001,002'))
+    assert devices._model == detected and devices._port == 'usb:001,003'
+
+
+@pytest.mark.parametrize('binding', [True, False])
+def test_auto_never_substitutes_webcam(cameras, binding):
     fake_gp, fakes = cameras
     fake_gp.detected = []
-
-    devices = _build(camera_settings=CameraSettings(backend='auto'))
-
-    assert devices._preview is devices._capture
-    assert isinstance(devices._preview, FakeCv2Camera)
-    assert fakes['gphoto2'].instances == []
-    assert devices.get_diagnostic_status()['backend'] == 'opencv'
-
-
-def test_auto_with_missing_gphoto_dependency_uses_webcam_and_reports_backend(cameras):
-    fake_gp, fakes = cameras
-    fake_gp.available = False
-
-    devices = _build(camera_settings=CameraSettings(backend='auto'))
-
-    assert isinstance(devices._preview, FakeCv2Camera)
-    assert devices.get_diagnostic_status()['backend'] == 'opencv'
+    fake_gp.available = binding
+    with pytest.raises(CameraBackendError, match='opencv'):
+        _build(camera_settings=CameraSettings(backend='auto'))
+    assert fakes['cv2'].instances == []
 
 
 def test_auto_with_busy_tethered_camera_never_falls_back_to_webcam(cameras):
@@ -355,7 +365,7 @@ def test_no_camera_at_all_raises_actionable_error(cameras):
 def test_diagnostics_preserve_existing_keys(cameras):
     fake_gp, fakes = cameras
     fake_gp.detected = []
-    devices = _build(camera_settings=CameraSettings(backend='auto'))
+    devices = _build(camera_settings=CameraSettings(backend='opencv'))
 
     status = devices.get_diagnostic_status()
 

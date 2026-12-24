@@ -47,6 +47,16 @@ def test_save_preserves_other_sections_and_updates_only_camera(tmp_path):
     assert values['port'] == '/dev/usb001'
 
 
+def test_save_preserves_advanced_camera_options(tmp_path):
+    path = tmp_path / 'config.ini'
+    path.write_text('[Camera]\nCAPTURE_ONLY = True\nPREVIEW_ROTATION = 90\n'
+                    'FOLLOW_CAMERA_EXPOSURE = True\nRECLAIM_PTP_DAEMON = False\n')
+    save_camera_settings(path, validate_setup_values('gphoto2', 'Nikon Z6'))
+    assert 'CAPTURE_ONLY = True' in path.read_text()
+    assert 'PREVIEW_ROTATION = 90' in path.read_text()
+    assert 'RECLAIM_PTP_DAEMON = False' in path.read_text()
+
+
 def test_invalid_backend_rejected_and_file_unchanged(tmp_path):
     path = _write(tmp_path)
     before = path.read_bytes()

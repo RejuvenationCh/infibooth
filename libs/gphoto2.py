@@ -401,6 +401,17 @@ class camera:
             raise libgphoto2error(-1, 'camera is closed')
         return self._native
 
+    @property
+    def capabilities(self):
+        binding = _require_binding()
+        abilities = _call(self._require_camera().get_abilities)
+        operations = int(abilities.operations)
+        return {
+            'still': bool(operations & binding.GP_OPERATION_CAPTURE_IMAGE),
+            'preview': bool(operations & binding.GP_OPERATION_CAPTURE_PREVIEW),
+            'config': bool(operations & binding.GP_OPERATION_CONFIG),
+        }
+
     def summary(self):
         return str(_call(self._require_camera().get_summary))
 

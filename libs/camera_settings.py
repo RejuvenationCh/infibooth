@@ -21,6 +21,9 @@ class CameraSettings:
     model: str | None = None
     port: str | None = None
     opencv_index: int = -1
+    capture_only: bool = False
+    preview_rotation: int = 0
+    serial: str | None = None
 
 
 _PORT_PLACEHOLDERS = frozenset({'0', 'auto', 'none', 'default', 'null'})
@@ -70,8 +73,15 @@ def validate_camera_settings(settings, available_backends=BACKENDS):
     if opencv_index < -1:
         raise CameraBackendError('OPENCV_INDEX must be -1 or greater')
 
+    if settings.preview_rotation not in (0, 90, 180, 270):
+        raise CameraBackendError('PREVIEW_ROTATION must be 0, 90, 180 or 270')
+    if settings.capture_only and backend not in ('auto', 'gphoto2'):
+        raise CameraBackendError('CAPTURE_ONLY requires a tethered camera')
     return CameraSettings(
         backend=backend,
+        capture_only=settings.capture_only,
+        preview_rotation=settings.preview_rotation,
+        serial=_optional_text(settings.serial),
         model=_optional_text(settings.model),
         port=_optional_port(settings.port),
         opencv_index=opencv_index,

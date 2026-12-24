@@ -26,7 +26,6 @@ except ImportError:
     Transform = None
 
 import importlib.util
-import numpy as np
 from libs.file_utils import cv2 as _lazy_cv2
 cv2 = _lazy_cv2 if importlib.util.find_spec('cv2') is not None else None
 
@@ -410,7 +409,7 @@ class Gphoto2Camera(CaptureDevice):
     _PREVIEW_FAILURE_THRESHOLD = 5
 
     def __init__(self, dslr_liveview_params=None, dslr_capture_params=None,
-                 model=None, port=None):
+                 model=None, port=None, capture_only=False, preview_rotation=0, serial=None):
         self._preview_failures = 0
         self._preview_unhealthy = False
         self._closed = False
@@ -449,15 +448,52 @@ class Gphoto2Camera(CaptureDevice):
             raise CameraBackendError(
                 f'Could not open the gPhoto2 camera: {exc}. {_CAMERA_BUSY_HINT}') from exc
 
-        # Preview orientation: the historical code rotated every gPhoto preview by
-        # 180 degrees. Physical ZV-E10 frames are upright as delivered, so only keep
-        # the legacy rotation for non-Sony cameras (Sony PC Remote preview verified
-        # upright on macOS; other models keep the previous appearance).
-        self._manufacturer_hint = self._read_manufacturer_hint()
-        self._preview_rotate_180 = self._manufacturer_hint != 'Sony Corporation'
+        try:
+            self.capabilities = dict(getattr(self._instance, 'capabilities', {}))
+            self.capabilities['jpeg'] = None
+            if self.capabilities.get('still') is False:
+                raise CameraBackendError('Camera lacks remote still capture. Check USB tether mode.')
+            if not capture_only and self.capabilities.get('preview') is False:
+                raise CameraBackendError('No live preview. Set [Camera] CAPTURE_ONLY = True for stills.')
+            self.capture_only = capture_only
+            self.preview_rotation = preview_rotation
+            self._manufacturer_hint = self._read_manufacturer_hint()
+            self._read_controls()
+            if serial and self.capabilities.get('serial') != serial:
+                raise CameraBackendError('Camera serial mismatch. Check the selected USB device.')
+            if not capture_only:
+                self.setting_diagnostics = self._apply_parameters(self.dslr_liveview_params)
+        except Exception:
+            self.close()
+            raise
 
-        # Liveview settings are best effort: never block using the camera.
-        self.setting_diagnostics = self._apply_parameters(self.dslr_liveview_params)
+    def _read_controls(self):
+        controls = self.capabilities
+        controls.update(exposure=[], focus=False, storage=False, battery=None, serial=None)
+        if controls.get('config') is False:
+            return
+        try:
+            config = self._instance.get_config()
+            paths = config.list_paths() if hasattr(config, 'list_paths') else ()
+            for path in paths:
+                key = path.rsplit('/', 1)[-1].lower()
+                if key not in ('iso', 'aperture', 'f-number', 'shutterspeed', 'focusmode',
+                               'manualfocusdrive', 'capturetarget', 'batterylevel', 'serialnumber'):
+                    continue
+                widget = config.get_path(path)
+                if widget is None:
+                    continue
+                if key in ('batterylevel', 'serialnumber'):
+                    controls['battery' if key == 'batterylevel' else 'serial'] = str(widget.get_value())
+                elif not widget.is_readonly():
+                    if key in ('focusmode', 'manualfocusdrive'):
+                        controls['focus'] = True
+                    elif key == 'capturetarget':
+                        controls['storage'] = True
+                    else:
+                        controls['exposure'].append(key)
+        except Exception as exc:
+            Logger.debug('Camera control discovery unavailable: %s', exc)
 
     # --- per-setting capability-safe application -----------------------------
 
@@ -500,8 +536,7 @@ class Gphoto2Camera(CaptureDevice):
         return None
 
     def get_preview_rotation(self):
-        """Degrees the preview loop applies (0 or 180); for diagnostics/tests."""
-        return 180 if self._preview_rotate_180 else 0
+        return self.preview_rotation
 
     @staticmethod
     def _manufacturer(config):
@@ -524,7 +559,7 @@ class Gphoto2Camera(CaptureDevice):
         reported as diagnostics instead of raising.
         """
         diagnostics = []
-        if not params:
+        if not params or getattr(self, 'capabilities', {}).get('config') is False:
             return diagnostics
         try:
             config = self._instance.get_config()
@@ -615,8 +650,10 @@ class Gphoto2Camera(CaptureDevice):
                 buf = np.frombuffer(data, dtype=np.uint8)
                 im = cv2.imdecode(buf, self._imread_preview)
                 if im is not None:
-                    if self._preview_rotate_180:
-                        im = cv2.rotate(im, cv2.ROTATE_180)
+                    if self.preview_rotation:
+                        rotation = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180,
+                                    270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+                        im = cv2.rotate(im, rotation[self.preview_rotation])
                     if self._close_requested:
                         break
                     with self._preview_lock:
@@ -654,7 +691,7 @@ class Gphoto2Camera(CaptureDevice):
             return self._preview_frame_id
 
     def get_preview(self, aspect_ratio=None, zoom=None):
-        if self._closed or self._close_requested:
+        if self._closed or self._close_requested or self.capture_only:
             return None
         self._start_preview_thread()
         with self._preview_lock:
@@ -683,12 +720,18 @@ class Gphoto2Camera(CaptureDevice):
             # diagnostics, never a capture blocker.
             diagnostics.extend(self._apply_parameters(self.dslr_capture_params))
 
-            if flash_fn and not self.has_physical_flash(): flash_fn()
-            native_file = self._instance.capture_image()
-            if flash_fn and not self.has_physical_flash(): flash_fn(stop=True)
+            flash = flash_fn if not self.has_physical_flash() else None
+            if flash:
+                flash()
+            try:
+                native_file = self._instance.capture_image()
+            finally:
+                if flash:
+                    flash(stop=True)
 
             # Set DSLR back to liveview before the preview thread can resume.
-            diagnostics.extend(self._apply_parameters(self.dslr_liveview_params))
+            if not self.capture_only:
+                diagnostics.extend(self._apply_parameters(self.dslr_liveview_params))
         self.setting_diagnostics = diagnostics
         if diagnostics:
             Logger.debug('Gphoto2Camera: DSLR setting diagnostics: %s', diagnostics)
@@ -701,6 +744,7 @@ class Gphoto2Camera(CaptureDevice):
             raise CameraBackendError(
                 'Camera was closed or replaced during capture; the late still was discarded.')
 
+        self.capabilities['jpeg'] = False
         if not data.startswith(b'\xff\xd8') or b'\xff\xd9' not in data:
             raise CameraBackendError(_RAW_TRANSFER_HINT)
         im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -708,6 +752,7 @@ class Gphoto2Camera(CaptureDevice):
             raise CameraBackendError(
                 _RAW_TRANSFER_HINT + ' (downloaded data was not decodable JPEG)')
 
+        self.capabilities['jpeg'] = True
         if preserve_original_path is not None:
             # Exact camera-produced JPEG bytes, before crop/rotate/zoom.
             _preserve_original_bytes(preserve_original_path, data)
@@ -1087,7 +1132,8 @@ class DeviceUtils:
 
     @staticmethod
     def _has_explicit_selection(settings):
-        return bool(settings.model or settings.port or settings.opencv_index >= 0)
+        return bool(settings.model or settings.port or settings.serial or settings.capture_only
+                    or settings.opencv_index >= 0)
 
     @staticmethod
     def _describe_candidates(candidates):
@@ -1111,7 +1157,7 @@ class DeviceUtils:
             if not _is_darwin() and not self._has_explicit_selection(settings):
                 # Unconfigured auto keeps legacy Linux/Pi hybrid operation.
                 self._select_legacy(picamera2_port, cv2_port, liveview, capture)
-            elif settings.model or settings.port:
+            elif settings.model or settings.port or settings.capture_only or settings.serial:
                 self._select_gphoto2(settings, liveview, capture)
             elif settings.opencv_index >= 0:
                 self._select_opencv(settings.opencv_index)
@@ -1185,8 +1231,6 @@ class DeviceUtils:
                         for candidate_model, candidate_port in candidates
                         if camera_model_matches(model, candidate_model)
                     ]
-                elif port is not None and len(candidates) == 1:
-                    stale_matches = list(candidates)
                 if stale_matches:
                     Logger.warning(
                         'DeviceUtils: configured gPhoto2 PORT=%r is stale; resolving '
@@ -1200,6 +1244,9 @@ class DeviceUtils:
                         'Clear [Camera] PORT (recommended after replugging) or set the '
                         'current port/model; the built-in webcam is not used when a '
                         'tethered camera is selected.')
+            exact = [(name, address) for name, address in matches if name == model]
+            if exact:
+                matches = exact
             models = {normalize_model_name(candidate_model)
                       for candidate_model, _ in matches}
             if len(matches) > 1 and len(models) > 1:
@@ -1209,6 +1256,18 @@ class DeviceUtils:
                     'Set [Camera] PORT to choose one.')
             selection = matches
 
+        if len(selection) > 1 and not settings.serial:
+            # macOS can expose one USB address through two bus aliases.
+            addresses = {address.rsplit(',', 1)[-1] for _, address in selection}
+            if len(addresses) > 1:
+                raise CameraBackendError('Multiple cameras match. Set [Camera] PORT or SERIAL.')
+        options = {}
+        if settings.capture_only:
+            options['capture_only'] = True
+        if settings.preview_rotation:
+            options['preview_rotation'] = settings.preview_rotation
+        if settings.serial:
+            options['serial'] = settings.serial
         failures = []
         camera = None
         chosen_model, chosen_port = selection[0]
@@ -1219,7 +1278,10 @@ class DeviceUtils:
                     dslr_capture_params=capture,
                     model=candidate_model,
                     port=candidate_port,
+                    **options,
                 )
+            except CameraReleaseError:
+                raise
             except Exception as exc:
                 failures.append(f'{candidate_model!r} at {candidate_port!r}: {exc}')
                 continue
@@ -1236,7 +1298,7 @@ class DeviceUtils:
             token in failure.lower()
             for failure in failures
             for token in ('claim', 'busy', '-53'))
-        if (camera is None and claim_blocked and self._reclaim_ptp_daemon_enabled
+        if (camera is None and claim_blocked and self._reclaim_ptp_daemon_enabled and not options
                 and _is_darwin()):
             camera = self._recover_gphoto2_ptp_claim(
                 model or selection[0][0], liveview, capture)
@@ -1263,16 +1325,12 @@ class DeviceUtils:
                     self._model, self._port)
 
     def _recover_gphoto2_ptp_claim(self, expected_model, liveview, capture):
-        """Wait through USB re-enumeration while releasing repeated PTP claims.
-
-        Killing ptpcamerad momentarily makes the USB camera disappear; it then
-        re-enumerates and the daemon can reclaim it. Re-discover candidates, release
-        the daemon again when needed, and try the configured model until the deadline.
-        """
+        """One opt-in release followed by bounded USB rediscovery."""
+        if not self._reclaim_macos_ptp_claim():
+            return None
         deadline = time.monotonic() + 10.0
         attempts = 0
         while time.monotonic() < deadline:
-            self._reclaim_macos_ptp_claim()
             time.sleep(0.45)
             try:
                 candidates = self._gphoto_candidates()
@@ -1297,6 +1355,8 @@ class DeviceUtils:
                         'releasing the macOS PTP claim (attempt %s)',
                         candidate_model, candidate_port, attempts)
                     return camera
+                except CameraReleaseError:
+                    raise
                 except Exception:
                     continue
         Logger.warning('DeviceUtils: macOS PTP claim recovery did not open %r',
@@ -1325,7 +1385,7 @@ class DeviceUtils:
             if pid == os.getpid():
                 continue
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, signal.SIGTERM)
                 killed.append(pid)
             except ProcessLookupError:
                 continue
@@ -1370,7 +1430,7 @@ class DeviceUtils:
         Logger.info('DeviceUtils: switch to Picamera2 camera')
 
     def _select_auto(self, settings, liveview, capture):
-        """auto: one tethered camera for both roles; OpenCV only when none present."""
+        """Discover a tethered camera. Video inputs require explicit selection."""
         dependency_note = None
         candidates = []
         if gp is None:
@@ -1393,12 +1453,8 @@ class DeviceUtils:
 
         if dependency_note is None:
             dependency_note = 'no tethered gPhoto2 camera was detected'
-        try:
-            self._select_opencv(settings.opencv_index)
-        except CameraBackendError as opencv_error:
-            raise CameraBackendError(
-                f'No usable camera: {dependency_note}. OpenCV camera also unavailable: '
-                f'{opencv_error}') from opencv_error
+        raise CameraBackendError(
+            f'No usable camera: {dependency_note}. Select BACKEND = opencv for a webcam or capture card.')
 
     @staticmethod
     def _discard(device, preview, capture):
@@ -1504,6 +1560,7 @@ class DeviceUtils:
         return {
             'camera_ok': bool(preview and capture and preview.is_healthy() and capture.is_healthy()),
             'camera_name': ' + '.join(camera_names),
+            'capabilities': dict(getattr(capture, 'capabilities', {})),
             'backend': getattr(self, '_backend', None),
             'model': getattr(self, '_model', None),
             'port': getattr(self, '_port', None),
