@@ -1,5 +1,8 @@
 # Packaging the macOS `.app`
 
+> For the 24 December 2026 arm64 candidate, use the [verification record](TESTING.md)
+> and [release notes](RELEASE_NOTES.md). The earlier build record follows.
+
 The self-contained app bundles the Python interpreter, Kivy, OpenCV, Flask and the
 other runtime dependencies plus the read-only resources, so it runs outside the
 source checkout without Homebrew Python or the development `.venv`. The local

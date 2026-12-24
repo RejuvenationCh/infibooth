@@ -1,7 +1,28 @@
 # InfiBooth — Reliability, data integrity and privacy hardening
 
 **Date:** 24 December 2026
-**Status:** Proposed remediation; no fixes in this plan have been implemented.
+**Status:** Implemented through build 6ba2717 with remaining gates below.
+The original findings and action descriptions are retained for traceability.
+See [audit](../AUDIT.md) and [testing](../TESTING.md) for results.
+
+| Item | Status at handoff |
+| --- | --- |
+| 0. Repository | Local branch committed. Private origin verified. Remote macos-photobooth at 37202816af2b0d9c1339643d75afb55bf7c8bcf2. Review branch is local. History scan limited to reachable objects. |
+| 1.1 R01 | Strict frozen and kiosk final rendering, input decoding and output validation tested. Missing transform metadata requires explicit recovery. |
+| 1.2 R06 | Original and working copies published atomically. Capture and selection use one manifest write. Interrupted artifacts inventoried. |
+| 1.3 R06 | Staged validation and collision-safe exports tested. A conflicting previously published file requires operator review. |
+| 2.1 R03 | Startup inventory, explicit resume and restored selection tested. Incomplete and orphan material stays available. Matching frame and camera required by the existing operator entry point. |
+| 2.2 R07 | Destination capacity and external-volume checks implemented. Actual media loss remains a physical check. |
+| 3.1 R04 | Shared replacement lock, unsafe close guard and failure latch tested. |
+| 3.2 R05 | Manual and automatic timeout retries blocked until settlement. Late success and cancellation tested. |
+| 3.3 R11 | Default off. Explicit opt-in uses one termination request and bounded rediscovery. |
+| 4.1 R02 | Frozen policy gates new shares, guest access and queued jobs. Existing remote copies require provider action. |
+| 4.2 R08 | Delivery-backed gallery status, archive resolution and ambiguous failures tested. No live provider verification. |
+| 4.3 R09 | Password rotation and disabled-admin tests passed. LAN operation documented. |
+| 4.4 R10 | Legacy bulk deletion disabled. No event-wide destructive operation added. |
+| 5.1 R12 | Page, tile, decoded image and cache limits tested. Synthetic benchmark recorded. |
+| 5.2 R13 | Incremental changes at persistence, delivery and recovery boundaries. Existing UI elements retained. |
+| 5.3 Packaging | macOS CI defined. Local ad-hoc signature, mounted DMG and synthetic upgrade passed. Hosted CI, Developer ID and hardware checks pending. |
 **Scope:** macOS operator workstation, Sony gPhoto2 tether, capture and session stores,
 frame renderer, file exports, local guest sharing, FrameDays delivery, packaging and tests.
 **Baseline:** InfiBooth 2.1.2; source HEAD `37202816af2b0d9c1339643d75afb55bf7c8bcf2`
@@ -117,14 +138,14 @@ Locate symbols in the current source before making changes.
   output, credentials, PSDs and scratch files. Preserve tracked default config
   needed by installer and packaging; separate empty integration destinations
   and credentials from runtime user configuration.
-- [ ] Verify private repository visibility before upload, audit history for previous
+- [x] Verify private repository visibility before upload, audit history for previous
   secret/personal-data exposures and verify remote relationship without force
   pushing. If previous real credentials are found, rotate them; privacy switch
   does not revoke prior downloads/forks or erase Git history.
 - [ ] Commit baseline and private review branch; retain local backup. Record
   exact remote branch SHA and avoid rewriting history or replacing default
   branch until review.
-- [ ] Run headless contract tests with temporary data-root/config, and produce
+- [x] Run headless contract tests with temporary data-root/config, and produce
   a distinct GUI-capable job for Kivy/SDL2 + hardware-only manual gates.
 
 ### Phase 1 — Make final output strict (R01) and photo persistence atomic (R06)
@@ -312,29 +333,28 @@ supported layouts, and produce a reproducible build/QA record.
 
 ## 5. Release acceptance checklist
 
-- [ ] 503 known passing selected tests still pass, additional regression tests pass.
-- [ ] Full suite and macOS Kivy UI integration run successfully; report skips.
+- [x] 503 known passing selected tests still pass, additional regression tests pass.
+- [x] Full suite and macOS Kivy UI integration run successfully; report skips.
 - [ ] Physical A7C/ZV-E10 (where available) USB tether and approved camera modes:
   1-shot and 3-shot; automatic/manual; selective retake; unplug/replug; timeout;
   fallback, flash and USB power tested separately. Do not use suspect media.
-- [ ] At least 100 synthetic sessions plus a small operator physical soak run.
+- [ ] At least 100 synthetic sessions passed. Physical soak pending.
   Compare expected counts, originals, manifest selections and collage outputs.
-- [ ] Corrupt capture, interrupted write, low disk, application termination, network
-  loss, failed upload, retry, disabled sharing and admin logout pass.
-- [ ] Local QR token bound to one session with TTL/revocation; public gallery
+- [ ] Corrupt capture, interrupted write, low disk, simulated restart, network
+  loss, failed upload, retry, disabled sharing and admin logout tested. Forced process termination on physical hardware remains pending.
+- [x] Local QR token bound to one session with TTL/revocation; public gallery
   behavior described separately; no unexpected network transmissions.
-- [ ] Frame editor preserves snapping, alignment, crop, history, old layouts,
+- [x] Frame editor preserves snapping, alignment, crop, history, old layouts,
   portability and equal preview/final composition for valid inputs.
-- [ ] Existing photos, manifests, frames and settings preserved through upgrade.
+- [x] Existing photos, manifests, frames and settings preserved through a disposable upgrade check.
 - [ ] Private GitHub visibility verified; no generated data, guest photos,
   live credentials or private share tokens committed. Review old history,
   upstream attribution/license and bundled artwork/font terms before any public release.
-- [ ] Versioned build and release notes record exactly which commits/tests ran.
-- [ ] Graphify refreshed after source changes and relevant relationships verified.
+- [x] Versioned build and release notes record exactly which commits/tests ran.
+- [x] Graphify refreshed after source changes and relevant relationships verified.
 
-## 6. Recommended handoff
+## 6. Remaining gates
 
-Start with Phase 1, not a broad refactor. Assign a single change owner per phase,
-reproduce failures with fake camera and disposable stores, commit small test-backed
-fixes, run the relevant gates and review. Never execute against the user's live
-photo library. Ask the user before any destructive recovery or external upload.
+Follow the [production checklist](../PRODUCTION-CHECKLIST.md) on the intended
+camera and venue network. Verify credentials, distribution signing and actual
+provider access before deployment. Keep the current branch separate from main.

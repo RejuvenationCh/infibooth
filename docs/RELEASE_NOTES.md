@@ -1,5 +1,14 @@
 # InfiBooth release / installation notes
 
+## 2026-12-24 local reliability candidate
+
+InfiBooth 2.1.2 arm64, build `v2.0.1-14-g6ba2717`, source
+`6ba27176fe7130734cdce9ceec5d09fd265e0bc3`. The combined automated,
+Kivy, browser and package suite passed 1,518 tests with one skip.
+The mounted DMG self-test passed. Local ad-hoc signing verified.
+Gatekeeper rejected the build. Developer ID signing, notarization and
+physical acceptance remain pending. See [Testing](TESTING.md) and [Audit](AUDIT.md).
+
 ## 2.1.2: dropdown text layout
 
 - Keep Capture divider rules one pixel high instead of painting over the full panels.
