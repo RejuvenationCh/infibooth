@@ -517,6 +517,10 @@ class OperatorCaptureController:
         self.required_captures = int(required)
         self._layout_document = layout
         self.phase = 'manual_wait' if self.mode == 'manual' else 'review'
+        if session.source_selection:
+            self.selected_source = len(session.source_selection) - 1
+            if self._all_taken():
+                self.phase = 'review'
         self._refresh_camera()
         return self.snapshot()
 
@@ -539,6 +543,8 @@ class OperatorCaptureController:
         if self.mode != 'auto':
             raise OperatorCaptureError('Automatic sequence is only available in auto mode.')
         if not self._has_remaining():
+            if self._all_taken() and self.phase == 'review':
+                return self.snapshot()
             raise OperatorCaptureError('All required photos are already captured.')
         self._require_camera()
         self.error = None
@@ -552,6 +558,8 @@ class OperatorCaptureController:
         if self.mode != 'manual':
             raise OperatorCaptureError('Manual capture is only available in manual mode.')
         if not self._has_remaining():
+            if self._all_taken() and self.phase == 'review':
+                return self.snapshot()
             raise OperatorCaptureError('All required photos are already captured.')
         self._require_camera()
         self.error = None

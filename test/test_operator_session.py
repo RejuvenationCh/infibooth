@@ -299,6 +299,29 @@ def test_freeze_rejects_invalid_template_json(tmp_path):
         operator_session.freeze_layout_for_session(session, templates / 'missing.json')
 
 
+def test_restart_inventory_preserves_orphans_and_recovers_selected_takes(tmp_path):
+    store, event, session = make_operator_session(tmp_path)
+    template = write_template(tmp_path, 'six.json', v3_layout([0, 1]))
+    operator_session.freeze_layout_for_session(session, template)
+    original, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(working), np.full((80, 80, 3), 77, np.uint8))
+    original.write_bytes(working.read_bytes())
+    session.set_source_selection(0, 0)
+    orphan = session.next_original_path(1)
+    orphan.write_bytes(original.read_bytes())
+    temp = orphan.with_name('.infibooth-interrupted')
+    temp.write_bytes(b'partial')
+    restarted = SessionStore(store.root)
+    record = operator_session.interrupted_sessions(restarted)[session.id]
+    assert record['status'] == 'resumable'
+    assert set(record['unregistered']) == {'originals/01.jpg', 'originals/.infibooth-interrupted'}
+    assert record['serial'] == 2
+    assert record['session'].source_selection == [0]
+    assert orphan.read_bytes() == original.read_bytes()
+    working.unlink()
+    assert operator_session.interrupted_sessions(restarted)[session.id]['status'] == 'incomplete'
+
+
 def test_atomic_registration_preserves_prior_take_on_manifest_failure(tmp_path, monkeypatch):
     from libs import sessions
     store, event, session = make_operator_session(tmp_path)

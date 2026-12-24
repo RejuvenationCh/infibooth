@@ -952,6 +952,8 @@ class PhotoboothApp(App):
         try:
             from libs.sessions import SessionStore
             self.session_store = SessionStore(self.EVENTS_DIRECTORY)
+            from libs.operator_session import interrupted_sessions
+            self.interrupted_sessions = interrupted_sessions(self.session_store)
         except Exception as exc:
             Logger.warning('PhotoboothApp: session storage unavailable: %s', exc)
             self.session_store = None
@@ -1276,6 +1278,16 @@ class PhotoboothApp(App):
             return False
         return True
 
+    def _check_session_space(self, event):
+        from libs.photo_exports import require_space
+        reserve = max(256 * 1024**2, getattr(self, 'DISK_MIN_FREE_GB', 2) * 1024**3)
+        destinations = [getattr(self, key, None) for key in
+                        ('EVENTS_DIRECTORY', 'PHOTO_EXPORT_DIRECTORY', 'tmp_directory')]
+        if (event or {}).get('settings', {}).get('share_enabled', True):
+            destinations.append(getattr(self, 'FRAMED_SYNC_DIRECTORY', None))
+        for destination in filter(None, destinations):
+            require_space(destination, reserve, getattr(self, 'DISK_MAX_USED_PERCENT', 100))
+
     def preflight_capture(self, format_idx=None):
         """Issues that block launching a guest capture session (authoring unaffected).
 
@@ -1303,7 +1315,7 @@ class PhotoboothApp(App):
             issues.append({
                 'code': 'camera_unavailable',
                 'message': (f'The selected camera is not available. Connect and configure '
-                            f'{configured_model or "Sony camera"} (the built-in camera is never substituted).'),
+                            f'{configured_model or "the camera"} (the built-in camera is never substituted).'),
             })
         else:
             try:
@@ -1317,11 +1329,14 @@ class PhotoboothApp(App):
                         'The selected camera is not ready. Check the USB connection and camera mode.'),
                 })
         try:
+            self._check_session_space(getattr(self, 'active_event', None))
             if self.is_disk_space_critical():
                 issues.append({
                     'code': 'storage_low',
                     'message': 'Photo storage is almost full. Free space before starting capture.',
                 })
+        except OSError as exc:
+            issues.append({'code': 'storage_low', 'message': str(exc)})
         except Exception:
             issues.append({'code': 'storage_unknown', 'message': 'Photo storage could not be checked.'})
         return issues
@@ -1404,6 +1419,25 @@ class PhotoboothApp(App):
 
     def operator_begin_session(self, format_idx):
         """Start a session and freeze the exact layout contents for its lifetime."""
+        requested = os.environ.get('PHOTOBOOTH_RESUME_SESSION')
+        if requested and not getattr(self, '_resume_consumed', False):
+            record = getattr(self, 'interrupted_sessions', {}).get(requested)
+            if not record or record['status'] == 'incomplete' or self.get_active_session():
+                raise RuntimeError('The requested session cannot be resumed. Check the recovery log.')
+            session = record['session']
+            if (session.event_id != self.refresh_active_event()['id']
+                    or session.format != self.print_formats[format_idx].get_filename()):
+                raise RuntimeError('Select the interrupted session’s event and frame first.')
+            self._check_session_space(session.event_snapshot)
+            self._session_tmp_directory = os.path.join(self.tmp_directory, 'session_' + session.id[:8])
+            os.makedirs(self._session_tmp_directory, exist_ok=True)
+            self._apply_event_runtime_settings(session.event_snapshot)
+            self._capture_serial = record['serial']
+            self._operator_format_idx = int(format_idx)
+            self._share_state = None
+            self._active_session = session
+            self._resume_consumed = True
+            return session
         session = self.start_session(format_idx)
         template = self.print_formats[format_idx]
         try:
@@ -1424,6 +1458,7 @@ class PhotoboothApp(App):
             raise RuntimeError('No active operator session owns this capture.')
         if self.has_background_processes():
             raise RuntimeError('A capture operation is already running.')
+        self._check_session_space(session.event_snapshot)
         source = int(source)
         if source < 0:
             raise ValueError('source must be non-negative')
@@ -1500,12 +1535,15 @@ class PhotoboothApp(App):
         if not session.selection_paths():
             raise RuntimeError('No captured photos are selected for rendering.')
         from libs.operator_session import render_frozen_collage
+        from libs.photo_exports import _copy_once
+        PhotoboothApp._check_session_space(self, session.event_snapshot)
 
         staging = session.output_path('collage.tmp.jpg')
         try:
             render_frozen_collage(session, staging, for_print=True)
             target = session.output_path('collage.jpg')
-            os.replace(staging, target)
+            _copy_once(staging, target)
+            staging.unlink()
             for sidecar in (staging.with_name(staging.stem + '_small.jpg'),
                             staging.with_name(staging.stem + '_print.jpg')):
                 try:
@@ -1608,10 +1646,13 @@ class PhotoboothApp(App):
                       preserve_original_path, source=None):
         # A stale capture must not reach the camera or promote its frame anywhere.
         session.guard(generation)
-        self.devices.capture(
-            output_name, aspect_ratio, flash_fn,
-            preserve_original_path=preserve_original_path,
-        )
+        from contextlib import nullcontext
+        with getattr(self, '_device_reconnect_lock', nullcontext()):
+            session.guard(generation)
+            self.devices.capture(
+                output_name, aspect_ratio, flash_fn,
+                preserve_original_path=preserve_original_path,
+            )
         session.guard(generation)
         # Register the preserved original and its processed copy so session.json is
         # the audit trail, not just the filesystem next to it.
@@ -2156,13 +2197,17 @@ class PhotoboothApp(App):
 
     def request_camera_reconnect(self):
         """Retry camera discovery in the background without freezing the kiosk UI."""
-        with self._device_reconnect_lock:
+        if not self._device_reconnect_lock.acquire(blocking=False):
+            return
+        try:
             now = time.monotonic()
             if self._device_reconnecting or now - self._device_reconnect_last_attempt < 5:
                 return
             self._device_reconnecting = True
             self._camera_init_state = 'connecting'
             self._device_reconnect_last_attempt = now
+        finally:
+            self._device_reconnect_lock.release()
 
         def reconnect():
             with self._device_reconnect_lock:

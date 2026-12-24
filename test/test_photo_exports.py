@@ -45,6 +45,7 @@ def test_export_failure_keeps_actual_app_finish_retryable(tmp_path, monkeypatch)
     from photoboothapp import PhotoboothApp
     from libs import operator_session
     session = populated(tmp_path)
+    session.output_path('collage.jpg').unlink()
     (session.directory / 'layout.json').write_text('{}')
     session.set_layout_file('layout.json')
     app = SimpleNamespace(_active_session=session,
@@ -65,6 +66,15 @@ def test_export_failure_keeps_actual_app_finish_retryable(tmp_path, monkeypatch)
     assert session.status == 'completed'
     paths = photo_exports.session_photo_paths(session, tmp_path / 'Photos')
     assert paths['framed'].read_bytes() == b'framed'
+
+
+def test_disk_guard_rejects_disconnected_volume_and_low_space(tmp_path, monkeypatch):
+    import shutil
+    with pytest.raises(OSError, match='missing'):
+        photo_exports.require_space('/Volumes/missing-Infibooth-test/photos', 1)
+    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(free=50, total=100))
+    with pytest.raises(OSError, match='Photos'):
+        photo_exports.require_space(tmp_path / 'Photos', 51)
 
 
 def test_default_export_root_respects_isolated_data_and_normal_mac(monkeypatch, tmp_path):

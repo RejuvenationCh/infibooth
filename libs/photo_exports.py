@@ -48,6 +48,7 @@ def export_web_framed_copy(source, target, *, max_edge=1800, quality=85):
 
     source = Path(source)
     target = Path(target)
+    require_space(target, source.stat().st_size)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix='.infibooth-web-', suffix='.jpg', dir=target.parent)
     os.close(fd)
@@ -76,6 +77,21 @@ def session_photo_paths(session, root):
             'originals': event / 'Camera originals' / stem}
 
 
+def require_space(destination, minimum_bytes, max_used_percent=100):
+    """Check the actual destination before creating a directory on a missing drive."""
+    path = Path(destination).expanduser().absolute()
+    if path.parts[1:2] == ('Volumes',) and len(path.parts) > 2:
+        if not Path(*path.parts[:3]).is_mount():
+            raise OSError(f'External storage is disconnected: {path}')
+    existing = path
+    while not existing.exists() and existing != existing.parent:
+        existing = existing.parent
+    usage = shutil.disk_usage(existing)
+    if (usage.free < minimum_bytes or not usage.total
+            or 100 * (usage.total - usage.free) / usage.total >= max_used_percent):
+        raise OSError(f'Insufficient free space at {path}')
+
+
 def _digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').digest()
@@ -84,6 +100,7 @@ def _digest(path):
 def _copy_once(source, target):
     """Publish a complete file atomically, without overwriting operator edits."""
     target = Path(target)
+    require_space(target, len(source) if isinstance(source, bytes) else Path(source).stat().st_size)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.infibooth-', dir=target.parent)
     os.close(fd)
