@@ -370,18 +370,12 @@ class OperatorCaptureController:
         if state.get('running'):
             self._schedule_poll(self.CAPTURE_POLL_INTERVAL, self._poll_capture_timeout)
             return
-        self._clear_capture_identity()
         if state.get('error'):
-            self._restore_retake_selection()
-        self._retake_previous_selection = None
-        self._retake_source = None
-        # Completed photos can be saved offline, but never while the timed-out
-        # native operation is still running. Incomplete sequences resume explicitly.
-        if self._all_taken():
-            self.phase = 'review'
-        self.error = self.error or 'The camera operation settled after a timeout; resume when ready.'
+            self._capture_failed(str(state['error']))
+            return
+        self._capture_succeeded(state.get('capture_index'), resume=False)
 
-    def _capture_succeeded(self, capture_index):
+    def _capture_succeeded(self, capture_index, *, resume=True):
         source = self._capture_source
         was_retake = self._retake_source is not None
         self._clear_capture_identity()
@@ -414,7 +408,7 @@ class OperatorCaptureController:
             return
 
         remaining = self._has_remaining()
-        if remaining and self.mode == 'auto' and not was_retake:
+        if resume and remaining and self.mode == 'auto' and not was_retake:
             next_source = self._next_source()
             self._start_countdown(next_source)
             return
@@ -862,6 +856,8 @@ class OperatorCaptureController:
     def _require_session_phase(self, command, allowed_phases):
         if self.session is None:
             raise OperatorCaptureError(f'Begin an operator session before {command}.')
+        if self._capture_session_id is not None:
+            raise OperatorCaptureError('Wait for the pending camera operation to settle.')
         if self.phase not in allowed_phases:
             raise OperatorCaptureError(
                 f'{command} is not available in phase {self.phase!r}.'
@@ -875,7 +871,7 @@ class OperatorCaptureController:
         event_id, event_name = self._event_info()
         busy = self.phase in _BUSY_PHASES
         all_taken = bool(self.required_captures) and all(taken)
-        has_remaining = len(selection) < self.required_captures
+        has_remaining = len(selection) < self.required_captures and self._capture_session_id is None
 
         selected_source = self.selected_source
         if selected_source is not None and selected_source >= self.required_captures:

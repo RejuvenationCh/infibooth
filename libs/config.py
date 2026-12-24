@@ -118,7 +118,7 @@ class Config:
 
     def get_reclaim_ptp_daemon(self):
         """Whether the app may release macOS's PTP daemon if it blocks a gPhoto2 camera."""
-        return self._get_boolean(('Camera',), 'RECLAIM_PTP_DAEMON', fallback=True)
+        return self._get_boolean(('Camera',), 'RECLAIM_PTP_DAEMON', fallback=False)
 
     def get_camera_settings(self):
         """Explicit camera selection passed to DeviceUtils on every construction path."""

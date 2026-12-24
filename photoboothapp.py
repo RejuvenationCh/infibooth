@@ -1618,14 +1618,13 @@ class PhotoboothApp(App):
         try:
             working_target = session.next_working_path(serial)
             os.makedirs(os.path.dirname(working_target), exist_ok=True)
-            shutil.copy2(output_name, working_target)
+            from libs.photo_exports import _copy_once
+            _copy_once(output_name, working_target)
             if source is None:
                 session.add_capture(preserve_original_path, working_target)
             else:
                 session.add_capture(preserve_original_path, working_target,
-                                    source=int(source), take=int(serial) + 1)
-                capture_index = len(session.data.get('captures') or []) - 1
-                session.set_source_selection(int(source), capture_index)
+                                    source=int(source), take=int(serial) + 1, select=True)
         except Exception as exc:
             # A capture is not durable/successful until manifest registration succeeds.
             Logger.error('PhotoboothApp: could not register capture in session: %s', exc)

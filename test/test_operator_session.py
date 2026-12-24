@@ -299,6 +299,28 @@ def test_freeze_rejects_invalid_template_json(tmp_path):
         operator_session.freeze_layout_for_session(session, templates / 'missing.json')
 
 
+def test_atomic_registration_preserves_prior_take_on_manifest_failure(tmp_path, monkeypatch):
+    from libs import sessions
+    store, event, session = make_operator_session(tmp_path)
+    original, working = capture(session, 0, 0)
+    session.set_source_selection(0, 0)
+    next_original = session.next_original_path(1)
+    next_working = session.next_working_path(1)
+    next_original.write_bytes(original.read_bytes())
+    next_working.write_bytes(working.read_bytes())
+    writes = []
+    def fail(path, data):
+        writes.append(data['source_selection'])
+        raise OSError('disk full')
+    monkeypatch.setattr(sessions, 'atomic_write_json', fail)
+    with pytest.raises(OSError, match='disk full'):
+        session.add_capture(next_original, next_working, source=0, take=2, select=True)
+    assert writes == [[1]]
+    assert session.source_selection == [0]
+    assert store.get(event['id'], session.id).source_selection == [0]
+    assert next_original.is_file()
+
+
 def test_corrupt_working_jpeg_blocks_publication_until_repaired(tmp_path):
     _, _, session = make_operator_session(tmp_path)
     template = write_template(tmp_path, 'six.json', v3_layout([0]))

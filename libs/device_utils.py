@@ -118,11 +118,8 @@ def _is_darwin():
 def _preserve_original_bytes(preserve_original_path, data):
     path = os.fspath(preserve_original_path)
     try:
-        directory = os.path.dirname(path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        with open(path, 'wb') as original_file:
-            original_file.write(data)
+        from libs.photo_exports import _copy_once
+        _copy_once(data, path)
     except Exception as exc:
         raise OSError(
             f'Could not preserve the original camera capture at {path}: {exc}'
@@ -704,7 +701,7 @@ class Gphoto2Camera(CaptureDevice):
             raise CameraBackendError(
                 'Camera was closed or replaced during capture; the late still was discarded.')
 
-        if not data.startswith(b'\xff\xd8'):
+        if not data.startswith(b'\xff\xd8') or b'\xff\xd9' not in data:
             raise CameraBackendError(_RAW_TRANSFER_HINT)
         im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
         if im is None:

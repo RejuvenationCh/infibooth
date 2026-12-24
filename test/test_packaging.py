@@ -266,7 +266,7 @@ def test_bundled_config_has_no_private_paths_or_secrets():
     assert '/Users/' not in config_text and '/home/' not in config_text
     # Only env-var *names* may be configured for secrets, never values.
     assert not re.search(r'^(SMTP_PASSWORD|PUBLIC_UPLOAD_TOKEN|.*_SECRET)\s*=\s*\S', config_text, re.M)
-    assert not re.search(r'^ADMIN_PASSWORD\s*=\s*(?!admin\s*$)\S', config_text, re.M)
+    assert not re.search(r'^ADMIN_PASSWORD[ \t]*=[ \t]*\S', config_text, re.M)
 
 
 def _repo_dcim_digests(limit=200):

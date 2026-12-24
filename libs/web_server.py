@@ -544,28 +544,6 @@ class WebServer:
 
         return photos
 
-    def _delete_all_sessions(self):
-        """Delete all valid session directories and reset photo-related stats."""
-        deleted_sessions = 0
-
-        try:
-            if os.path.isdir(self.save_directory):
-                for session_dir in os.listdir(self.save_directory):
-                    session_path = os.path.join(self.save_directory, session_dir)
-                    if not os.path.isdir(session_path) or not self._is_valid_session(session_dir):
-                        continue
-
-                    shutil.rmtree(session_path)
-                    deleted_sessions += 1
-
-            if self.stats_store is not None:
-                self.stats_store.reset()
-        except Exception as e:
-            Logger.error(f'WebServer: Error deleting sessions: {e}')
-            raise
-
-        return deleted_sessions
-
     def _load_config_text(self):
         """Return config.ini content as text."""
         try:
@@ -950,7 +928,7 @@ class WebServer:
 
     def _is_admin_authenticated(self):
         """Return True when current session is authenticated."""
-        return bool(session.get('is_admin_authenticated'))
+        return self.admin_password is not None and bool(session.get('is_admin_authenticated'))
 
     def _require_admin_auth(self):
         """Redirect unauthenticated users to admin login page."""
@@ -961,14 +939,13 @@ class WebServer:
 
     def _refresh_admin_password_from_config(self, content):
         """Refresh in-memory admin password from config text."""
-        self.admin_password = None
-        password_match = re.search(r'^\s*ADMIN_PASSWORD\s*=\s*(.*?)\s*$', content, re.MULTILINE)
-        if not password_match:
-            return
-
-        configured_password = password_match.group(1).strip()
-        if configured_password and configured_password.upper() != 'NONE':
-            self.admin_password = configured_password
+        match = re.search(r'^[ \t]*ADMIN_PASSWORD[ \t]*=([^\r\n]*)', content, re.MULTILINE)
+        password = match.group(1).strip() if match else ''
+        if not password or password.upper() == 'NONE':
+            password = None
+        if self.admin_password != password:
+            self.admin_password = password
+            self.app.secret_key = os.urandom(32)
 
     def _render_admin_login_page(self, error_message=None, success_message=None):
         """Render admin login page."""
@@ -2292,20 +2269,13 @@ class WebServer:
 
             restart_flag = request.args.get('restart') == '1'
             delete_all_status = request.args.get('delete_all')
-            deleted_sessions_count = request.args.get('deleted_sessions')
             success_message = 'Application restart requested. Page may become unavailable for a few seconds.' if restart_flag else None
             error_message = None
 
             if delete_all_status == 'invalid-password':
                 error_message = 'Admin password confirmation is invalid.'
             elif delete_all_status == 'error':
-                error_message = 'Error while deleting files.'
-            elif delete_all_status == 'success':
-                try:
-                    deleted_sessions = int(deleted_sessions_count or '0')
-                except ValueError:
-                    deleted_sessions = 0
-                success_message = f'{deleted_sessions} session(s) deleted.'
+                error_message = 'Bulk deletion is disabled. Event sessions and exported copies require separate review.'
 
             return self._render_admin_page(error_message=error_message, success_message=success_message)
 
@@ -2365,12 +2335,8 @@ class WebServer:
             if not self._is_admin_password_valid(confirmation_password):
                 return redirect('/admin?delete_all=invalid-password'), 303
 
-            try:
-                deleted_sessions = self._delete_all_sessions()
-            except Exception:
-                return redirect('/admin?delete_all=error'), 303
-
-            return redirect(f'/admin?delete_all=success&deleted_sessions={deleted_sessions}'), 303
+            # The legacy endpoint cannot account for event sessions or external copies.
+            return redirect('/admin?delete_all=error'), 303
 
         @self.app.route('/admin/config', methods=['POST'])
         def save_admin_config():

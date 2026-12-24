@@ -54,6 +54,19 @@ def login(client):
     assert response.status_code == 302
 
 
+def test_admin_rotation_invalidates_independent_clients(tmp_path):
+    server = make_booth(tmp_path)['server']
+    first, second = server.app.test_client(), server.app.test_client()
+    login(first)
+    login(second)
+    server._refresh_admin_password_from_config('ADMIN_PASSWORD = changed')
+    assert first.get('/admin').status_code == 302
+    assert second.get('/admin').status_code == 302
+    assert first.post('/admin/login', data={'password': 'changed'}).status_code == 302
+    server._refresh_admin_password_from_config('ADMIN_PASSWORD =\n')
+    assert first.get('/admin').status_code == 302
+
+
 def test_private_gallery_routes_require_admin_login_by_default(tmp_path):
     write_legacy_collage(tmp_path)
     booth = make_booth(tmp_path, public_gallery=False)

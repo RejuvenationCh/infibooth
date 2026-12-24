@@ -83,18 +83,23 @@ def _digest(path):
 
 def _copy_once(source, target):
     """Publish a complete file atomically, without overwriting operator edits."""
+    target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.infibooth-', dir=target.parent)
     os.close(fd)
     temporary = Path(temporary)
     try:
-        shutil.copy2(source, temporary)
+        if isinstance(source, bytes):
+            temporary.write_bytes(source)
+        else:
+            shutil.copy2(source, temporary)
         with temporary.open('rb') as stream:
             os.fsync(stream.fileno())
         try:
             os.link(temporary, target)
         except FileExistsError:
-            if target.is_symlink() or not target.is_file() or _digest(target) != _digest(temporary):
+            if (isinstance(source, bytes) or target.is_symlink() or not target.is_file()
+                    or _digest(target) != _digest(temporary)):
                 raise FileExistsError(f'A different file already exists: {target}') from None
     finally:
         temporary.unlink(missing_ok=True)

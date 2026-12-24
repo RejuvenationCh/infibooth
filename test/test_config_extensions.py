@@ -144,10 +144,10 @@ def test_camera_port_placeholder_is_normalized_to_automatic(tmp_path, monkeypatc
     assert settings.port is None
 
 
-def test_reclaim_ptp_daemon_defaults_true_and_can_be_disabled(tmp_path, monkeypatch):
+def test_reclaim_ptp_daemon_defaults_false_and_can_be_enabled(tmp_path, monkeypatch):
     config_file = tmp_path / 'config.ini'
     config_file.write_text('[Camera]\n', encoding='utf-8')
     monkeypatch.setattr('libs.config.CONFIG_PATH', config_file)
-    assert Config().get_reclaim_ptp_daemon() is True
-    config_file.write_text('[Camera]\nRECLAIM_PTP_DAEMON = False\n', encoding='utf-8')
     assert Config().get_reclaim_ptp_daemon() is False
+    config_file.write_text('[Camera]\nRECLAIM_PTP_DAEMON = True\n', encoding='utf-8')
+    assert Config().get_reclaim_ptp_daemon() is True

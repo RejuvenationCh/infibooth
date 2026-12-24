@@ -298,6 +298,24 @@ def test_capture_after_close_raises(lifecycle, tmp_path):
         camera.capture(str(tmp_path / 'out.jpg'))
 
 
+def test_original_disk_failure_and_collision(tmp_path, monkeypatch):
+    import errno
+    import os
+    from libs.device_utils import _preserve_original_bytes
+    path = tmp_path / 'original.jpg'
+    with monkeypatch.context() as patch:
+        def full(fd):
+            raise OSError(errno.ENOSPC, 'disk full')
+        patch.setattr(os, 'fsync', full)
+        with pytest.raises(OSError, match='disk full'):
+            _preserve_original_bytes(path, b'first')
+    assert not path.exists()
+    _preserve_original_bytes(path, b'first')
+    with pytest.raises(OSError):
+        _preserve_original_bytes(path, b'second')
+    assert path.read_bytes() == b'first'
+
+
 def test_gphoto_preserve_original_is_exact_downloaded_jpeg(lifecycle, tmp_path):
     lifecycle.jpeg_bytes = _jpeg_bytes(height=64, width=48)
     camera = _camera(lifecycle)
