@@ -1,5 +1,4 @@
 import os
-import cv2
 import json
 import base64
 import tempfile
@@ -8,7 +7,7 @@ from kivy.logger import Logger
 
 from libs import layout_document
 from libs import layout_schema
-from libs.file_utils import FileUtils
+from libs.file_utils import FileUtils, cv2
 
 
 class TemplateCollage:
@@ -224,7 +223,7 @@ class TemplateCollage:
         """Return True when printing needs the generated _print collage."""
         return self._duplicate_horizontal or self._duplicate_vertical
     
-    def _load_image(self, image_data, imread_flags=cv2.IMREAD_UNCHANGED, cache_key=None):
+    def _load_image(self, image_data, imread_flags=None, cache_key=None):
         """
         Load an image from either base64 data or file path with caching.
         
@@ -236,6 +235,8 @@ class TemplateCollage:
         Returns:
             Loaded image as numpy array, or None if loading failed
         """
+        if imread_flags is None:
+            imread_flags = cv2.IMREAD_UNCHANGED
         if not image_data:
             return None
         
@@ -305,8 +306,9 @@ class TemplateCollage:
         collage = self.assemble(image_paths)
         collage = FileUtils.resize(collage)
         
-        # Dump to temp file
-        _, tmp_output = tempfile.mkstemp(suffix='.jpg')
+        # Dump to temp file (close the OS fd immediately to avoid leaking descriptors)
+        fd, tmp_output = tempfile.mkstemp(suffix='.jpg')
+        os.close(fd)
         FileUtils.write_image(tmp_output, collage)
         
         # Cache the result

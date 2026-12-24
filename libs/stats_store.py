@@ -11,7 +11,7 @@ class StatsStore:
     def __init__(self, stats_file, max_prints=None):
         self.stats_file = stats_file
         self.max_prints = max_prints if isinstance(max_prints, int) and max_prints >= 0 else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def get_default_stats(self):
         return {
@@ -104,20 +104,25 @@ class StatsStore:
         except Exception as exc:
             Logger.error(f'StatsStore: Error tracking event: {exc}')
 
+    MAX_RETAINED_SESSIONS = 500
+
     def track_photo_taken(self, session_id=None):
         try:
-            stats = self.load()
-            stats['photos_taken'] += 1
-            photo_timestamp = datetime.now().isoformat()
-            stats['last_photo_date'] = photo_timestamp
+            with self._lock:
+                stats = self.load()
+                stats['photos_taken'] += 1
+                photo_timestamp = datetime.now().isoformat()
+                stats['last_photo_date'] = photo_timestamp
 
-            if stats['first_photo_date'] is None:
-                stats['first_photo_date'] = photo_timestamp
+                if stats['first_photo_date'] is None:
+                    stats['first_photo_date'] = photo_timestamp
 
-            if session_id and session_id not in stats['sessions']:
-                stats['sessions'].append(session_id)
+                if session_id and session_id not in stats['sessions']:
+                    stats['sessions'].append(session_id)
+                    if len(stats['sessions']) > self.MAX_RETAINED_SESSIONS:
+                        stats['sessions'] = stats['sessions'][-self.MAX_RETAINED_SESSIONS:]
 
-            self.save(stats)
+                self.save(stats)
         except Exception as exc:
             Logger.error(f'StatsStore: Error tracking photo: {exc}')
 

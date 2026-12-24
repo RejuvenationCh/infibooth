@@ -393,17 +393,22 @@ def _fit_bgra(image, width, height, fit):
     return tile
 
 
-def _image_tile(layer, document, box, warnings, label):
+def _image_tile(layer, document, box, warnings, label, asset_cache=None):
     _, _, width, height = box
     asset_id = _attr(layer, 'asset')
     if not isinstance(asset_id, str) or not asset_id:
         _warn(warnings, f'Image layer {label}: no asset id; layer skipped')
         return None
-    data = _resolve_asset_bytes(document, asset_id, warnings, label)
-    if data is None:
-        _warn(warnings, f'Image layer {label}: asset {asset_id!r} is missing or unreadable; layer skipped')
-        return None
-    bgra = _decode_bgra(data)
+    if asset_cache is not None and asset_id in asset_cache:
+        bgra = asset_cache[asset_id]
+    else:
+        data = _resolve_asset_bytes(document, asset_id, warnings, label)
+        if data is None:
+            _warn(warnings, f'Image layer {label}: asset {asset_id!r} is missing or unreadable; layer skipped')
+            return None
+        bgra = _decode_bgra(data)
+        if asset_cache is not None:
+            asset_cache[asset_id] = bgra
     if bgra is None:
         _warn(warnings, f'Image layer {label}: asset {asset_id!r} is not a decodable image; layer skipped')
         return None
@@ -468,6 +473,14 @@ def _wrap_line(line, font, max_width):
     return wrapped
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=64)
+def _load_truetype_font(path, pixel_size):
+    return ImageFont.truetype(path, pixel_size)
+
+
 def _text_tile(layer, box, warnings, label):
     _, _, width, height = box
 
@@ -499,7 +512,7 @@ def _text_tile(layer, box, warnings, label):
         font_size = DEFAULT_FONT_SIZE
     pixel_size = max(1, int(round(font_size * resolution.size_scaler)))
     try:
-        font = ImageFont.truetype(resolution.path, pixel_size)
+        font = _load_truetype_font(resolution.path, pixel_size)
     except Exception as exc:
         raise RuntimeError(
             f'Text layer {label}: font {font_name!r} could not be loaded from '
@@ -530,6 +543,7 @@ def _text_tile(layer, box, warnings, label):
 
     canvas = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     fill = (colour[0], colour[1], colour[2], 255)
+    direct_draw = None if resolution.synthetic_italic else ImageDraw.Draw(canvas)
     for row_index, line in enumerate(lines):
         top = row_index * advance
         if top >= height:
@@ -545,16 +559,17 @@ def _text_tile(layer, box, warnings, label):
             x = 0.0
         x = int(round(x))
 
-        line_height_px = line_height + 2 * margin
-        line_image = Image.new('RGBA', (width, line_height_px), (0, 0, 0, 0))
-        drawing = ImageDraw.Draw(line_image)
         draw_kwargs = {'font': font, 'fill': fill, 'anchor': 'la'}
         if stroke:
             draw_kwargs['stroke_width'] = stroke
             draw_kwargs['stroke_fill'] = fill
-        drawing.text((x, margin), line, **draw_kwargs)
 
-        if resolution.synthetic_italic:
+        if direct_draw is not None:
+            direct_draw.text((x, top), line, **draw_kwargs)
+        else:
+            line_height_px = line_height + 2 * margin
+            line_image = Image.new('RGBA', (width, line_height_px), (0, 0, 0, 0))
+            ImageDraw.Draw(line_image).text((x, margin), line, **draw_kwargs)
             # Shear each line about its baseline: top leans right, baseline fixed.
             shear = 0.2
             baseline = margin + ascent
@@ -565,7 +580,7 @@ def _text_tile(layer, box, warnings, label):
                 matrix,
                 resample=Image.Resampling.BICUBIC,
             )
-        canvas.alpha_composite(line_image, dest=(0, top - margin))
+            canvas.alpha_composite(line_image, dest=(0, top - margin))
 
     arr = np.asarray(canvas)
     alpha = arr[:, :, 3].astype(np.float32) / 255.0
@@ -656,6 +671,7 @@ def render_document(document, capture_paths, *, proof=True):
     canvas = np.full((page_height, page_width, 3), 255, dtype=np.uint8)
     capture_paths = list(capture_paths or [])
     capture_cache = {}
+    asset_cache = {}
 
     for index, layer in enumerate(_iter_layers(document)):
         label = _layer_label(layer, index)
@@ -675,7 +691,8 @@ def render_document(document, capture_paths, *, proof=True):
                 tile = _photo_tile(layer, capture_paths, capture_cache, geometry,
                                    warnings, label)
             elif layer_type == 'image':
-                tile = _image_tile(layer, document, geometry, warnings, label)
+                tile = _image_tile(layer, document, geometry, warnings, label,
+                                   asset_cache=asset_cache)
             elif layer_type == 'text':
                 tile = _text_tile(layer, geometry, warnings, label)
             else:

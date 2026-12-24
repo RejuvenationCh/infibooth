@@ -13,6 +13,7 @@ from pathlib import Path
 # The camera stack imports Kivy's logger; keep this CLI quiet and unparsed.
 os.environ.setdefault('KIVY_NO_ARGS', '1')
 os.environ.setdefault('KIVY_NO_CONSOLELOG', '1')
+os.environ.setdefault('KIVY_NO_FILELOG', '1')
 
 # Importing the camera stack lets Kivy replace sys.stderr with its logger
 # stream, which would swallow operator-facing errors. Keep the original.

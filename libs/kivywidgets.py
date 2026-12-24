@@ -14,7 +14,7 @@ from kivy.logger import Logger
 from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
 import numpy as np
-import cv2
+from libs.file_utils import cv2
 
 
 from libs.file_utils import FileUtils
@@ -176,8 +176,9 @@ class KivyCamera(Image):
 
             # Réutiliser la texture si la taille est identique (évite Texture.create à chaque frame)
             w, h = im.shape[1], im.shape[0]
+            buf = memoryview(np.ascontiguousarray(im))
             if self._reuse_texture is not None and self._reuse_texture.size == (w, h):
-                self._reuse_texture.blit_buffer(im.tobytes(), colorfmt='bgr', bufferfmt='ubyte')
+                self._reuse_texture.blit_buffer(buf, colorfmt='bgr', bufferfmt='ubyte')
                 # Forcer le rafraîchissement du canvas car la référence de texture n'a pas changé
                 self.canvas.ask_update()
             else:
@@ -185,7 +186,7 @@ class KivyCamera(Image):
                 # OpenCV rows start at the top; GL texture rows start at the bottom.
                 # Flip once per allocation, not on each reused preview frame.
                 self._reuse_texture.flip_vertical()
-                self._reuse_texture.blit_buffer(im.tobytes(), colorfmt='bgr', bufferfmt='ubyte')
+                self._reuse_texture.blit_buffer(buf, colorfmt='bgr', bufferfmt='ubyte')
                 self.texture = self._reuse_texture
 
             self._sync_display_size()

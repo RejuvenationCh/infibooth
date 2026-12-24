@@ -6,6 +6,63 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+def parse_framedays_share_url(raw_url):
+    """Parse a Framedays share URL (e.g. https://framedays.com/s/<token>?folder=<name>).
+
+    Returns ``None`` when empty or not a valid http(s) ``/s/<token>`` URL.
+    """
+    text = str(raw_url or '').strip()
+    if not text:
+        return None
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ('http', 'https') or not parts.netloc:
+        return None
+    segments = [seg for seg in parts.path.split('/') if seg]
+    if len(segments) < 2 or segments[0] != 's':
+        return None
+    share_token = segments[1].strip()
+    if not share_token:
+        return None
+    query = parse_qs(parts.query)
+    folder_values = query.get('folder') or []
+    folder = folder_values[0].strip() if folder_values else ''
+    origin = f'{parts.scheme}://{parts.netloc}'
+    return {
+        'share_url': text,
+        'origin': origin,
+        'share_token': share_token,
+        'folder': folder or None,
+        'upload_url': f'{origin}/api/booth/upload',
+    }
+
+
+def export_web_framed_copy(source, target, *, max_edge=1800, quality=85):
+    """Write an atomic, web-sized JPEG copy of the framed photo for fast sharing."""
+    from PIL import Image, ImageOps
+
+    source = Path(source)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.infibooth-web-', suffix='.jpg', dir=target.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with Image.open(source) as img:
+            img = ImageOps.exif_transpose(img).convert('RGB')
+            if max_edge and max_edge > 0 and max(img.size) > max_edge:
+                img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            img.save(tmp_path, format='JPEG', quality=int(quality), optimize=True)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def session_photo_paths(session, root):

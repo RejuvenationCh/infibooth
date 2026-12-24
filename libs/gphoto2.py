@@ -46,21 +46,34 @@ def _load_binding():
     return binding, None
 
 
-_binding, _binding_error = _load_binding()
+_binding = None
+_binding_error = None
+_binding_loaded = False
 
 # Fallback values keep the constants importable without the optional binding;
 # they match libgphoto2's enum values.
-GP_CAPTURE_IMAGE = getattr(_binding, 'GP_CAPTURE_IMAGE', 0)
-GP_FILE_TYPE_NORMAL = getattr(_binding, 'GP_FILE_TYPE_NORMAL', 1)
+GP_CAPTURE_IMAGE = 0
+GP_FILE_TYPE_NORMAL = 1
+
+
+def _ensure_binding():
+    global _binding, _binding_error, _binding_loaded, GP_CAPTURE_IMAGE, GP_FILE_TYPE_NORMAL
+    if not _binding_loaded and _binding is None and _binding_error is None:
+        _binding, _binding_error = _load_binding()
+        _binding_loaded = True
+        if _binding is not None:
+            GP_CAPTURE_IMAGE = getattr(_binding, 'GP_CAPTURE_IMAGE', 0)
+            GP_FILE_TYPE_NORMAL = getattr(_binding, 'GP_FILE_TYPE_NORMAL', 1)
+    return _binding
 
 
 def binding_available():
-    return _binding is not None
+    return _ensure_binding() is not None
 
 
 def dependency_error():
     """Human readable reason the optional binding is unavailable, else None."""
-    if _binding is not None:
+    if _ensure_binding() is not None:
         return None
     if _binding_error is not None:
         return f'{type(_binding_error).__name__}: {_binding_error}'
@@ -69,7 +82,7 @@ def dependency_error():
 
 def library_version():
     """Return the bundled libgphoto2 version string, or None when unavailable."""
-    binding = _binding
+    binding = _ensure_binding()
     if binding is None:
         return None
     try:
@@ -82,9 +95,10 @@ def library_version():
 
 
 def _require_binding():
-    if _binding is None:
+    binding = _ensure_binding()
+    if binding is None:
         raise GPhoto2DependencyError(f'{_INSTALL_HINT} ({dependency_error()})')
-    return _binding
+    return binding
 
 
 def _raise_from_binding(exc):

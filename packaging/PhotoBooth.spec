@@ -26,8 +26,31 @@ ICON = ROOT / 'assets' / 'icons' / 'InfiBooth.icns'
 METADATA_JSON = ROOT / 'packaging' / 'build' / 'build-metadata.json'
 
 # Read-only resources copied to the bundle root (sys._MEIPASS at runtime).
-datas = [
-    (str(ROOT / 'assets'), 'assets'),
+# Exclude dev-only generator scripts and unused web/source assets from the bundle.
+_EXCLUDED_ASSET_FILES = {
+    'hugeicons.css',
+    'hugeicons.map',
+    'hugeicons-data.js',
+    'hugeicons.html',
+    'generate.py',
+    'generate_dummies.py',
+    'InfiBooth-source.png',
+    'bg_instructions.jpeg',
+}
+
+def _collect_runtime_assets(assets_root):
+    entries = []
+    for path in sorted(assets_root.rglob('*')):
+        if not path.is_file():
+            continue
+        if path.name in _EXCLUDED_ASSET_FILES or path.name.startswith('.'):
+            continue
+        rel_parent = path.relative_to(assets_root).parent
+        dest = str(Path('assets') / rel_parent) if str(rel_parent) != '.' else 'assets'
+        entries.append((str(path), dest))
+    return entries
+
+datas = _collect_runtime_assets(ROOT / 'assets') + [
     (str(ROOT / 'web'), 'web'),
     (str(ROOT / 'translations'), 'translations'),
     (str(ROOT / 'templates'), 'templates'),
@@ -66,7 +89,6 @@ hiddenimports = [
 # and a missing module is reported at build time instead of being silently dropped.
 OPERATOR_MODULES = [
     'libs.operator_workspace',
-    'libs.operator_capture_screen',
     'libs.operator_capture',
     'libs.operator_session',
     'libs.operator_views',
@@ -100,7 +122,6 @@ except Exception:  # pragma: no cover - optional dependency
     pass
 else:
     gphoto2_dir = Path(gphoto2.__file__).resolve().parent
-    datas += collect_data_files('gphoto2', includes=['libgphoto2/locale/**'])
     for data_subdir in ('libgphoto2/camlibs', 'libgphoto2/iolibs', 'libgphoto2/vusb'):
         driver_dir = gphoto2_dir / data_subdir
         if driver_dir.is_dir():
@@ -118,7 +139,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[str(SPEC_DIR / 'rthook_frozen_cwd.py')],
-    excludes=['pytest', '_pytest', 'tkinter'],
+    excludes=[
+        'pytest', '_pytest', 'tkinter', 'docutils', 'pygments',
+        'setuptools', 'pkg_resources', 'unittest', 'pydoc', 'doctest', 'lib2to3',
+    ],
     noarchive=False,
 )
 

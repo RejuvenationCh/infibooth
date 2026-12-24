@@ -8,12 +8,14 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, InstructionGroup, Line, Rectangle
+from kivy.logger import Logger
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
@@ -328,7 +330,8 @@ class CaptureWorkspaceView(BoxLayout):
         self._build()
         self.bind(size=self._layout_proof)
         self._layout_proof()
-        self._clock = Clock.schedule_interval(self._refresh, 0.12)
+        self._clock_interval = 0.5
+        self._clock = Clock.schedule_interval(self._refresh, self._clock_interval)
 
     # -- construction ------------------------------------------------------
     def _build(self):
@@ -844,8 +847,8 @@ class CaptureWorkspaceView(BoxLayout):
                 try:
                     saver(self._frames[index].get_filename(),
                           getattr(self, '_selected_event_id', None))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    Logger.warning('CaptureWorkspaceView: could not save frame selection: %s', exc)
 
     def _on_mode_changed(self, spinner, text):
         if self._syncing:
@@ -856,8 +859,8 @@ class CaptureWorkspaceView(BoxLayout):
             controller.set_mode(mode)
         try:
             self.app.set_operator_capture_mode(mode)
-        except Exception:
-            pass
+        except Exception as exc:
+            Logger.warning('CaptureWorkspaceView: could not save capture mode: %s', exc)
 
     def _revert_selection(self):
         self._refresh_options()
@@ -914,9 +917,9 @@ class CaptureWorkspaceView(BoxLayout):
             self.preview_caption.text = 'Camera unavailable'
         self.monitor_camera.text = f'{model} (Control)' if model else 'Camera'
         try:
-            self.workspace._refresh_shell_camera()
-        except Exception:
-            pass
+            self.workspace._refresh_shell_camera(camera)
+        except Exception as exc:
+            Logger.debug('CaptureWorkspaceView: shell camera refresh failed: %s', exc)
 
         required = int(snapshot.get('required_captures') or 0)
         if required <= 0 and not snapshot.get('saved_session_id'):
@@ -945,6 +948,11 @@ class CaptureWorkspaceView(BoxLayout):
         self.primary_button.text = self._primary_text(snapshot)
         phase = snapshot.get('phase')
         busy = phase in ('countdown', 'capturing', 'saving')
+        desired_interval = 0.12 if (busy or phase == 'cancelling' or connecting) else 0.5
+        if getattr(self, '_clock', None) is not None and desired_interval != getattr(self, '_clock_interval', None):
+            self._clock.cancel()
+            self._clock_interval = desired_interval
+            self._clock = Clock.schedule_interval(self._refresh, desired_interval)
         countdown = snapshot.get('countdown')
         if phase == 'save_error':
             self.monitor_state.text = 'Save failed'
@@ -1165,18 +1173,62 @@ class CaptureWorkspaceView(BoxLayout):
         for i in range(captures):
             candidate = paths[i] if i < len(paths) else ''
             images.append(candidate if candidate and os.path.isfile(candidate) else placeholder)
-        try:
-            from PIL import Image as PILImage
-            directory = Path(tempfile.gettempdir()) / 'infibooth-v2-proof'
-            directory.mkdir(parents=True, exist_ok=True)
-            self._proof_seq = getattr(self, '_proof_seq', 0) + 1
-            output = template.assemble(images)
-            path = directory / f'proof-{os.getpid()}-{self._proof_seq}.png'
-            PILImage.fromarray(output[:, :, ::-1]).save(path)
+        self._proof_slot_cache = self._proof_slots(template)
+        self.proof_overlay.set_slots(self._proof_slot_cache, snapshot.get('selected_source'))
+        self._proof_seq = getattr(self, '_proof_seq', 0) + 1
+        seq = self._proof_seq
+        self._proof_pending = (seq, key, template, list(images))
+        if not getattr(self, '_proof_worker_running', False):
+            self._proof_worker_running = True
+            threading.Thread(
+                target=self._run_proof_worker,
+                name='infibooth-proof-worker',
+                daemon=True,
+            ).start()
+
+    def _run_proof_worker(self):
+        from PIL import Image as PILImage
+        directory = Path(tempfile.gettempdir()) / 'infibooth-v2-proof'
+        directory.mkdir(parents=True, exist_ok=True)
+        while True:
+            job = getattr(self, '_proof_pending', None)
+            self._proof_pending = None
+            if job is None:
+                self._proof_worker_running = False
+                return
+            seq, key, template, images = job
+            path = None
+            error = None
+            try:
+                output = template.assemble(images)
+                path = directory / f'proof-{os.getpid()}-{seq}.png'
+                PILImage.fromarray(output[:, :, ::-1]).save(path)
+            except Exception as exc:
+                error = exc
+            Clock.schedule_once(
+                lambda _dt, s=seq, k=key, t=template, p=path, e=error: self._apply_proof_result(s, k, t, p, e),
+                0,
+            )
+
+    def _apply_proof_result(self, seq, key, template, path, error):
+        if seq != getattr(self, '_proof_seq', 0):
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return
+        prev_path = getattr(self, '_proof_last_path', None)
+        if error is None and path is not None:
+            self._proof_last_path = path
             self.proof_image.source = str(path)
             self.proof_image.reload()
-            self._proof_slot_cache = self._proof_slots(template)
-        except Exception:
+            if prev_path is not None and prev_path != path:
+                try:
+                    prev_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        else:
             self._proof_key = None
             try:
                 preview = template.get_preview() or ''
@@ -1184,9 +1236,9 @@ class CaptureWorkspaceView(BoxLayout):
                 self.proof_image.reload()
             except Exception:
                 self.proof_image.source = ''
-            self._proof_slot_cache = self._proof_slots(template)
-        self.proof_overlay.set_slots(self._proof_slot_cache,
-                                     snapshot.get('selected_source'))
+        self._proof_slot_cache = self._proof_slots(template)
+        snapshot = getattr(self, '_last_snapshot', None) or {}
+        self.proof_overlay.set_slots(self._proof_slot_cache, snapshot.get('selected_source'))
 
     @staticmethod
     def _all_taken(snapshot):
@@ -1570,8 +1622,8 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
     def _tick_clock(self, *args):
         self.clock_label.text = time.strftime('%H:%M:%S')
 
-    def _refresh_shell_camera(self):
-        self._header.refresh_camera()
+    def _refresh_shell_camera(self, camera=None):
+        self._header.refresh_camera(camera)
 
     # -- layout ------------------------------------------------------------
     def _on_window_resize(self, _window, size):
@@ -1593,10 +1645,16 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         from libs.operator_capture import OperatorCaptureController
         if self.controller is None:
             self.controller = OperatorCaptureController(self.app, Clock)
+        if getattr(self, '_clock_event', None) is None:
+            self._clock_event = Clock.schedule_interval(self._tick_clock, 1.0)
+            self._tick_clock(0)
         self._page = 'capture'
         self._show_capture()
 
     def on_exit(self, kwargs={}):
+        if getattr(self, '_clock_event', None) is not None:
+            self._clock_event.cancel()
+            self._clock_event = None
         self._teardown_view()
         Window.unbind(size=self._on_window_resize)
 

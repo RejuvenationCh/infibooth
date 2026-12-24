@@ -55,13 +55,17 @@ RESOURCE_ROOT = app_paths.resource_root()
 DATA_ROOT = app_paths.data_root()
 PROJECT_ROOT = RESOURCE_ROOT
 LOG_DIRECTORY = app_paths.logs_dir()
-LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
 from kivy.config import Config as KivyConfig
-KivyConfig.set('kivy', 'log_enable', '1')
-KivyConfig.set('kivy', 'log_level', 'info')
-KivyConfig.set('kivy', 'log_dir', str(LOG_DIRECTORY))
-KivyConfig.set('kivy', 'log_name', 'photobooth_%y-%m-%d_%_.txt')
+if 'KIVY_NO_FILELOG' not in os.environ:
+    LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    # Disable before setting name/dir so Kivy does not open an orphan kivy_*.txt file.
+    KivyConfig.set('kivy', 'log_enable', '0')
+    KivyConfig.set('kivy', 'log_level', 'info')
+    KivyConfig.set('kivy', 'log_name', 'photobooth_%y-%m-%d_%_.txt')
+    KivyConfig.set('kivy', 'log_dir', str(LOG_DIRECTORY))
+    KivyConfig.set('kivy', 'log_maxfiles', '40')
+    KivyConfig.set('kivy', 'log_enable', '1')
 KivyConfig.set('kivy', 'exit_on_escape', '0')
 KivyConfig.set('input', 'mouse', 'mouse,disable_multitouch')
 
@@ -91,7 +95,9 @@ from libs.ringled import RingLed
 from libs.stats_store import StatsStore
 from libs.template_collage import load_templates
 from libs.usb_transfer import UsbTransfer
-from libs.web_server import WebServer
+
+# Lazily populated on first WebServer startup so importing photoboothapp stays free of Flask.
+WebServer = None
 
 RINGLED = None
 
@@ -161,7 +167,6 @@ class PhotoboothApp(App):
         self.RECLAIM_PTP_DAEMON = config.get_reclaim_ptp_daemon()
         self._log_retention_days = config.get_log_retention_days()
         self._log_max_files = config.get_log_max_files()
-        self.WEB_PORT = config.get_web_port()
         self.SHARING_MODE = config.get_sharing_mode()
         self.SHARE_BASE_URL = config.get_share_base_url()
         self.PUBLIC_GALLERY = config.get_public_gallery()
@@ -169,6 +174,8 @@ class PhotoboothApp(App):
         self.WHATSAPP_ENABLED = config.get_whatsapp_enabled()
         self.EMAIL_ENABLED = config.get_email_enabled()
         self.EMAIL_SETTINGS = config.get_email_settings()
+        self.FRAMEDAYS_SHARE_URL = config.get_framedays_share_url()
+        self.FRAMED_SYNC_DIRECTORY = config.get_framed_sync_directory()
         self.PUBLIC_UPLOAD_SETTINGS = config.get_public_upload_settings()
         self.EVENTS_DIRECTORY = config.get_events_directory()
         self.ACTIVE_EVENT_OVERRIDE = config.get_active_event_override()
@@ -183,6 +190,7 @@ class PhotoboothApp(App):
         self.APP_VERSION = APP_VERSION
 
         self._rotate_logs()
+        self._log_rotation_clock = Clock.schedule_interval(lambda _dt: self._rotate_logs(), 3600.0)
         
         # Initialize RingLed if enabled in config
         if config.get_ringled():
@@ -272,8 +280,9 @@ class PhotoboothApp(App):
         else:
             Logger.info('PhotoboothApp: USB export disabled')
         
-        # The web server always runs for gallery/admin access; SHARE only controls UI buttons.
-        self._init_web_server(config)
+        # Defer Flask/WebServer startup past the first frame so startup stays fast.
+        self._web_server_config = config
+        self.web_server = None
 
         self._log_disk_space('startup')
         if self.is_disk_space_critical():
@@ -328,15 +337,18 @@ class PhotoboothApp(App):
             except Exception:
                 pass
         ui_v2.refresh_font_scale()
-        self.sm = ScreenMgr(self, transition=FadeTransition(duration=0.08))
-        if self._requested_screen:
-            self.sm.current = self._requested_screen
-        self.sm.current_screen.on_entry()
+        initial_screen = self._requested_screen or ScreenMgr.OPERATOR_WORKSPACE
+        self.sm = ScreenMgr(
+            self,
+            initial_screen=initial_screen,
+            transition=FadeTransition(duration=0.08),
+        )
         if self._requested_screen and self._requested_kwargs:
             self.sm.current_screen.on_entry(self._requested_kwargs)
-        event_screen = self.sm.get_screen(ScreenMgr.EVENT_EDITOR)
-        event_screen.edit_layout_callback = self.open_layout_from_event_setup
-        event_screen.launch_callback = self.launch_booth_from_event_setup
+        else:
+            self.sm.current_screen.on_entry()
+        if getattr(self, 'web_server', None) is None and getattr(self, '_web_server_config', None) is not None:
+            Clock.schedule_once(lambda _dt: self._start_deferred_web_server(), 0.05)
         # Keep the screen manager (and therefore every screen/widget) matched to the
         # window; screens that size from Window.* still work, but layout-driven screens
         # such as the desktop layout editor need a real parent size.
@@ -978,9 +990,17 @@ class PhotoboothApp(App):
             'token_ttl_hours': max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))),
         }
 
+    def _start_deferred_web_server(self):
+        config = getattr(self, '_web_server_config', None)
+        if self.web_server is None and config is not None:
+            self._init_web_server(config)
+
     def _init_web_server(self, config):
+        web_server_cls = WebServer
+        if web_server_cls is None:
+            from libs.web_server import WebServer as web_server_cls
         abs_save_directory = os.path.abspath(self.save_directory)
-        self.web_server = WebServer(
+        self.web_server = web_server_cls(
             abs_save_directory,
             host='0.0.0.0',
             port=self.WEB_PORT,
@@ -1167,9 +1187,21 @@ class PhotoboothApp(App):
             'visible_photos': None,
             'filename': getattr(template, 'get_filename', lambda: None)(),
         }
-        # Layered v3: visible photo layers and dense capture count come from the document.
+        # Prefer the already-loaded v3 document in memory to avoid re-reading multi-MB
+        # template files from disk on every UI poll.
+        if getattr(template, '_is_v3', False) and getattr(template, '_document', None) is not None:
+            from libs.layout_document import (
+                capture_count as document_capture_count,
+                visible_photo_layers,
+            )
+            document = template._document
+            readiness['version'] = getattr(template, '_schema_version', 3) or 3
+            readiness['captures'] = int(document_capture_count(document))
+            readiness['visible_photos'] = len(visible_photo_layers(document))
+            return readiness
+        # Layered v3 fallback for lightweight stubs/fakes without an in-memory document.
         filename = readiness['filename']
-        if filename:
+        if filename and not hasattr(template, '_is_v3'):
             try:
                 import json as _json
                 path = app_paths.templates_dir() / filename
@@ -1375,9 +1407,10 @@ class PhotoboothApp(App):
         output_name = os.path.join(self._session_tmp_directory, f'capture-{serial:02d}.jpg')
         preserve_original_path = session.next_original_path(serial)
         generation = session.generation
-        self._last_operator_capture = {
-            'running': True, 'source': source, 'capture_index': None, 'error': None,
-        }
+        with self._process_lock:
+            self._last_operator_capture = {
+                'running': True, 'source': source, 'capture_index': None, 'error': None,
+            }
         self._start_background_process(
             'shot', self._operator_capture_shot, session, generation, serial, source,
             output_name, aspect_ratio, flash_callback, preserve_original_path,
@@ -1389,19 +1422,27 @@ class PhotoboothApp(App):
             self._capture_shot(
                 session, generation, serial, output_name, aspect_ratio, flash_callback,
                 preserve_original_path, source=source)
-            self._last_operator_capture.update({
-                'capture_index': max(0, len(session.data.get('captures') or []) - 1),
-                'error': None,
-            })
+            with self._process_lock:
+                self._last_operator_capture.update({
+                    'capture_index': max(0, len(session.data.get('captures') or []) - 1),
+                    'error': None,
+                })
         except Exception as exc:
-            self._last_operator_capture['error'] = str(exc) or exc.__class__.__name__
+            with self._process_lock:
+                self._last_operator_capture['error'] = str(exc) or exc.__class__.__name__
             raise
         finally:
-            self._last_operator_capture['running'] = False
+            with self._process_lock:
+                self._last_operator_capture['running'] = False
 
     def operator_capture_state(self):
         state = self._get_process_state()
-        last = dict(getattr(self, '_last_operator_capture', {}) or {})
+        lock = getattr(self, '_process_lock', None)
+        if lock is not None:
+            with lock:
+                last = dict(getattr(self, '_last_operator_capture', {}) or {})
+        else:
+            last = dict(getattr(self, '_last_operator_capture', {}) or {})
         running = bool(last.get('running'))
         if state.get('kind') == 'shot' and state.get('finished_at') is None and self.has_background_processes():
             running = True
@@ -1455,9 +1496,45 @@ class PhotoboothApp(App):
             except OSError:
                 pass
             raise
+        try:
+            self._enqueue_framed_share(session, target)
+        except Exception as exc:
+            Logger.warning('PhotoboothApp: framed share pipeline skipped: %s', exc)
         share_state = self._build_share_state(session)
         outputs = [dict(entry) for entry in session.data.get('outputs') or []]
         return {'session_id': session.id, 'outputs': outputs, 'share_state': share_state}
+
+    def _enqueue_framed_share(self, session, framed_path):
+        """Mirror and/or enqueue only the web-sized framed JPEG for fast external sharing."""
+        sync_dir = getattr(self, 'FRAMED_SYNC_DIRECTORY', None)
+        upload_cfg = getattr(self, 'PUBLIC_UPLOAD_SETTINGS', None) or {}
+        upload_url = upload_cfg.get('upload_url')
+        outbox = getattr(self, 'delivery_outbox', None)
+        if not sync_dir and not (upload_url and outbox is not None):
+            return
+
+        from libs.photo_exports import export_web_framed_copy, session_photo_paths
+        max_edge = int(upload_cfg.get('max_edge', 1800) or 0)
+        web_path = session.output_path('collage_web.jpg')
+        export_web_framed_copy(framed_path, web_path, max_edge=max_edge, quality=85)
+
+        stem = session_photo_paths(session, str(session.directory))['framed'].name
+        if sync_dir:
+            export_web_framed_copy(web_path, Path(sync_dir) / stem, max_edge=0, quality=85)
+
+        if upload_url and outbox is not None:
+            outbox.enqueue(
+                session_id=session.id,
+                output_path=str(web_path),
+                channel='public_link',
+                link=getattr(self, 'FRAMEDAYS_SHARE_URL', None) or upload_url,
+                event_id=getattr(session, 'event_id', None),
+                payload={
+                    'filename': stem,
+                    'share_token': upload_cfg.get('share_token'),
+                    'folder': upload_cfg.get('folder'),
+                },
+            )
 
     def operator_finish_applied(self, session, result):
         """Apply a committed worker result on Kivy's clock, never in the worker."""
@@ -1563,6 +1640,12 @@ class PhotoboothApp(App):
         }
         if not getattr(self, 'SHARE', True):
             state['reason'] = self.t('qr.not_configured')
+            return state
+        framedays_url = getattr(self, 'FRAMEDAYS_SHARE_URL', None)
+        if framedays_url:
+            state['url'] = framedays_url
+            state['kind'] = 'public'
+            state['static'] = True
             return state
         try:
             from libs.sharing import classify_share_url, resolve_share_base, session_share_url
@@ -1718,13 +1801,17 @@ class PhotoboothApp(App):
                 Logger.error('PhotoboothApp: background %s failed: %s', kind, error)
                 Logger.error(tb)
             finally:
+                duration = None
                 with self._process_lock:
                     if self._process_state.get('token') == process_token:
                         self._process_state['error'] = error
                         self._process_state['traceback'] = tb
-                        self._process_state['finished_at'] = time.monotonic()
+                        finished_at = time.monotonic()
+                        self._process_state['finished_at'] = finished_at
+                        started_at = self._process_state.get('started_at')
+                        if started_at is not None:
+                            duration = finished_at - started_at
 
-                duration = time.monotonic() - self._process_state['started_at'] if self._process_state.get('token') == process_token else None
                 if error is None:
                     Logger.info('PhotoboothApp: background %s completed token=%s duration=%.2fs', kind, process_token, duration or 0)
                 else:
@@ -1732,8 +1819,9 @@ class PhotoboothApp(App):
                 self._log_runtime_snapshot(f'background_{kind}_done')
 
         process = threading.Thread(target=run_target, name=f'photobooth-{kind}-{process_token}', daemon=True)
+        with self._process_lock:
+            self.processes = [process]
         process.start()
-        self.processes = [process]
 
     def _get_process_state(self):
         with self._process_lock:
@@ -1770,7 +1858,7 @@ class PhotoboothApp(App):
             self._process_token += 1
             self._process_state['error'] = reason
             self._process_state['finished_at'] = time.monotonic()
-        self.processes = []
+            self.processes = []
 
     def trigger_shot(self, shot_idx, format_idx):
         Logger.info('PhotoboothApp: trigger_shot().')
@@ -1871,12 +1959,14 @@ class PhotoboothApp(App):
         except Exception as exc:  # a dialog failure must not hide the lock reason
             Logger.warning('PhotoboothApp: could not display already-running notice: %s', exc)
 
-    def apply_camera_settings(self, settings):
+    def apply_camera_settings(self, settings, on_complete=None):
         """Persist a validated camera selection and reopen the selected device.
 
         Never falls back to the built-in camera; failure leaves the previous config
         file semantics intact (camera_setup.save_camera_settings is atomic) and reports
-        an actionable message while authoring stays available.
+        an actionable message while authoring stays available. When ``on_complete`` is
+        supplied, the potentially slow device close/reopen runs on a background thread
+        and ``on_complete(ok, message)`` is dispatched on the UI clock.
         """
         from libs.camera_setup import save_camera_settings
         from libs.camera_settings import CameraSettings
@@ -1884,38 +1974,57 @@ class PhotoboothApp(App):
         try:
             saved = save_camera_settings(app_paths.config_path(), settings)
         except Exception as exc:
-            return False, f'Could not save camera settings: {exc}'
+            result = (False, f'Could not save camera settings: {exc}')
+            if callable(on_complete):
+                Clock.schedule_once(lambda _dt: on_complete(*result), 0)
+            return result
         try:
             self._camera_settings = CameraSettings(
                 backend=saved['backend'], model=saved['model'],
                 port=saved['port'], opencv_index=saved['opencv_index'])
             self._camera_settings_error = None
         except Exception as exc:
-            return False, f'Invalid camera selection: {exc}'
+            result = (False, f'Invalid camera selection: {exc}')
+            if callable(on_complete):
+                Clock.schedule_once(lambda _dt: on_complete(*result), 0)
+            return result
 
-        lock = getattr(self, '_device_reconnect_lock', None)
-        try:
-            if lock is not None:
-                lock.acquire()
-            old_devices = getattr(self, 'devices', None)
-            if old_devices is not None:
-                old_devices.close()
-                self.devices = None
-            self.devices = self._build_devices()
-            self._camera_init_error = None
-            status = self.get_camera_status()
-            return bool(status.get('available')), status.get('message') or 'Camera ready.'
-        except Exception as exc:
-            self.devices = None
-            self._camera_init_error = str(exc) or exc.__class__.__name__
-            Logger.error('PhotoboothApp: camera setup failed: %s', exc)
-            return False, f'Camera selected but unavailable: {exc}'
-        finally:
+        def _reopen():
+            lock = getattr(self, '_device_reconnect_lock', None)
             try:
                 if lock is not None:
-                    lock.release()
-            except Exception:
-                pass
+                    lock.acquire()
+                self._camera_init_state = 'connecting'
+                old_devices = getattr(self, 'devices', None)
+                if old_devices is not None:
+                    old_devices.close()
+                    self.devices = None
+                self.devices = self._build_devices()
+                self._camera_init_error = None
+                self._camera_init_state = 'ready'
+                status = self.get_camera_status()
+                return bool(status.get('available')), status.get('message') or 'Camera ready.'
+            except Exception as exc:
+                self.devices = None
+                self._camera_init_error = str(exc) or exc.__class__.__name__
+                self._camera_init_state = 'error'
+                Logger.error('PhotoboothApp: camera setup failed: %s', exc)
+                return False, f'Camera selected but unavailable: {exc}'
+            finally:
+                try:
+                    if lock is not None:
+                        lock.release()
+                except Exception:
+                    pass
+
+        if callable(on_complete):
+            def _worker():
+                res = _reopen()
+                Clock.schedule_once(lambda _dt: on_complete(*res), 0)
+            threading.Thread(target=_worker, name='photobooth-camera-apply', daemon=True).start()
+            return None
+
+        return _reopen()
 
     def get_active_session(self):
         session = getattr(self, '_active_session', None)
@@ -1954,7 +2063,8 @@ class PhotoboothApp(App):
                 'message': message,
             }
         try:
-            status = devices.get_diagnostic_status()
+            camera_health = getattr(devices, 'get_camera_health', None)
+            status = camera_health() if callable(camera_health) else devices.get_diagnostic_status()
         except Exception as exc:
             return {'available': False, 'message': f'Camera status unavailable: {exc}'}
         available = bool(status.get('camera_ok'))

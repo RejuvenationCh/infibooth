@@ -157,11 +157,20 @@ class OperatorHeader(BoxLayout):
         for name, button in self.nav_buttons.items():
             button.active = (name == key)
 
-    def refresh_camera(self):
-        try:
-            camera = self.app.get_camera_status() or {}
-        except Exception:
-            camera = {}
+    def on_parent(self, _instance, parent):
+        if parent is None:
+            if getattr(self, '_clock', None) is not None:
+                self._clock.cancel()
+                self._clock = None
+        elif getattr(self, '_clock', None) is None:
+            self._clock = Clock.schedule_interval(self._tick, 1.0)
+
+    def refresh_camera(self, camera=None):
+        if camera is None:
+            try:
+                camera = self.app.get_camera_status() or {}
+            except Exception:
+                camera = {}
         model = camera.get('model') or camera.get('name') or 'Camera'
         backend = camera.get('backend') or ''
         if camera.get('available'):

@@ -25,11 +25,10 @@ except ImportError:
     controls = None
     Transform = None
 
-try:
-    import cv2
-    import numpy as np
-except ImportError:
-    cv2 = None
+import importlib.util
+import numpy as np
+from libs.file_utils import cv2 as _lazy_cv2
+cv2 = _lazy_cv2 if importlib.util.find_spec('cv2') is not None else None
 
 try:
     import libs.gphoto2 as gp
@@ -209,11 +208,6 @@ class CaptureDevice:
             top = (height - new_height) // 2
             return image[top:top + new_height, :]
 
-    def cv2_imshow(self, im, size=None):
-        if size: im = im.reshape((size[1], size[0], 3))
-        im = cv2.flip(im, 0)
-        cv2.imshow('Camera', im)
-
 class PrintDevice:
     _instance = None
 
@@ -330,9 +324,11 @@ class Cv2Camera(CaptureDevice):
                     with self._preview_lock:
                         self._preview_frame = im
                         self._preview_frame_id += 1
+                else:
+                    time.sleep(1.0 / max(1, self._preview_fps))
             except Exception as e:
                 Logger.debug('Cv2Camera preview thread: %s', e)
-                time.sleep(1.0 / self._preview_fps)
+                time.sleep(1.0 / max(1, self._preview_fps))
 
     def _start_preview_thread(self):
         if self._preview_thread is not None and self._preview_thread.is_alive():
@@ -375,8 +371,16 @@ class Cv2Camera(CaptureDevice):
         # Dump to file
         FileUtils.write_image(output_name, im)
 
-        # Create small preview in background thread (non-blocking)
-        threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
+        # Create small preview in a bounded 1-worker executor (non-blocking)
+        self._submit_small_async(im, output_name)
+
+    def _submit_small_async(self, image, output_name):
+        from concurrent.futures import ThreadPoolExecutor
+        executor = getattr(self, '_small_executor', None)
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+            self._small_executor = executor
+        executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -397,12 +401,7 @@ class Cv2Camera(CaptureDevice):
     def is_healthy(self):
         if self._instance is None or not self._instance.isOpened():
             return False
-        try:
-            # grab() validates the USB stream without decoding or saving a frame.
-            with self._camera_lock:
-                return bool(self._instance.grab())
-        except Exception:
-            return False
+        return True
 
 class Gphoto2Camera(CaptureDevice):
     """One tethered camera serving both preview and capture."""
@@ -662,7 +661,7 @@ class Gphoto2Camera(CaptureDevice):
             return None
         self._start_preview_thread()
         with self._preview_lock:
-            im = (self._preview_frame.copy() if self._preview_frame is not None else None)
+            im = self._preview_frame
         if im is None:
             return None
         im = self._crop_to_aspect_ratio(im, aspect_ratio)
@@ -722,8 +721,16 @@ class Gphoto2Camera(CaptureDevice):
         # Dump to file
         FileUtils.write_image(output_name, im)
 
-        # Create small preview in background thread (non-blocking)
-        threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
+        # Create small preview in a bounded 1-worker executor (non-blocking)
+        self._submit_small_async(im, output_name)
+
+    def _submit_small_async(self, image, output_name):
+        from concurrent.futures import ThreadPoolExecutor
+        executor = getattr(self, '_small_executor', None)
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+            self._small_executor = executor
+        executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -885,8 +892,16 @@ class Picamera2Camera(CaptureDevice):
         # Dump to file
         FileUtils.write_image(output_name, im)
 
-        # Create small preview in background thread (non-blocking)
-        threading.Thread(target=self._create_small_async, args=(im, output_name), daemon=True).start()
+        # Create small preview in a bounded 1-worker executor (non-blocking)
+        self._submit_small_async(im, output_name)
+
+    def _submit_small_async(self, image, output_name):
+        from concurrent.futures import ThreadPoolExecutor
+        executor = getattr(self, '_small_executor', None)
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+            self._small_executor = executor
+        executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -1482,27 +1497,33 @@ class DeviceUtils:
             return {'ok': False, 'state': 'unavailable', 'reasons': ['unavailable']}
         return self._printer.get_status()
 
-    def get_diagnostic_status(self):
-        """Return cheap, non-invasive device health information for the kiosk UI."""
+    def get_camera_health(self):
+        """Return cheap camera-only health without invoking CUPS printer IPC."""
         preview = self._preview
         capture = self._capture
         camera_names = [type(preview).__name__]
         if capture is not preview:
             camera_names.append(type(capture).__name__)
-
-        printer_name = getattr(self._printer, '_name', None)
-        printer_status = self.get_printer_status()
         return {
             'camera_ok': bool(preview and capture and preview.is_healthy() and capture.is_healthy()),
             'camera_name': ' + '.join(camera_names),
             'backend': getattr(self, '_backend', None),
             'model': getattr(self, '_model', None),
             'port': getattr(self, '_port', None),
+        }
+
+    def get_diagnostic_status(self):
+        """Return cheap, non-invasive device health information for the kiosk UI."""
+        status = self.get_camera_health()
+        printer_name = getattr(self._printer, '_name', None)
+        printer_status = self.get_printer_status()
+        status.update({
             'printer_ok': printer_status['ok'],
             'printer_name': printer_name,
             'printer_state': printer_status['state'],
             'printer_reasons': printer_status['reasons'],
-        }
+        })
+        return status
 
     def cancel_stale_print_jobs(self, strict=False):
         if self._printer is None:

@@ -299,10 +299,7 @@ def test_existing_admin_logs_editor_and_stats_behavior_is_preserved(tmp_path):
     booth = make_booth(tmp_path)
     client = booth['client']
 
-    stats = client.get('/stats')
-    assert stats.status_code == 200
-
-    for path in ('/admin', '/admin/logs', '/admin/editor', '/api/admin/logs'):
+    for path in ('/admin', '/admin/logs', '/admin/editor', '/api/admin/logs', '/stats'):
         response = client.get(path)
         assert response.status_code == 302, path
         assert '/admin/login' in response.headers['Location'], path

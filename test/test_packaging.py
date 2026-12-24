@@ -158,7 +158,6 @@ def test_packaging_targets_operator_workspace_130():
     spec = SPEC.read_text()
     operator_modules = (
         'libs.operator_workspace',
-        'libs.operator_capture_screen',
         'libs.operator_capture',
         'libs.operator_session',
         'libs.operator_views',
@@ -188,7 +187,7 @@ def test_packaging_targets_operator_workspace_130():
 def test_spec_bundles_gphoto2_native_libraries_when_available():
     text = SPEC.read_text()
     assert "import gphoto2" in text
-    assert "includes=['libgphoto2/locale/**']" in text
+    assert "libgphoto2/locale" not in text
     for driver_dir in ('libgphoto2/camlibs', 'libgphoto2/iolibs', 'libgphoto2/vusb'):
         assert driver_dir in text, f'spec must bundle the {driver_dir} drivers'
 
@@ -293,7 +292,7 @@ def test_release_metadata_is_traceable():
     assert data['machine'] == 'arm64'
     assert data['pyinstaller_version']
     assert data['build_time_utc']
-    for dependency in ('kivy', 'numpy', 'opencv-contrib-python'):
+    for dependency in ('kivy', 'numpy', 'opencv-python-headless'):
         assert dependency in data['dependency_versions'], dependency
 
 

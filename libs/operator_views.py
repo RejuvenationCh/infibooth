@@ -1834,6 +1834,29 @@ class CameraView(BoxLayout):
             self.advanced_status.text = 'Applying camera settings is not available from the app.'
             self.advanced_status.color = ERROR_COLOR
             return False
+        def _finish(ok, message):
+            self.advanced_status.text = str(message or ('Camera ready.' if ok else 'Camera unavailable.'))
+            self.advanced_status.color = ui_v2.GREEN if ok else ERROR_COLOR
+            self.refresh()
+
+        try:
+            import inspect
+            sig = inspect.signature(callback)
+            supports_async = 'on_complete' in sig.parameters
+        except (TypeError, ValueError):
+            supports_async = False
+
+        if supports_async:
+            self.advanced_status.text = 'Saving and reconnecting camera…'
+            self.advanced_status.color = ui_v2.AMBER
+            try:
+                callback(settings, on_complete=_finish)
+            except Exception as exc:
+                self.advanced_status.text = f'Camera selection failed: {_safe_text(exc, 180)}'
+                self.advanced_status.color = ERROR_COLOR
+                return False
+            return True
+
         try:
             result = callback(settings)
         except Exception as exc:
@@ -1844,9 +1867,7 @@ class CameraView(BoxLayout):
             ok, message = bool(result[0]), result[1]
         else:
             ok, message = bool(result), 'Camera selection applied.'
-        self.advanced_status.text = str(message or ('Camera ready.' if ok else 'Camera unavailable.'))
-        self.advanced_status.color = ui_v2.GREEN if ok else ERROR_COLOR
-        self.refresh()
+        _finish(ok, message)
         return ok
 
     # -- checks ---------------------------------------------------------

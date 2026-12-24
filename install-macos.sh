@@ -265,7 +265,7 @@ main() {
     pip_install "$SCRIPT_DIR/requirements.txt" 'base Python dependencies' || return 1
 
     print_info "Verifying base Python imports (no camera is opened)..."
-    if ! "$VENV_PYTHON" -c 'import numpy, cv2, kivy, flask, qrcode, lxml, psutil'; then
+    if ! "$VENV_PYTHON" -c 'import numpy, cv2, kivy, flask, qrcode, psutil'; then
         print_error "The base Python packages were installed but cannot be imported."
         print_info "Run this installer again or inspect the pip output above."
         return 1

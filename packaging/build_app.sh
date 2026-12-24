@@ -108,8 +108,8 @@ data.update({
     'build_time_utc': datetime.now(timezone.utc).isoformat(timespec='seconds'),
     'dependency_versions': {
         name: _version
-        for name in ('kivy', 'numpy', 'opencv-contrib-python', 'flask',
-                     'pillow', 'qrcode', 'psutil', 'lxml', 'gphoto2')
+        for name in ('kivy', 'numpy', 'opencv-python-headless', 'opencv-contrib-python',
+                     'flask', 'pillow', 'qrcode', 'psutil', 'gphoto2')
         if (_version := _safe_version(name))
     },
 })
@@ -159,6 +159,9 @@ fi
 # Publish the same metadata next to the artifacts (stable + versioned names).
 cp "$METADATA" "$ROOT/dist/build-metadata.json"
 cp "$METADATA" "$ROOT/dist/InfiBooth-${VERSION}-arm64-build-metadata.json"
+
+# Remove redundant unbundled PyInstaller COLLECT directory and workpath cache.
+rm -rf "$ROOT/dist/InfiBooth" "$WORK_DIR/PhotoBooth"
 
 echo "[INFO] Built: $APP"
 file "$BINARY"

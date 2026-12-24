@@ -242,7 +242,8 @@ class Outbox:
     def _mutate(self, job_id: str, mutate) -> dict:
         with self._lock:
             index = self._index(job_id)
-            jobs = copy.deepcopy(self._jobs)
+            jobs = list(self._jobs)
+            jobs[index] = copy.deepcopy(self._jobs[index])
             mutate(jobs[index])
             self._save(jobs)
             self._jobs = jobs
@@ -325,7 +326,14 @@ class Outbox:
                 'updated_at': _iso(now),
                 'next_attempt_at': _iso(now),
             }
-            jobs = copy.deepcopy(self._jobs)
+            cutoff = now - timedelta(seconds=30 * 86400)
+            jobs = [
+                existing for existing in self._jobs
+                if not (
+                    (existing.get('state') in ('delivered', 'cancelled') or existing.get('permanent'))
+                    and _parse_iso(existing.get('updated_at') or existing['created_at']) < cutoff
+                )
+            ]
             jobs.append(job)
             self._save(jobs)
             self._jobs = jobs
@@ -387,12 +395,15 @@ class Outbox:
 
         return self._mutate(job_id, mutate)
 
-    def mark_delivered(self, job_id: str) -> dict:
+    def mark_delivered(self, job_id: str, provider_ref=None) -> dict:
         def mutate(job):
             job['updated_at'] = _iso(self._clock())
+            if provider_ref is not None:
+                job['provider_ref'] = str(provider_ref)
             if job['state'] == 'delivered':
                 return
             job['state'] = 'delivered'
+            job['last_error'] = None
             job['next_attempt_at'] = None
             job['permanent'] = False
 
@@ -556,8 +567,7 @@ class DeliveryWorker:
         state = getattr(result, 'state', 'accepted')
         provider_ref = getattr(result, 'provider_ref', None)
         if state == 'delivered':
-            self.outbox.mark_accepted(job['id'], provider_ref=provider_ref)
-            return self.outbox.mark_delivered(job['id'])
+            return self.outbox.mark_delivered(job['id'], provider_ref=provider_ref)
         return self.outbox.mark_accepted(job['id'], provider_ref=provider_ref)
 
 
@@ -722,10 +732,10 @@ class PublicLink:
             return None
 
     def available(self) -> bool:
-        return self.base_url() is not None
+        return self.base_url() is not None or self._upload_endpoint() is not None
 
     def upload_available(self) -> bool:
-        return self.available() and bool(self._text('upload_url'))
+        return self._upload_endpoint() is not None
 
     def build_link(self, session_token: str) -> str:
         base = self.base_url()
@@ -750,7 +760,14 @@ class PublicLink:
             return None
         return raw
 
-    def upload_file(self, path: str, *, object_name: str | None = None) -> str:
+    def upload_file(
+        self,
+        path: str,
+        *,
+        object_name: str | None = None,
+        share_token: str | None = None,
+        folder: str | None = None,
+    ) -> str:
         """PUT one rendered file to ``PUBLIC_UPLOAD_URL`` using the env token."""
         endpoint = self._upload_endpoint()
         if endpoint is None:
@@ -771,6 +788,10 @@ class PublicLink:
         request.add_header('Content-Type', content_type)
         request.add_header('Authorization', f'Bearer {token}')
         request.add_header('X-Photo-Filename', object_name or file_path.name)
+        if share_token:
+            request.add_header('X-Share-Token', str(share_token))
+        if folder:
+            request.add_header('X-Photo-Folder', str(folder))
         timeout = float(self._setting('timeout', 30.0) or 30.0)
         opener = self._urlopen or urllib.request.urlopen
         try:
@@ -810,7 +831,13 @@ class PublicLink:
             # configured base URL; reachability is not independently verified.
             return DeliveryResult('accepted', provider_ref=link)
 
-        self.upload_file(str(job.get('output_path') or ''))
+        payload = job.get('payload') if isinstance(job.get('payload'), dict) else {}
+        self.upload_file(
+            str(job.get('output_path') or ''),
+            object_name=payload.get('filename') or None,
+            share_token=payload.get('share_token') or None,
+            folder=payload.get('folder') or None,
+        )
         return DeliveryResult('delivered', provider_ref=link)
 
 

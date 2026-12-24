@@ -2312,18 +2312,18 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._preview_manager.set_dispatcher(self._dispatch_preview_result)
 
     def _preview_worker(self, snapshot, image_paths, include_foreground):
-        canvas = self.model.render_document_snapshot(
-            snapshot, image_paths, include_foreground=include_foreground,
-            preview_guard=True)
-        ok, encoded = cv2.imencode('.png', canvas)
-        if not ok:
-            raise LayoutEditorError('Could not encode the preview image')
-        try:
-            tiles = build_layer_tiles(snapshot, image_paths, include_foreground)
-        except Exception as exc:
-            screens.Logger.warning(f'LayoutEditorScreen: Live cache unavailable: {exc}')
-            tiles = None
-        return {'png': encoded.tobytes(), 'tiles': tiles}
+        page = getattr(snapshot, 'page', None)
+        if page is not None and int(page.width) * int(page.height) > PREVIEW_MAX_PIXELS:
+            raise LayoutEditorError(
+                f'Page is too large for an interactive preview '
+                f'({page.width}x{page.height}); reduce the dimensions or save and '
+                f'render from the booth.')
+        from libs.editor_live_preview import render_document_with_tiles
+        canvas, tiles = render_document_with_tiles(
+            snapshot, image_paths, include_foreground=include_foreground)
+        h, w = canvas.shape[:2]
+        raw_bgr = canvas.tobytes() if not canvas.flags['C_CONTIGUOUS'] else memoryview(canvas)
+        return {'bgr': bytes(raw_bgr), 'size': (w, h), 'tiles': tiles}
 
     def _set_preview_tiles(self, tiles):
         try:
@@ -2349,10 +2349,19 @@ class LayoutEditorScreen(screens.ColorScreen):
             self.set_status('Preview unavailable', error=True)
             return
         tiles = result.get('tiles') if isinstance(result, dict) else None
-        result = result['png'] if isinstance(result, dict) else result
-        self._preview_png = result
         try:
-            texture = CoreImage(io.BytesIO(result), ext='png').texture
+            if isinstance(result, dict) and 'bgr' in result:
+                w, h = result['size']
+                texture = getattr(self, '_preview_texture', None)
+                if texture is None or texture.size != (w, h):
+                    texture = Texture.create(size=(w, h), colorfmt='bgr')
+                    texture.flip_vertical()
+                    self._preview_texture = texture
+                texture.blit_buffer(result['bgr'], colorfmt='bgr', bufferfmt='ubyte')
+            else:
+                png_bytes = result['png'] if isinstance(result, dict) else result
+                self._preview_png = png_bytes
+                texture = CoreImage(io.BytesIO(png_bytes), ext='png').texture
         except Exception as exc:
             self.set_status(f'Preview texture failed: {exc}', error=True)
             return
@@ -2547,10 +2556,17 @@ class LayoutEditorScreen(screens.ColorScreen):
         Clock.schedule_once(self._force_layout, 0)
         Clock.schedule_once(self._sync_scroll_layout, 0)
         self._check_recovery_prompts()
+        if getattr(self, '_recovery_clock', None) is None:
+            self._recovery_clock = Clock.schedule_interval(
+                lambda _dt: self.model.tick_recovery(), 1.0
+            )
         self.schedule_preview()
 
     def on_exit(self, kwargs={}):
         screens.Logger.info('LayoutEditorScreen: on_exit().')
+        if getattr(self, '_recovery_clock', None) is not None:
+            self._recovery_clock.cancel()
+            self._recovery_clock = None
         self.shift_pressed = False
         self.space_pressed = False
         self._last_layer_click = (None, 0.0)

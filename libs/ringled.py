@@ -35,7 +35,7 @@ class WS2812:
 
     def get(self, pixel=-1):
         if pixel < 0: return self._pixels
-        return self._pixels(pixel)
+        return self._pixels[pixel]
 
 class RingLed:
     def __init__(self, num_pixels=12):
