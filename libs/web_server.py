@@ -14,11 +14,19 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from flask import Flask, Response, jsonify, request, send_file, render_template, redirect, session
-from werkzeug.serving import make_server
+from werkzeug.serving import WSGIRequestHandler, make_server
 from kivy.logger import Logger
 from libs import app_paths
 from libs.config import DEFAULT_STARTSCREEN_BACKGROUND_IMAGE, Config
 from libs.i18n import I18n
+
+class GuestSafeRequestHandler(WSGIRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if self.path.startswith('/s/'):
+            self.log('info', '"%s /s/[redacted]" %s %s', self.command, code, size)
+        else:
+            super().log_request(code, size)
+
 
 class WebServer:
     """Flask web server for photo gallery with captive portal."""
@@ -233,6 +241,14 @@ class WebServer:
             static_url_path='/web-assets',
         )
         self.app.secret_key = os.urandom(32)
+
+        @self.app.after_request
+        def protect_guest_links(response):
+            if request.path.startswith('/s/'):
+                response.headers['Referrer-Policy'] = 'no-referrer'
+                response.headers['Cache-Control'] = 'no-store, private'
+            return response
+
         self.app.config.update(
             SESSION_COOKIE_HTTPONLY=True,
             SESSION_COOKIE_SAMESITE='Lax',
@@ -1292,7 +1308,9 @@ class WebServer:
         abandoned = (self._session_status(session) == 'abandoned' or share_revoked
                      or not sharing_allowed(session))
         try:
-            output = None if abandoned else self._session_rendered_output(session)
+            output = None
+            if not abandoned and self._session_status(session) == 'completed':
+                output = self._session_rendered_output(session)
         except ValueError:
             # A manifest path that escapes the session directory is a 404.
             return self._unknown_guest_resolution()
@@ -2953,7 +2971,8 @@ class WebServer:
             def run_server():
                 try:
                     Logger.info(f'WebServer: Starting on {self.host}:{self.port}')
-                    self.server = make_server(self.host, self.port, self.app, threaded=True)
+                    self.server = make_server(self.host, self.port, self.app, threaded=True,
+                                              request_handler=GuestSafeRequestHandler)
                     startup_event.set()
                     self.server.serve_forever()
                 except BaseException as e:

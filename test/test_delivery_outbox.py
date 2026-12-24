@@ -974,6 +974,16 @@ def test_public_link_upload_puts_photo_with_env_token(tmp_path, monkeypatch):
     assert output.read_bytes() == b'jpeg-bytes'
 
 
+def test_upload_accepted_is_not_delivered(tmp_path, monkeypatch):
+    monkeypatch.setenv('BOOTH_UPLOAD_TOKEN', 'upload-secret')
+    install_fake_urlopen(monkeypatch, response=FakeResponse(202))
+    output = tmp_path / 'collage.jpg'
+    output.write_bytes(b'jpeg')
+    result = PublicLink(public_link_settings()).deliver(
+        email_job(output, channel='public_link', session_token='t' * 24))
+    assert result.state == 'accepted'
+
+
 def test_public_link_upload_requires_token_from_env(tmp_path, monkeypatch):
     monkeypatch.delenv('BOOTH_UPLOAD_TOKEN', raising=False)
     calls = install_fake_urlopen(monkeypatch)
@@ -997,6 +1007,7 @@ def test_public_link_upload_requires_token_from_env(tmp_path, monkeypatch):
         (urllib.error.HTTPError('https://upload.example.com/photos', 503, 'unavailable', {}, None), False, False),
         (urllib.error.URLError(TimeoutError('timed out')), False, True),
         (TimeoutError('timed out'), False, True),
+        (ConnectionResetError('reset after send'), False, True),
         (urllib.error.URLError(ConnectionRefusedError('refused')), False, False),
     ],
 )

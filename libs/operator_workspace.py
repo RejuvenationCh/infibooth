@@ -1161,8 +1161,17 @@ class CaptureWorkspaceView(BoxLayout):
             return
         template = self._frames[index]
         captures = self._frame_required_captures() or 0
+        session = getattr(self.app, '_active_session', None)
+        if session is not None and session.layout_path() is not None:
+            from libs.template_collage import TemplateCollage
+            frozen_path = str(session.layout_path())
+            if getattr(self, '_proof_layout_path', None) != frozen_path:
+                self._proof_layout = TemplateCollage(frozen_path)
+                self._proof_layout_path = frozen_path
+            template = self._proof_layout
+            captures = template.get_capture_count()
         paths = self._selection_paths()
-        key = (template.get_filename(), tuple(paths[:captures]))
+        key = (getattr(template, '_template_path', template.get_filename()), tuple(paths[:captures]))
         if getattr(self, '_proof_key', None) == key and self.proof_image.source:
             selected = snapshot.get('selected_source')
             self.proof_overlay.set_slots(self._proof_slot_cache, selected)

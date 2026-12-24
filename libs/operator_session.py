@@ -244,7 +244,8 @@ def interrupted_sessions(store):
         if session.status != 'active':
             continue
         captures = session.data['captures']
-        registered = {entry[key] for entry in captures for key in ('original', 'working')}
+        registered = {entry[key] for entry in captures for key in ('original', 'working')
+                      if entry.get(key)}
         registered.update(entry['path'] for entry in session.data['outputs'])
         files = [path for folder in ('originals', 'working', 'outputs')
                  for path in (session.directory / folder).glob('*') if path.is_file()]

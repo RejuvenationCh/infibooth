@@ -7,6 +7,8 @@ phone download remain hardware checks.
 """
 import hashlib
 import os
+import threading
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -148,6 +150,36 @@ def _raw_photo_count(session):
 def _sha256(path):
     with open(path, 'rb') as handle:
         return hashlib.sha256(handle.read()).hexdigest()
+
+
+def test_resume_after_restart_continues_at_next_source(tmp_path, monkeypatch):
+    from libs.operator_session import interrupted_sessions
+    from libs.operator_capture import OperatorCaptureController
+    from test_operator_capture import FakeClock
+    app, formats = build_app(tmp_path, monkeypatch)
+    monkeypatch.setenv('PHOTOBOOTH_DATA_ROOT', str(tmp_path))
+    monkeypatch.setattr(photoboothapp.app_paths, 'templates_dir', lambda: Path('templates'))
+    app.processes = []
+    app._process_lock = threading.Lock()
+    app._last_operator_capture = {}
+    app._process_state = {}
+    app.get_camera_status = lambda: {'available': True}
+    index = next(i for i, fmt in enumerate(formats) if fmt.get_filename() == 'strip.json')
+    session = app.operator_begin_session(index)
+    app.operator_capture(session, 0)
+    app._active_session = None
+    app.session_store = SessionStore(app.EVENTS_DIRECTORY)
+    app.interrupted_sessions = interrupted_sessions(app.session_store)
+    monkeypatch.setenv('PHOTOBOOTH_RESUME_SESSION', session.id)
+    clock = FakeClock()
+    controller = OperatorCaptureController(app, clock)
+    controller.begin(index, mode='manual')
+    assert controller.session.id == session.id
+    assert controller.session.source_selection == [0]
+    controller.capture_next()
+    clock.advance(0.2)
+    assert controller.session.source_selection == [0, 1]
+    assert len(app.devices.capture_calls) == 2
 
 
 def test_full_mock_release_flow(tmp_path, monkeypatch):

@@ -47,6 +47,22 @@ def tree_bytes(root):
             for path in root.rglob('*') if path.is_file()}
 
 
+def test_archive_gallery_requires_delivered_job_for_that_session(history, tmp_path):
+    from libs.delivery import Outbox
+    from libs.operator_sharing import selected_session_share_status
+    app, records, _ = history
+    app.FRAMEDAYS_SHARE_URL = 'https://example.test/album'
+    app.delivery_outbox = Outbox(tmp_path / 'outbox.json')
+    session = records[0]
+    job = app.delivery_outbox.enqueue(
+        'public_link', session.id, str(session.output_path('collage_web.jpg')),
+        link=app.FRAMEDAYS_SHARE_URL, event_id=session.event_id)
+    assert not selected_session_share_status(app, session)['available']
+    app.delivery_outbox.mark_delivered(job['id'])
+    assert selected_session_share_status(app, session)['url'] == app.FRAMEDAYS_SHARE_URL
+    assert not selected_session_share_status(app, records[1])['available']
+
+
 def test_selected_session_uses_saved_authorized_token_without_writes(history, tmp_path):
     from libs.operator_sharing import selected_session_share_status
 

@@ -230,6 +230,7 @@ class Cv2Camera(CaptureDevice):
         self._preview_thread = None
         self._preview_stop = True
         self._preview_fps = 30
+        self._close_requested = False
         self._preview_size = (1920, 1080)
         self._negotiated_frame_size = self._preview_size
         self._negotiated_fps = self._preview_fps
@@ -327,6 +328,8 @@ class Cv2Camera(CaptureDevice):
                 time.sleep(1.0 / max(1, self._preview_fps))
 
     def _start_preview_thread(self):
+        if self._close_requested:
+            return
         if self._preview_thread is not None and self._preview_thread.is_alive():
             return
         self._preview_stop = False
@@ -387,12 +390,18 @@ class Cv2Camera(CaptureDevice):
             Logger.error(f'Error creating small preview: {e}')
 
     def close(self):
+        self._close_requested = True
         self._preview_stop = True
         if self._preview_thread is not None and self._preview_thread.is_alive():
             self._preview_thread.join(timeout=1)
-        if self._instance is not None:
-            self._instance.release()
-            self._instance = None
+        if not self._camera_lock.acquire(timeout=1):
+            raise CameraReleaseError('Webcam read still running. Restart the booth before reconnecting.')
+        try:
+            if self._instance is not None:
+                self._instance.release()
+                self._instance = None
+        finally:
+            self._camera_lock.release()
 
     def is_healthy(self):
         if self._instance is None or not self._instance.isOpened():
@@ -437,6 +446,8 @@ class Gphoto2Camera(CaptureDevice):
                 'gPhoto2 support is unavailable: libs.gphoto2 could not be imported.')
         try:
             self._instance = gp.camera(model=model, port=port)
+        except CameraReleaseError:
+            raise
         except gp.GPhoto2DependencyError as exc:
             raise CameraBackendError(f'gPhoto2 support is unavailable: {exc}') from exc
         except gp.libgphoto2error as exc:
@@ -725,6 +736,9 @@ class Gphoto2Camera(CaptureDevice):
                 flash()
             try:
                 native_file = self._instance.capture_image()
+            except Exception:
+                self._preview_unhealthy = True
+                raise
             finally:
                 if flash:
                     flash(stop=True)
@@ -739,7 +753,11 @@ class Gphoto2Camera(CaptureDevice):
         # Owned bytes: the native file can no longer be touched after this.
         self._preview_failures = 0
         self._preview_unhealthy = False
-        data = native_file.get_data()
+        try:
+            data = native_file.get_data()
+        except Exception:
+            self._preview_unhealthy = True
+            raise
         if self._closed or self._close_requested or generation != self._state_generation:
             raise CameraBackendError(
                 'Camera was closed or replaced during capture; the late still was discarded.')
@@ -747,6 +765,15 @@ class Gphoto2Camera(CaptureDevice):
         self.capabilities['jpeg'] = False
         if not data.startswith(b'\xff\xd8') or b'\xff\xd9' not in data:
             raise CameraBackendError(_RAW_TRANSFER_HINT)
+        from io import BytesIO
+        from PIL import Image
+        try:
+            with Image.open(BytesIO(data)) as still:
+                if still.format != 'JPEG' or still.width * still.height > 100_000_000:
+                    raise CameraBackendError(_RAW_TRANSFER_HINT)
+                still.load()
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise CameraBackendError('Camera JPEG is incomplete or unreadable. Check USB and retry.') from exc
         im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
         if im is None:
             raise CameraBackendError(
@@ -1218,6 +1245,9 @@ class DeviceUtils:
                 if (model is None or camera_model_matches(model, candidate_model))
                 and (port is None or candidate_port == port)
             ]
+            if settings.serial:
+                matches.extend((name, address) for name, address in candidates
+                               if (name, address) not in matches and camera_model_matches(model, name))
             if not matches:
                 # A saved USB port is only a hint: macOS can re-enumerate the same
                 # camera under a new port after a replug, restart or PTP reset. Never
@@ -1245,11 +1275,11 @@ class DeviceUtils:
                         'current port/model; the built-in webcam is not used when a '
                         'tethered camera is selected.')
             exact = [(name, address) for name, address in matches if name == model]
-            if exact:
+            if exact and not settings.serial:
                 matches = exact
             models = {normalize_model_name(candidate_model)
                       for candidate_model, _ in matches}
-            if len(matches) > 1 and len(models) > 1:
+            if len(matches) > 1 and len(models) > 1 and not settings.serial:
                 ports = ', '.join(candidate_port for _, candidate_port in matches)
                 raise CameraBackendError(
                     f'Multiple cameras match MODEL={model!r}: {ports}. '

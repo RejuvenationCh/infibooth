@@ -391,8 +391,9 @@ class camera:
             return
         try:
             native.exit()
-        except Exception:
-            pass
+        except Exception as exc:
+            from libs.device_utils import CameraReleaseError
+            raise CameraReleaseError('Camera initialization cleanup failed. Restart the booth.') from exc
         finally:
             self._selection_keepalive = None
 

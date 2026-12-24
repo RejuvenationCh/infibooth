@@ -77,6 +77,7 @@ def _serialize_camera_section(settings):
         f'MODEL = {_format_value(settings.model)}\n',
         '# Optional libgphoto2 USB port. Leave empty: a replugged camera may appear on a new port.\n',
         f'PORT = {_format_value(settings.port)}\n',
+        f'SERIAL = {_format_value(settings.serial)}\n',
         '# OpenCV/AVFoundation device index for explicit webcam mode (-1 = automatic).\n',
         f'OPENCV_INDEX = {int(settings.opencv_index)}\n',
     ]
@@ -98,12 +99,11 @@ def save_camera_settings(config_path, settings):
     The original file is left untouched on any validation/write failure. The returned
     dict is the normalized selection that should be applied at runtime.
     """
-    settings = validate_setup_values(
-        settings.backend, settings.model, settings.port, settings.opencv_index)
+    settings = validate_camera_settings(settings)
     path = Path(config_path)
     try:
         original = path.read_text(encoding='utf-8')
-    except OSError:
+    except FileNotFoundError:
         original = ''
     lines = original.splitlines(keepends=True)
     start, end = _camera_section_bounds(lines)
@@ -116,8 +116,11 @@ def save_camera_settings(config_path, settings):
     else:
         for line in lines[start + 1:end]:
             key, separator, _ = line.partition('=')
-            if separator and key.strip().upper() not in CAMERA_FIELDS:
-                replacement.append(line.rstrip('\r\n') + '\n')
+            if separator and key.strip().upper() not in (*CAMERA_FIELDS, 'SERIAL'):
+                if key.strip().upper() == 'CAPTURE_ONLY' and settings.backend == 'opencv':
+                    replacement.append('CAPTURE_ONLY = False\n')
+                else:
+                    replacement.append(line.rstrip('\r\n') + '\n')
         lines = lines[:start] + replacement + lines[end:]
     new_text = ''.join(lines)
     path.parent.mkdir(parents=True, exist_ok=True)

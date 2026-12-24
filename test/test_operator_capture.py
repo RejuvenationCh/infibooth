@@ -830,6 +830,10 @@ def test_cancel_stuck_native_operation_requires_restart(controller):
     assert state['phase'] == 'cancelling'
     assert 'restart' in (state['error'] or '').lower()
     assert controller.session is not None
+    app.complete_capture()
+    clock.advance(0.2)
+    assert controller.phase == 'idle'
+    assert app.cancel_calls == 1
 
 
 def test_close_cancels_pending_clock_work(controller):

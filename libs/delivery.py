@@ -817,12 +817,12 @@ class PublicLink:
             if isinstance(exc.reason, TimeoutError):
                 raise DeliveryError('public upload timed out', uncertain=True) from exc
             raise DeliveryError(f'public upload unreachable: {exc.reason}', permanent=False) from exc
-        except (TimeoutError, socket.timeout) as exc:
-            raise DeliveryError(f'public upload timed out: {exc}', uncertain=True) from exc
+        except (TimeoutError, socket.timeout, ConnectionResetError, BrokenPipeError) as exc:
+            raise DeliveryError('public upload outcome is uncertain', uncertain=True) from exc
 
         if status is None or not 200 <= int(status) < 300:
             raise DeliveryError(f'public upload failed ({status})', permanent=False)
-        return endpoint
+        return None if int(status) == 202 else endpoint
 
     def deliver(self, job: dict) -> DeliveryResult:
         if not self.available():
@@ -841,13 +841,13 @@ class PublicLink:
             return DeliveryResult('accepted', provider_ref=link)
 
         payload = job.get('payload') if isinstance(job.get('payload'), dict) else {}
-        self.upload_file(
+        uploaded = self.upload_file(
             str(job.get('output_path') or ''),
             object_name=payload.get('filename') or None,
             share_token=payload.get('share_token') or None,
             folder=payload.get('folder') or None,
         )
-        return DeliveryResult('delivered', provider_ref=link)
+        return DeliveryResult('delivered' if uploaded else 'accepted', provider_ref=link)
 
 
 # ---------------------------------------------------------------------------

@@ -451,6 +451,19 @@ def test_serial_and_writable_controls_use_actual_widgets(lifecycle):
     assert lifecycle.closed == 1
 
 
+def test_capture_only_disconnection_invalidates_camera(lifecycle, tmp_path):
+    camera = device_utils.Gphoto2Camera(capture_only=True)
+    def disconnected():
+        raise OSError('USB disconnected')
+    lifecycle.capture_image = disconnected
+    try:
+        with pytest.raises(OSError, match='disconnected'):
+            camera.capture(str(tmp_path / 'capture.jpg'))
+        assert not camera.is_healthy()
+    finally:
+        camera.close()
+
+
 def test_truncated_jpeg_never_becomes_an_original(lifecycle, tmp_path):
     lifecycle.jpeg_bytes = lifecycle.jpeg_bytes[:-2]
     camera = _camera(lifecycle)

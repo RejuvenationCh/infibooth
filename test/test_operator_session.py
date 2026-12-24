@@ -299,6 +299,14 @@ def test_freeze_rejects_invalid_template_json(tmp_path):
         operator_session.freeze_layout_for_session(session, templates / 'missing.json')
 
 
+def test_inventory_accepts_legacy_original_without_working_key(tmp_path):
+    store, event, session = make_operator_session(tmp_path)
+    original, _ = capture(session, 0, 0)
+    session.data['captures'][0].pop('working')
+    session.save()
+    assert operator_session.interrupted_sessions(store)[session.id]['status'] == 'incomplete'
+
+
 def test_restart_inventory_preserves_orphans_and_recovers_selected_takes(tmp_path):
     store, event, session = make_operator_session(tmp_path)
     template = write_template(tmp_path, 'six.json', v3_layout([0, 1]))
@@ -342,6 +350,18 @@ def test_atomic_registration_preserves_prior_take_on_manifest_failure(tmp_path, 
     assert session.source_selection == [0]
     assert store.get(event['id'], session.id).source_selection == [0]
     assert next_original.is_file()
+
+
+def test_off_page_photo_cannot_be_published(tmp_path):
+    _, _, session = make_operator_session(tmp_path)
+    data = v3_layout([0])
+    data['layers'][0]['x'] = 900
+    operator_session.freeze_layout_for_session(session, write_template(tmp_path, 'six.json', data))
+    _, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(working), np.full((80, 80, 3), 77, np.uint8))
+    session.set_source_selection(0, 0)
+    with pytest.raises(operator_session.FrozenLayoutError, match='outside'):
+        operator_session.render_frozen_collage(session, session.output_path('collage.jpg'))
 
 
 def test_corrupt_working_jpeg_blocks_publication_until_repaired(tmp_path):

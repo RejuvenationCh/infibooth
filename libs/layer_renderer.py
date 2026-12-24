@@ -751,6 +751,10 @@ def render_document(document, capture_paths, *, proof=True):
             else:
                 left, top = x, y
 
+            if layer_type == 'photo' and (left >= page_width or top >= page_height
+                    or left + alpha.shape[1] <= 0 or top + alpha.shape[0] <= 0):
+                _warn(warnings, f'Photo layer {label} is outside the page')
+                continue
             _composite(canvas, premultiplied, alpha, left, top)
         except RuntimeError:
             raise

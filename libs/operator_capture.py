@@ -805,7 +805,6 @@ class OperatorCaptureController:
                     'The camera operation did not settle; restart the booth before '
                     'capturing again. The session and original photos are preserved.'
                 )
-                return
             self._schedule_poll(self.CAPTURE_POLL_INTERVAL, self._poll_cancel)
             return
         self._finish_cancel()

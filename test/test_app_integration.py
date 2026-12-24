@@ -101,6 +101,19 @@ def test_share_state_returns_last_computed_state():
     assert app.get_share_state()['kind'] == 'local'
 
 
+def test_failed_construction_latches_restart(monkeypatch):
+    calls = []
+    def fail(**kwargs):
+        calls.append(True)
+        raise photoboothapp.CameraReleaseError('unsafe release')
+    monkeypatch.setattr(photoboothapp, 'DeviceUtils', fail)
+    app = make_app(PRINTER=None, CALIBRATION=None, _dslr_liveview_params={}, _dslr_capture_params={})
+    for _ in range(2):
+        with pytest.raises(photoboothapp.CameraReleaseError):
+            app._build_devices()
+    assert calls == [True]
+
+
 def test_build_devices_forwards_camera_settings(monkeypatch):
     sentinel = object()
     captured = {}
@@ -316,6 +329,24 @@ def test_stale_capture_generation_never_reaches_camera(tmp_path):
     assert app.devices.captured == {}
 
 
+def test_same_second_legacy_saves_keep_both_collages(tmp_path, monkeypatch):
+    from datetime import datetime
+    from PIL import Image
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 24, 10, 0, 0)
+    monkeypatch.setattr(photoboothapp, 'datetime', FixedTime)
+    app = _session_app(tmp_path, FakeSessionStore(), save_directory=str(tmp_path / 'save'),
+                       stats_store=FakeStats())
+    for value in (10, 200):
+        Image.new('L', (16, 16), value).save(os.path.join(app.tmp_directory, 'collage.jpg'))
+        app.save_collage()
+    from pathlib import Path
+    files = sorted(Path(app.save_directory).glob('*/collage.jpg'))
+    assert [Image.open(path).getpixel((0, 0)) for path in files] == [10, 200]
+
+
 def test_save_collage_completes_session_and_builds_local_share(tmp_path, monkeypatch):
     fake_sharing_module(monkeypatch, 'http://192.168.1.25:5050', 'local')
     guest_access = FakeGuestAccess()
@@ -338,8 +369,8 @@ def test_save_collage_completes_session_and_builds_local_share(tmp_path, monkeyp
     os.makedirs(app.save_directory)
     tmp_session = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
     os.makedirs(tmp_session)
-    with open(os.path.join(tmp_session, 'collage.jpg'), 'wb') as handle:
-        handle.write(b'collage-bytes')
+    from PIL import Image
+    Image.new('RGB', (16, 16)).save(os.path.join(tmp_session, 'collage.jpg'))
     with open(os.path.join(tmp_session, 'capture-0.jpg'), 'wb') as handle:
         handle.write(b'capture-bytes')
     app._session_tmp_directory = tmp_session
@@ -379,8 +410,8 @@ def test_save_collage_without_usable_lan_reports_unconfigured(tmp_path, monkeypa
     os.makedirs(app.save_directory)
     tmp_session = os.path.join(app.tmp_directory, 'session_aaaaaaaa')
     os.makedirs(tmp_session)
-    with open(os.path.join(tmp_session, 'collage.jpg'), 'wb') as handle:
-        handle.write(b'collage-bytes')
+    from PIL import Image
+    Image.new('RGB', (16, 16)).save(os.path.join(tmp_session, 'collage.jpg'))
     app._session_tmp_directory = tmp_session
 
     app.save_collage()
