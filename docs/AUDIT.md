@@ -1,6 +1,7 @@
 # Reliability audit · 24 December 2026
 
-**Disposition**  
+## Disposition
+
 Local test candidate. Production acceptance requires physical camera and
 venue checks. The ad-hoc signature passes local integrity verification.
 Gatekeeper rejected the build. Distribution requires Developer ID signing
