@@ -68,8 +68,12 @@ def render_document_with_tiles(document, capture_paths, include_foreground=True,
 
             premultiplied, alpha = tile
             if collect_tiles:
-                tw, th, rgba_bytes = _tile_to_rgba_bytes(premultiplied, alpha, opacity)
-                tiles.append((renderer._attr(layer, 'id'), tw, th, rgba_bytes))
+                try:
+                    tw, th, rgba_bytes = _tile_to_rgba_bytes(premultiplied, alpha, opacity)
+                    tiles.append((renderer._attr(layer, 'id'), tw, th, rgba_bytes))
+                except MemoryError:
+                    tiles = None
+                    collect_tiles = False
 
             if opacity < 1.0:
                 alpha = alpha.astype(np.float32, copy=True) * opacity

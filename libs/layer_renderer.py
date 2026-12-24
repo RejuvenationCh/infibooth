@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import math
 import os
 import threading
@@ -57,7 +58,10 @@ except Exception:  # pragma: no cover - Python 3 always has it
 MAX_PAGE_DIMENSION = 10000
 MAX_TEXT_LENGTH = 4000
 MAX_LAYER_DIMENSION = 20000
-MAX_LAYER_PIXELS = 64_000_000  # defensive cap before allocating a layer tile
+MAX_PAGE_PIXELS = 32_000_000
+MAX_LAYER_PIXELS = 24_000_000
+MAX_IMAGE_PIXELS = 64_000_000
+MAX_CACHE_BYTES = 512 * 1024**2
 
 DEFAULT_FONT = 'Montserrat'
 DEFAULT_FONT_SIZE = 48.0
@@ -164,6 +168,8 @@ def _page_size(document):
             f'layout page {width}x{height} exceeds the supported maximum '
             f'{MAX_PAGE_DIMENSION} px'
         )
+    if width * height > MAX_PAGE_PIXELS:
+        raise ValueError(f'Layout exceeds the {MAX_PAGE_PIXELS} pixel page limit')
     return width, height
 
 
@@ -292,9 +298,20 @@ def _resolve_asset_bytes(document, asset_id, warnings, label):
         return None
 
 
-def _decode_bgra(data):
+def check_image_size(image, cache=None, channels=3):
+    pixels = image.width * image.height
+    if pixels > MAX_IMAGE_PIXELS:
+        raise ValueError(f'Image exceeds the {MAX_IMAGE_PIXELS} pixel limit')
+    used = sum(item.nbytes for item in (cache or {}).values() if item is not None)
+    if used + pixels * channels > MAX_CACHE_BYTES:
+        raise ValueError('Decoded images exceed the render cache budget')
+
+
+def _decode_bgra(data, cache=None):
     if not isinstance(data, (bytes, bytearray)) or not data:
         return None
+    with Image.open(io.BytesIO(data)) as header:
+        check_image_size(header, cache, channels=8)
     buffer = np.frombuffer(bytes(data), np.uint8)
     image = cv2.imdecode(buffer, cv2.IMREAD_UNCHANGED)
     if image is None:
@@ -324,6 +341,12 @@ def _load_capture(path, cache, warnings, label):
         return None
     if key in cache:
         return cache[key]
+    try:
+        with Image.open(key) as header:
+            check_image_size(header, cache)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        _warn(warnings, f'Photo layer {label}: capture file could not be read: {exc}')
+        return None
     image = cv2.imread(key, cv2.IMREAD_COLOR)
     cache[key] = image
     if image is None:
@@ -406,7 +429,11 @@ def _image_tile(layer, document, box, warnings, label, asset_cache=None):
         if data is None:
             _warn(warnings, f'Image layer {label}: asset {asset_id!r} is missing or unreadable; layer skipped')
             return None
-        bgra = _decode_bgra(data)
+        try:
+            bgra = _decode_bgra(data, asset_cache)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            _warn(warnings, f'Image layer {label}: asset is not a decodable image: {exc}')
+            return None
         if asset_cache is not None:
             asset_cache[asset_id] = bgra
     if bgra is None:
@@ -594,6 +621,13 @@ def _text_tile(layer, box, warnings, label):
 
 def _rotate_tile(premultiplied, alpha, angle_degrees):
     """Rotate a premultiplied tile clockwise with Pillow, expanding the bounds."""
+    height, width = alpha.shape
+    angle = math.radians(angle_degrees)
+    sine, cosine = abs(math.sin(angle)), abs(math.cos(angle))
+    rotated_width = math.ceil(width * cosine + height * sine)
+    rotated_height = math.ceil(height * cosine + width * sine)
+    if rotated_width * rotated_height > MAX_LAYER_PIXELS:
+        raise ValueError('Rotated tile exceeds the pixel limit')
     rgb_u8 = np.clip(np.rint(premultiplied), 0.0, 255.0).astype(np.uint8)
     alpha_u8 = np.clip(np.rint(alpha * 255.0), 0.0, 255.0).astype(np.uint8)
     packed = np.dstack([rgb_u8[:, :, 0], rgb_u8[:, :, 1], rgb_u8[:, :, 2], alpha_u8])

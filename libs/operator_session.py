@@ -232,6 +232,7 @@ def load_frozen_layout(session):
 def interrupted_sessions(store):
     """Inventory unfinished sessions without promoting unregistered files."""
     from PIL import Image
+    from libs.layer_renderer import check_image_size
 
     records = {}
     for manifest in store.root.glob('*/sessions/*/session.json'):
@@ -262,6 +263,7 @@ def interrupted_sessions(store):
                     raise FrozenLayoutError('Missing original')
             for path in session.selection_paths():
                 with Image.open(path) as image:
+                    check_image_size(image)
                     image.load()
             record['status'] = 'finalizable' if len(session.source_selection) == required else 'resumable'
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
@@ -300,12 +302,14 @@ def render_frozen_collage(session, output_path, for_print=True):
     from libs.template_collage import TemplateCollage
 
     from PIL import Image
+    from libs.layer_renderer import check_image_size
 
     load_frozen_layout(session)
     collage = TemplateCollage(str(layout_path))
     try:
         for path in selection_paths:
             with Image.open(path) as image:
+                check_image_size(image)
                 image.load()
         collage.assemble(selection_paths, output_path=str(output),
                          for_print=bool(for_print), strict=True)
@@ -313,7 +317,7 @@ def render_frozen_collage(session, output_path, for_print=True):
             image.load()
             if image.size != (collage._page_width, collage._page_height):
                 raise ValueError('unexpected output dimensions')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise FrozenLayoutError(f'Cannot render selected capture or layout: {exc}') from exc
     if not output.is_file():
         raise FrozenLayoutError('Collage renderer did not produce an output file')

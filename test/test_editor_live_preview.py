@@ -123,15 +123,18 @@ print('MIDDLE_CLICK_OK')
 @pytest.mark.skipif(os.environ.get('PHOTOBOOTH_KIVY_WIDGET_TESTS') != '1', reason='native widgets')
 def test_optional_tile_failure_preserves_full_preview(monkeypatch):
     from test_layout_editor_kivy import FakeApp, _readonly_tmp, _screen_with_photo
-    from libs import layout_editor
+    from libs import editor_live_preview
     root, templates = _readonly_tmp(monkeypatch)
     screen = _screen_with_photo(FakeApp(root, templates), templates)
     def failed_cache(*_args, **_kwargs):
         raise MemoryError('injected optional cache allocation failure')
-    monkeypatch.setattr(layout_editor, 'build_layer_tiles', failed_cache)
+    monkeypatch.setattr(editor_live_preview, '_tile_to_rgba_bytes', failed_cache)
     try:
-        result = screen._preview_worker(screen.model.snapshot_document(), [], True)
-        assert result['png']
+        from PIL import Image
+        capture = templates / 'capture.jpg'
+        Image.new('RGB', (80, 80), 'red').save(capture)
+        result = screen._preview_worker(screen.model.snapshot_document(), [str(capture)], True)
+        assert result['bgr']
         assert result['tiles'] is None
     finally:
         screen.on_exit()

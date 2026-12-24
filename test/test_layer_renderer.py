@@ -165,6 +165,22 @@ def capture_path(tmp_path):
 # Page geometry, empty documents, BGR conventions
 # ---------------------------------------------------------------------------
 
+def test_page_budget_rejects_before_allocating(monkeypatch):
+    monkeypatch.setattr(layer_renderer.np, 'full', lambda *a, **kw: pytest.fail('allocated'))
+    with pytest.raises(ValueError, match='pixel'):
+        render_document(make_document([], width=10000, height=10000), [])
+
+
+def test_compressed_image_budget_checked_before_decode(tmp_path, monkeypatch):
+    from PIL import Image
+    path = tmp_path / 'large.png'
+    Image.new('RGB', (128, 128)).save(path)
+    monkeypatch.setattr(layer_renderer, 'MAX_IMAGE_PIXELS', 10000, raising=False)
+    monkeypatch.setattr(cv2, 'imread', lambda *a, **kw: pytest.fail('decoded'))
+    render_document(make_document([photo_layer()]), [path])
+    assert any('pixel' in warning for warning in last_render_warnings())
+
+
 def test_empty_document_renders_white_bgr_page_at_exact_size():
     canvas = render_document(make_document([], width=1200, height=1800), [])
     assert canvas.shape == (1800, 1200, 3)

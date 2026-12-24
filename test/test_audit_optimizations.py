@@ -331,9 +331,9 @@ def test_layout_editor_single_pass_preview_matches_separate_render_and_tiles(tmp
 
     decode_calls = []
     real_decode = layer_renderer._decode_bgra
-    def counting_decode(data):
+    def counting_decode(data, cache=None):
         decode_calls.append(len(data))
-        return real_decode(data)
+        return real_decode(data, cache)
 
     monkeypatch.setattr(layer_renderer, '_decode_bgra', counting_decode)
     canvas, tiles = editor_live_preview.render_document_with_tiles(doc, [], include_foreground=True)

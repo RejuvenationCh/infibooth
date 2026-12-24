@@ -52,6 +52,7 @@ from libs.operator_header import OperatorHeader
 from libs.layout_editor_model import (
     LayoutEditorError,
     LayoutEditorModel,
+    PREVIEW_MAX_PIXELS,
     PreviewJobManager,
 )
 
