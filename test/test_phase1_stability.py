@@ -240,14 +240,16 @@ def test_config_handles_blank_and_malformed_values_and_camera_setup_reads_new_fi
         encoding='utf-8',
     )
     cfg = Config(str(cfg_path))
-    assert cfg.get_camera_settings().preview_rotation == 0
+    cam_cfg = cfg.get_camera_settings()
+    assert cam_cfg.preview_rotation == 0
+    assert cam_cfg.serial == 'SN123'
+    assert cam_cfg.capture_only is True
     assert cfg.get_max_prints() is None
     assert cfg.get_calibration() is None
 
     parsed = read_camera_settings(cfg_path)
-    assert parsed['serial'] == 'SN123'
-    assert parsed['capture_only'] is True
-    assert parsed['preview_rotation'] == 0
+    assert parsed['backend'] == 'gphoto2'
+    assert parsed['model'] == 'Sony'
 
 
 def test_file_utils_write_image_and_stats_store_fsync(tmp_path):

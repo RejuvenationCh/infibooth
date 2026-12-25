@@ -167,7 +167,7 @@ class OperatorHeader(BoxLayout):
             Window.unbind(size=self._resize)
             Window.bind(size=self._resize)
             if getattr(self, '_clock', None) is None:
-            self._clock = Clock.schedule_interval(self._tick, 1.0)
+                self._clock = Clock.schedule_interval(self._tick, 1.0)
 
     def refresh_camera(self, camera=None):
         if camera is None:

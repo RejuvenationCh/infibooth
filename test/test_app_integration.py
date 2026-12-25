@@ -729,7 +729,7 @@ def test_init_delivery_uses_durable_outbox_across_restarts(tmp_path, monkeypatch
     job = app.delivery_outbox.enqueue(
         'email', 'c' * 32, '/tmp/rendered.jpg', recipient='guest@example.com',
     )
-    assert set(app.delivery_worker.adapters) == {'email', 'whatsapp', 'public_link'}
+    assert set(app.delivery_worker.adapters) == {'email', 'whatsapp', 'public_link', 'gdrive'}
 
     # Simulate an app restart: a new Outbox instance reloads the persisted queue.
     app._init_delivery(None)
