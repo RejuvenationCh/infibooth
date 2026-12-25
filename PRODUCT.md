@@ -2,26 +2,19 @@
 <!-- impeccable:product-schema 1 -->
 
 ## Platform
-macOS desktop, Python/Kivy. Existing OpenCV/gPhoto2 and PyInstaller stack.
+macOS desktop, native Swift 6 / SwiftUI (`macos-swift/`, macOS 14.0+ Apple Silicon), using native CoreGraphics, AVFoundation, CoreImage, and direct `gphoto2` USB DSLR tethering. Preserves full on-disk data compatibility with the legacy Python/Kivy library (`~/Library/Application Support/PhotoBooth/`).
 
 ## Users
-The user confirmed that an operator runs the booth from a Mac, controls captures and retakes, designs frames, configures events and browses outputs.
+An on-site photobooth operator runs the booth from a Mac, configures events and layered frames, controls captures and retakes, browses archived sessions, and shares finished strips with guests via Google Drive QR codes.
 
 ## Product Purpose
-Capture event photographs, render framed results, preserve originals, and reliably recover from connection or save failures.
+Capture event photographs, render 300 DPI framed results, preserve camera originals, and deliver guest photos reliably via direct Google Drive sharing.
 
 ## Capabilities and Constraints
-Five workspaces: Capture, Frames, Events, Sessions, Camera. Keep automatic/manual capture, source-level retakes, cancellation, retryable saving, layered artwork/text/frame editing, crop, history, recovery, event drafts, assigned frames, read-only archive, Finder and existing sharing/QR. Keep existing renderer, stores, schemas, data roots, hardware selection and navigation/quit guards. Never silently replace the selected camera. Camera absence must not prevent saving existing photographs.
+Startup Event Launcher plus six operational workspaces (`Capture`, `Frames`, `Events`, `Sessions`, `Sharing`, `Camera`) and `Settings`. Supports automatic and manual capture, retakes, layered v3 photo/artwork/text frame editing with undo/redo and live measurements, event-scoped frames, read-only session archiving, Finder reveal, multi-account Google Drive OAuth (`drive.file`), interactive Drive folder browsing, automatic Watchlist uploads (with optional `raw/` originals subfolder), and printable Guest QR codes. Never silently replaces a tethered DSLR with the Mac webcam.
 
-## Brand Commitments
-On 5 November 2026 the user approved all five graphite/periwinkle operator mockups and requested implementation. Keep InfiBooth branding. macOS supplies native window controls.
-
-## Evidence on Hand
-Release 2.0.1 build 8d45383, source baseline d12ea90, approved concept images in this chat's outputs, repository native captures and behavioral tests. Concept photos are illustrative.
+## Visual System
+Four 60/30/10 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`) with custom focal accent picker, app-wide UI Scale (`90%` to `140%`), controls-only adaptive Liquid Glass on canvas HUD overlays, and a unified single-row macOS titlebar with double-click zoom and window dragging.
 
 ## Product Principles
-Capture and data correctness first. Media owns the largest area. Keep the next action visible. Group secondary controls. Preserve existing capabilities through discoverable UI.
-
-## Accessibility and Inclusion
-Logical readable type, explicit text states/errors, existing shortcuts, and 1024x700/1280x800 desktop layouts. VoiceOver and physical hardware remain separate verification work.
-
+Capture and data correctness first. Media and artboard own the largest area. Keep the next action visible. Preserve existing data layouts (`event.json`, `session.json`, `templates/*.json`, `config.ini`) with zero backend servers.

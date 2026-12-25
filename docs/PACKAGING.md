@@ -1,7 +1,41 @@
 # Packaging the macOS `.app`
 
-> For the 24 December 2026 arm64 candidate, use the [verification record](TESTING.md)
-> and [release notes](RELEASE_NOTES.md). The earlier build record follows the source transfer instructions.
+## Native Swift `.app` Bundle (v3.0.0, current `main`)
+
+InfiBooth `v3.0.0` builds a standalone native arm64 macOS `.app` bundle (~7.4 MB) directly from `macos-swift/` with zero Python or PyInstaller runtime required.
+
+### Build and Local Install
+
+```bash
+cd macos-swift
+swift test -Xswiftc -warnings-as-errors
+bash ./build_swift_app.sh
+```
+
+`macos-swift/build_swift_app.sh`:
+1. Compiles the arm64 release binary (`swift build -c release --arch arm64`).
+2. Copies the executable and `assets/icons/InfiBooth.icns` into `macos-swift/dist/InfiBooth.app`.
+3. Writes `Contents/Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion` `3.0.0`, `CFBundleIdentifier` `local.photobooth.app`, `LSMinimumSystemVersion` `14.0`, `NSCameraUsageDescription`).
+4. If a local gitignored `macos-swift/.oauth.env` file exists with `INFIBOOTH_GOOGLE_CLIENT_ID` (and optional secret), embeds those keys for personal local builds. Remove or omit `.oauth.env` before packaging any bundle for external sharing.
+5. Applies a local ad-hoc code signature (`codesign --force --deep --sign -`).
+
+Install locally:
+
+```bash
+rm -rf /Applications/InfiBooth.app
+cp -R macos-swift/dist/InfiBooth.app /Applications/InfiBooth.app
+```
+
+Signing status: local builds are ad-hoc signed for integrity on the build Mac. Distributing `InfiBooth.app` to other Macs requires Apple Developer ID signing and notarization.
+
+Writable user data remains outside the bundle at `~/Library/Application Support/PhotoBooth/` (overridable via `PHOTOBOOTH_DATA_ROOT`).
+
+---
+
+## Legacy Python / PyInstaller Packaging (v1.x–v2.x Reference)
+
+> For the historical 24 December 2026 Python/Kivy candidate, see the legacy section in [verification record](TESTING.md)
+> and [release notes](RELEASE_NOTES.md).
 
 The self-contained app bundles the Python interpreter, Kivy, OpenCV, Flask and the
 other runtime dependencies plus the read-only resources, so it runs outside the

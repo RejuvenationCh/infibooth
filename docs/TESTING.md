@@ -1,4 +1,30 @@
-# Verification record · 24 December 2026
+# Testing and Verification
+
+## Native Swift Test Suite (v3.0.0, current `main`)
+
+Run the Swift 6 unit test suite and release build from `macos-swift/`:
+
+```bash
+cd macos-swift
+swift test -Xswiftc -warnings-as-errors
+swift build -c release
+bash ./build_swift_app.sh
+plutil -lint dist/InfiBooth.app/Contents/Info.plist
+```
+
+### Current Swift Unit Coverage (`Tests/InfiBoothCoreTests/InfiBoothCoreTests.swift`)
+
+- `testAllStudioThemesPassWCAGContrast`: verifies WCAG AA contrast across all 4 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`) and custom accent overrides.
+- `testLayoutEditorSingleAndMultiAlignDistributeAndUndo`: verifies canvas alignment, undo/redo, and continuous gesture undo transactions.
+- `testEventSessionStoreAndCoreGraphicsRenderer`: verifies event CRUD, CoreGraphics 300 DPI rendering, JPEG export, QR generation, session saving, event-scoped template isolation, import, duplication, and deletion.
+- `testPreferencesStorePreservesComments`: verifies comment-preserving reads and writes to `config.ini`.
+- `testDriveAccountsAndWatchlistDeduplication`: verifies Google OAuth client JSON parsing, multi-account storage, Watchlist `raw/` routing, upload ledger deduplication, and `gphoto2 --auto-detect` output parsing.
+
+Verified on `main` (`d5a296a`): `swift test -Xswiftc -warnings-as-errors` passed `5/5` tests in `0.078s` with `0` warnings; `build_swift_app.sh` produced a signed arm64 `dist/InfiBooth.app` (`7.4M`) with `Info.plist: OK`. Physical camera and live Google Drive upload checks remain manual operator verification.
+
+---
+
+## Legacy Verification Record · 24 December 2026 (Python / Kivy v2.1.2)
 
 macOS arm64, Python 3.12.16, Kivy 2.3.1, PyInstaller 6.22.3 and bundled
 libgphoto2 2.5.34. The candidate was built from the clean commit

@@ -1,8 +1,6 @@
 # macOS install, launch, and permissions (Apple Silicon)
 
-Start with the [installation guide](../INSTALLATION.md) for a new Mac.
-The [testing record](TESTING.md) covers the current candidate. The older
-environment and verification notes below describe historical runs.
+> **Current release (v3.0.0):** InfiBooth now ships as a native Swift 6 / SwiftUI macOS 14+ app in `macos-swift/`. Start with [INSTALLATION.md](../INSTALLATION.md) and [PACKAGING.md](PACKAGING.md) for building and installing the Swift app. The sections below remain as historical reference for the legacy Python 3.12 / Kivy runtime.
 
 ## Product name and compatibility
 

@@ -1,5 +1,14 @@
 # InfiBooth release / installation notes
 
+## 3.0.0: Native Swift 6 / SwiftUI macOS Studio App
+
+- Rebuilt InfiBooth as a native macOS 14.0+ arm64 SwiftUI application in `macos-swift/` (`InfiBoothCore` + `InfiBoothApp`, ~7.4 MB `.app` bundle via `macos-swift/build_swift_app.sh`).
+- Preserves the existing `~/Library/Application Support/PhotoBooth/` data root, `config.ini`, v3 layered `templates/*.json`, and `DCIM/events/` session archive.
+- Adds startup Event Launcher with event-scoped frames, responsive centered navigation across `Capture`, `Frames`, `Events`, `Sessions`, `Sharing`, `Camera`, and `Settings`, unified single-row titlebar alignment with native drag and double-click-to-zoom (`d5a296a`).
+- Implements direct `gphoto2` USB DSLR live preview (`--capture-preview`), automatic macOS `PTPCamera` claim release, and full-resolution still capture (`--capture-image-and-download`), plus explicit `AVFoundation` webcam / capture card selection without silent fallback.
+- Adds multi-account Google Drive OAuth (`drive.file`), 1-click `Create Event Folder`, interactive folder browser, Watchlist auto-uploader (with optional `raw/` subfolder), live printable Guest QR station, and `PRIVACY.md` for Google OAuth branding verification.
+- Verified with `cd macos-swift && swift test -Xswiftc -warnings-as-errors` (`5/5` tests passing, 0 warnings) and `plutil -lint dist/InfiBooth.app/Contents/Info.plist`. Local builds remain ad-hoc signed; Developer ID signing and notarization remain pending external credentials.
+
 ## 2.2.0: Studio Stone UI overhaul, customizable dockable workspace & Google Drive
 
 - Replaced the legacy dark shell with four 60/30/10 studio palettes (Studio Stone default, Archival Print, Darkroom Olive, Smoked Graphite) plus custom accent picker in Customize.

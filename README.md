@@ -1,197 +1,90 @@
 # InfiBooth
 
-InfiBooth is a macOS operator photobooth with event-scoped sessions, automatic
-or manual sequences, individual retakes, layered frames and separate camera
-originals and framed exports. Each session freezes its layout and sharing policy.
+InfiBooth (`v3.0.0`) is a native Swift 6 / SwiftUI macOS photobooth studio for Apple Silicon (`macOS 14.0+`) with event-scoped frames and sessions, tethered USB DSLR capture, layered 300 DPI print layout authoring, read-only session archiving, and direct Google Drive sharing with printable guest QR codes.
 
-[Camera compatibility](docs/CAMERA-COMPATIBILITY.md) · [Production checklist](docs/PRODUCTION-CHECKLIST.md) · [Testing](docs/TESTING.md) · [Architecture](docs/ARCHITECTURE.md)
+[Installation](INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Camera compatibility](docs/CAMERA-COMPATIBILITY.md) · [Packaging](docs/PACKAGING.md) · [Testing](docs/TESTING.md) · [Release notes](docs/RELEASE_NOTES.md) · [Privacy](PRIVACY.md)
 
-## Install on an Apple Silicon Mac
+## Build and Run on macOS (Apple Silicon)
 
-Use the **InfiBooth source ZIP** on a new Mac. The recipient needs internet
-access for setup and native Python 3.12. The ZIP includes the app, default
-configuration, templates and installer. A GitHub account is unnecessary.
+### Prerequisites
 
-1. Extract the ZIP and move the `InfiBooth` folder into Documents before installing.
-2. Open Terminal. If Python 3.12 is missing, install [Homebrew](https://brew.sh/)
-   and run `brew install python@3.12`.
-3. Run the commands below for a tethered camera. For a webcam or capture card,
-   use `bash install.sh` and set `BACKEND = opencv` under `[Camera]` in `config.ini`.
+- macOS 14.0 or later on Apple Silicon (`arm64`)
+- Xcode / Swift 6 command-line toolchain (`swift --version`)
+- Optional for tethered DSLR / mirrorless cameras: [Homebrew](https://brew.sh/) + `brew install gphoto2`
+
+### Build, Test, and Install
 
 ```bash
-cd "$HOME/Documents/InfiBooth"
-bash install.sh --with-camera
-bash run-photobooth.command --self-test
-bash run-photobooth.command
+cd macos-swift
+swift test -Xswiftc -warnings-as-errors
+bash ./build_swift_app.sh
 ```
 
-Look for `"ok": true` in the self-test output. It renders a sample without
-taking a photo. Later, double-click `run-photobooth.command` in Finder.
+`build_swift_app.sh` builds the arm64 release binary, packages `assets/icons/InfiBooth.icns` and `Info.plist` into `macos-swift/dist/InfiBooth.app`, and applies a local ad-hoc code signature.
 
-The source installation stores settings, sessions and exports in this folder.
-Back it up before upgrading. The current DMG is a local test build. For
-distribution as a drag-and-drop app, use a Developer ID signed and notarized
-release. [Installation and upgrades](INSTALLATION.md) · [Camera setup](docs/CAMERA-COMPATIBILITY.md) · [macOS permissions](docs/MACOS.md)
+To install into `/Applications`:
 
-## Sending InfiBooth to someone else
-
-Send the clean source ZIP and its SHA-256 checksum. Keep your working folder,
-`.venv`, event data, logs, credentials and Git history private. For a new
-transfer, use the [source archive instructions](docs/PACKAGING.md#source-zip-for-another-mac).
-
-## Features
-
-- **Multiple Camera Support:** Compatible with Raspberry Pi Camera Module 3, DSLR cameras (via gPhoto2), and USB webcams
-- **Camera selection:** One tethered camera or an explicitly selected video input on macOS
-- **Direct Printing:** Support for DNP DS620 and other CUPS-compatible printers
-- **LED Ring Effects:** Visual feedback with WS2812 LED ring support
-- **USB Photo Export:** Automatic photo dump to USB drives
-- **Multiple Photo Formats:** Support for different collage layouts
-- **Touch Screen Interface:** Optimized for 7" Ingcool touchscreen and above
-- **WiFi Sharing:** Share photos via WiFi network (QR code generation)
-
-## Legacy kiosk screen flow
-
-The photobooth application follows this screen navigation flow:
-
-```
-                        ┌─────────────┐
-                        │    Start    │◄────────────────┐
-                        │   Screen    │                 │
-                        └──────┬──────┘                 │
-                               │ Touch                  │
-                               ▼                        │
-                        ┌─────────────┐                 │
-                        │   Select    │                 │
-                        │   Format    │                 │
-                        └──────┬──────┘                 │
-                               │ Choose                 │
-                               ▼                        │
-                        ┌─────────────┐                 │
-           ┌───────────►│  Countdown  │                 │
-           │            │   Screen    │                 │
-           │            └──────┬──────┘                 │
-           │ Retake            │ Capture                │
-           │                   ▼                        │
-           │            ┌─────────────┐                 │
-           └────────────┤   Confirm   │                 │
-                        │   Capture   │                 │
-                        └──────┬──────┘                 │
-                               │ Validate               │
-                               ▼                        │
-                        ┌─────────────┐                 │
-                        │ Processing  │                 │
-                        │   Screen    │                 │
-                        └──────┬──────┘                 │
-                               │ Done                   │
-                               ▼                        │
-                        ┌─────────────┐                 │
-                        │   Review    │                 │
-                        │   Screen    │                 │
-                        └──┬────┬───┬─┘                 │
-                           │    │   │                   │
-                      Print│    │   │Share              │
-                           ▼    │   ▼                   │
-                    ┌──────────┐│┌──────────┐           │
-                    │  Print   │││ QR Code  │           │
-                    │  Popup   │││  Popup   │           │
-                    └────┬─────┘│└────┬─────┘           │
-                         │Close │Close│                 │
-                         └──────┴─────┘                 │
-                                │ Home                  │
-                                ▼                       │
-                         ┌─────────────┐                │
-                         │   Success   │────────────────┘
-                         └─────────────┘
-                                                        │
-                                                        │
-           ┌─────────────┐                              │
-           │    Error    │──────────────────────────────┘
-           └─────────────┘
-
-Note: All screens have a "Home" button to return to the Start Screen
+```bash
+rm -rf /Applications/InfiBooth.app
+cp -R macos-swift/dist/InfiBooth.app /Applications/InfiBooth.app
+open /Applications/InfiBooth.app
 ```
 
-### Screen Descriptions
+See [INSTALLATION.md](INSTALLATION.md) for Google Drive OAuth setup (`Sharing -> OAuth Setup` or local `macos-swift/.oauth.env`), macOS Camera permission notes, and backup steps.
 
-- **Start Screen:** Initial screen with "Press to begin" prompt
-- **Select Format Screen:** Choose between different photo layouts/formats
-- **Countdown Screen:** Live camera preview with countdown timer before capture
-- **Confirm Capture Screen:** Review and validate the captured photo
-- **Processing Screen:** Collage generation in progress
-- **Review Screen:** Final saved-collage screen with available actions: print, share, or go home
-- **Print Popup:** Shows print progress and reports print errors while keeping the saved photo available
-- **QR Code Popup:** Shows the sharing QR code without leaving the review screen
-- **Success Screen:** Final confirmation before returning to start
-- **Error Screen:** Displayed when an error occurs during the process
-- **Maintenance Screen:** Displayed for operator intervention, such as storage, camera, web server, printer, or USB export issues
+## Workspaces and Capabilities
 
-## Camera support
+- **Event Launcher:** Visual event browser and inspector on startup with instant switching, duplication, deletion, and per-event frame counts.
+- **Capture:** Live camera preview, automatic or manual shot sequences, individual last-shot retake, live collage proofing, and full-resolution 300 DPI session saving (`originals/` + `outputs/collage.jpg`).
+- **Frames:** Native CoreGraphics layered v3 layout editor with per-event isolated frames (`DCIM/events/<id>/templates/`), shared template import, photo slots, PNG/JPEG overlays, text styling, undo/redo (`⌘Z` / `⇧⌘Z`), smart snap, pixel grid, center and print-safe guides, live magenta measurements, align/distribute controls, and pinch/command zoom (`⌘+`, `⌘-`, `⌘0`).
+- **Events:** Per-event guest branding (title, subtitle, accent color), countdown and between-shot timing, event-scoped frame management, and guest QR toggle.
+- **Sessions:** Read-only archive of saved event sessions with collage preview, Finder reveal, and per-session QR links.
+- **Sharing:** Multi-account Google Drive OAuth (`drive.file` scope), 1-click `Create Event Folder`, interactive Drive folder browser, automatic Watchlist uploader (with optional `raw/` subfolder for camera originals), and a live printable Guest QR station.
+- **Camera:** Direct `gphoto2` USB DSLR / mirrorless live preview, automatic macOS `PTPCamera` lock release, and full-resolution shutter capture, plus explicit `AVFoundation` webcam / HDMI capture card mode. Auto mode prefers tethered USB cameras and never silently falls back to the Mac webcam.
+- **Settings (`⌘,`):** Four 60/30/10 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`), custom focal accent picker, app-wide UI Scale (`90%` to `140%`), panel side swap, canvas backdrop style, and toolbar item visibility.
 
-On macOS, `auto` discovers tethered cameras. Select `opencv` and a video index
-for webcams and capture cards. See [Camera compatibility](docs/CAMERA-COMPATIBILITY.md)
-for model selection, capture-only operation and evidence. The following
-hardware recommendations describe the legacy Raspberry Pi installation.
+## Keyboard Shortcuts
 
-## Legacy Raspberry Pi hardware
-| Product                              | Links                                                                                                             |
-|--------------------------------------|-------------------------------------------------------------------------------------------------------------------|
-| Raspberry Pi 5                       | https://www.raspberrypi.com/products/raspberry-pi-5/                                                              |
-| Pi camera module 3                   | https://www.raspberrypi.com/products/camera-module-3/                                                             |
-| Led Ring 5V - 12 bits                | https://www.az-delivery.de/en/products/rgb-led-ring-ws2812-mit-12-rgb-leds-5v-fuer-arduino?variant=18912609108064 |
-| DNP DS620 printer                    | https://www.dnpphoto.eu/en/product-range/photo-printers/item/120-ds620                                            |
-| Canon EOS 2000D (EU) / Rebel T7 (US) | https://global.canon/en/c-museum/product/dslr873.html                                                             |
-| Ingcool 7" touchscreen               | http://www.ingcool.com/wiki/7DP-CAPLCD                                                                            |
-| Godox Flash MS300V                   | https://store.godox.eu/en/flash-lamps/5732-godox-ms300-v-studio-flash-6952344225646.html                          |
-| Godox BDR-W420 Beauty Dish 42cm      | https://store.godox.eu/en/beauty-dish/101-godox-bdr-w420-beauty-dish-420mm-white-bounce-6952344206126.html        |
-| Pixel TF-321 Hot Shoe                |                                                                                                                   |
+- `⌘1` to `⌘6`: Switch between Capture, Frames, Events, Sessions, Sharing, and Camera
+- `⇧⌘E`: Return to Event Launcher (All Events)
+- `⌘,`: Open Settings
+- `⌘S` / `⇧⌘S`: Save current frame / Save frame copy
+- `⌘Z` / `⇧⌘Z`: Undo / Redo in Frame Editor
+- `⌘D`: Duplicate selected layer
+- `⌘+`, `⌘-`, `⌘0`: Zoom in, zoom out, reset zoom across grids and Frame Editor canvas
 
-## Customization
+## Data Directory
 
-### Configuration File
+InfiBooth stores all user data locally on your Mac with zero remote backend servers:
 
-You can edit `config.ini` to change various parameters such as:
- - **FULLSCREEN:** Full screen window mode
- - **SHARE:** Enable/disable share buttons using a QRCode
- - **RINGLED:** Enable/disable RingLed functionality (set to `False` if you don't have RingLed hardware)
- - **COUNTDOWN:** Countdown time before photo capture
- - **DCIM_DIRECTORY:** Directory where photos and collages are stored
- - **PRINTER:** Printer's name in CUPS
- - **CALIBRATION:** Calibration matrix for hybrid mode (DSLR + piCamera or DSLR + webcam) from `tools/calibrate_zoom.py`
+```text
+~/Library/Application Support/PhotoBooth/
+├── config.ini                  # Operator preferences, theme, camera backend, sharing settings
+├── templates/                  # Shared frames available to import into any event
+├── PhotoExports/               # Exported printable QR PNGs and operator exports
+├── gdrive_accounts.json        # Local Google Drive OAuth tokens (when signed in)
+├── gdrive_oauth_client.json    # Optional imported Google Cloud Desktop OAuth client
+└── DCIM/
+    └── events/
+        └── <event-id>/
+            ├── event.json
+            ├── templates/      # Frames scoped to this event
+            ├── upload_ledger.json
+            └── sessions/
+                └── <session-id>/
+                    ├── session.json
+                    ├── originals/
+                    └── outputs/collage.jpg
+```
 
-### Web server
+Set `PHOTOBOOTH_DATA_ROOT=/path/to/dir` to override the writable library root for testing or portable setups. The native Swift app reads and writes the same library structure used by earlier v2.x macOS builds.
 
-The web server defaults to port `5000`. Guests use their session QR link. Keep administrative access on a trusted LAN.
+## Repository Layout
 
-### Template Editor
-
-The legacy kiosk includes a **visual template editor** - a browser-based tool for creating and customizing photo layouts without coding.
-The editor is reachable from `<localip>:5000/admin/editor` after admin authentication.
-A web instance is also available directly on this page: https://iarchi.github.io/py-photobooth-simple/
-
-- **Visual Canvas:** Interactive canvas with grid snapping for precise positioning
-- **Photo Frames:** Add, move, resize, and delete photo placeholders
-- **Background/Foreground Layers:** Import decorative backgrounds and overlay frames
-- **Multiple Formats:** Support for various print formats (10x15 cm, 5x15 cm strips, custom sizes)
-- **Duplication Support:** Automatically duplicate templates horizontally or vertically for strip printing
-- **Import/Export:** Save templates as JSON files and import existing templates
-- **Live Preview:** Real-time preview with scaling and duplication visualization
-
-
-## Legacy USB Photo Export
-
-A dedicated background thread monitors for USB drives and automatically exports all photos:
-
-- Insert a FAT32-formatted USB drive
-- The application will automatically copy all photos from the `DCIM_DIRECTORY` to the USB drive
-- A progress screen is displayed during the copy process
-- Safely remove the USB drive when the process completes
-
-**Important:** USB drives must be formatted as FAT32 for compatibility.
-
-## Contributing
-
-For changes to this private checkout, coordinate with the repository owner.
+- `macos-swift/`: Primary native Swift 6 / SwiftUI macOS application (`InfiBoothCore`, `InfiBoothApp`, `InfiBoothCoreTests`, `build_swift_app.sh`).
+- `assets/`: App icon (`InfiBooth.icns`) and fonts.
+- `docs/`: Architecture, camera setup, packaging, testing, and release notes.
+- `libs/`, `photoboothapp.py`, `test/`: Legacy Python/Kivy runtime and historical test suite retained for reference.
 
 ## License
 
