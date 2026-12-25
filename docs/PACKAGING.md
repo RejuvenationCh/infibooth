@@ -1,13 +1,42 @@
 # Packaging the macOS `.app`
 
 > For the 24 December 2026 arm64 candidate, use the [verification record](TESTING.md)
-> and [release notes](RELEASE_NOTES.md). The earlier build record follows.
+> and [release notes](RELEASE_NOTES.md). The earlier build record follows the source transfer instructions.
 
 The self-contained app bundles the Python interpreter, Kivy, OpenCV, Flask and the
 other runtime dependencies plus the read-only resources, so it runs outside the
-source checkout without Homebrew Python or the development `.venv`. The local
-build is **unsigned and not notarized**: it is fine for this Mac, not for
-distribution (see the pending checks below).
+source checkout without Homebrew Python or the development `.venv`. The current
+local build is ad-hoc signed. Distribution requires Developer ID signing and
+notarization.
+
+## Source ZIP for another Mac
+
+Use a clean, reviewed commit with a default `config.ini` and bundled templates.
+Check those files for private values before archiving. The following commands
+run from the full Git checkout. They select the runtime and guides from the
+commit, leaving out the writable library, virtual environment and Git history.
+Use a fresh destination or rename an existing archive before rebuilding.
+
+```bash
+mkdir -p dist
+git archive --format=zip --prefix=InfiBooth/ \
+  -o dist/InfiBooth-2.1.2-source.zip HEAD \
+  assets libs templates translations web tools/camera_check.py \
+  config.ini photoboothapp.py install.sh install-macos.sh run-photobooth.command \
+  requirements.txt requirements-camera.txt requirements-print.txt \
+  README.md INSTALLATION.md docs/MACOS.md docs/CAMERA.md \
+  docs/CAMERA-COMPATIBILITY.md docs/PRODUCTION-CHECKLIST.md \
+  docs/ARCHITECTURE.md docs/TESTING.md docs/PACKAGING.md \
+  docs/RELEASE_NOTES.md docs/CHANGELOG.md \
+  docs/reviews/hardware-zve10.md
+cd dist
+shasum -a 256 InfiBooth-2.1.2-source.zip > InfiBooth-2.1.2-source-SHA256SUMS.txt
+```
+
+Extract the ZIP into a disposable directory, install and run the self-test
+as described in [Installation](../INSTALLATION.md). Send the source ZIP and
+its matching checksum. The source ZIP needs Python and internet access for
+the initial install. The arm64 app ZIP contains the locally signed app.
 
 ## What is bundled vs. what is writable
 
@@ -46,7 +75,7 @@ the build-only packages:
 Build:
 
 ```bash
-cd /path/to/py-photobooth-simple-macos
+cd /path/to/InfiBooth
 bash packaging/build_app.sh
 ```
 

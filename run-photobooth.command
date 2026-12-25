@@ -25,4 +25,4 @@ if [ ! -f "$REPO_DIR/photoboothapp.py" ]; then
     exit 1
 fi
 
-exec "$REPO_DIR/.venv/bin/python" "$REPO_DIR/photoboothapp.py"
+exec "$REPO_DIR/.venv/bin/python" "$REPO_DIR/photoboothapp.py" "$@"

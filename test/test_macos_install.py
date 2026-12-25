@@ -559,6 +559,15 @@ def test_launcher_executes_venv_python_from_its_own_repository(tmp_path):
     assert 'pip' not in ' '.join(calls).lower()
 
 
+def test_launcher_forwards_self_test_from_another_directory(tmp_path):
+    host = FakeHost(tmp_path)
+    repo = _make_launcher_repo(tmp_path)
+    host.add_venv_python(repo / '.venv')
+    result = host.run(['bash', str(repo / 'run-photobooth.command'), '--self-test'], cwd=tmp_path)
+    assert result.returncode == 0, combined(result)
+    assert any(line.endswith('photoboothapp.py --self-test') for line in host.calls())
+
+
 def test_launcher_never_installs_when_venv_is_missing(tmp_path):
     host = FakeHost(tmp_path)
     repo = _make_launcher_repo(tmp_path)

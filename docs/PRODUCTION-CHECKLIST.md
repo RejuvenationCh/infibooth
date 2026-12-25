@@ -5,7 +5,8 @@
 - [ ] Back up the library and configuration. Test the candidate with a disposable
   event. Confirm the app version and build ID, installation and rollback path.
 - [ ] Check free capacity on the library, working directory, export and mirror
-  volumes. Default limits are 2 GiB free and 90% used. Use a hard-link capable
+  volumes. The shipped config requires 2 GiB free and less than 99% used.
+  The fallback for a missing percentage setting is 90%. Use a hard-link capable
   filesystem such as APFS for originals and photo exports.
 - [ ] Verify camera model, serial, cable, USB power, SD health, JPEG transfer,
   exposure, focus, flash and preview orientation. Test the intended camera body.

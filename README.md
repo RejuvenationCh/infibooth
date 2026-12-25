@@ -6,6 +6,39 @@ originals and framed exports. Each session freezes its layout and sharing policy
 
 [Camera compatibility](docs/CAMERA-COMPATIBILITY.md) · [Production checklist](docs/PRODUCTION-CHECKLIST.md) · [Testing](docs/TESTING.md) · [Architecture](docs/ARCHITECTURE.md)
 
+## Install on an Apple Silicon Mac
+
+Use the **InfiBooth source ZIP** on a new Mac. The recipient needs internet
+access for setup and native Python 3.12. The ZIP includes the app, default
+configuration, templates and installer. A GitHub account is unnecessary.
+
+1. Extract the ZIP and move the `InfiBooth` folder into Documents before installing.
+2. Open Terminal. If Python 3.12 is missing, install [Homebrew](https://brew.sh/)
+   and run `brew install python@3.12`.
+3. Run the commands below for a tethered camera. For a webcam or capture card,
+   use `bash install.sh` and set `BACKEND = opencv` under `[Camera]` in `config.ini`.
+
+```bash
+cd "$HOME/Documents/InfiBooth"
+bash install.sh --with-camera
+bash run-photobooth.command --self-test
+bash run-photobooth.command
+```
+
+Look for `"ok": true` in the self-test output. It renders a sample without
+taking a photo. Later, double-click `run-photobooth.command` in Finder.
+
+The source installation stores settings, sessions and exports in this folder.
+Back it up before upgrading. The current DMG is a local test build. For
+distribution as a drag-and-drop app, use a Developer ID signed and notarized
+release. [Installation and upgrades](INSTALLATION.md) · [Camera setup](docs/CAMERA-COMPATIBILITY.md) · [macOS permissions](docs/MACOS.md)
+
+## Sending InfiBooth to someone else
+
+Send the clean source ZIP and its SHA-256 checksum. Keep your working folder,
+`.venv`, event data, logs, credentials and Git history private. For a new
+transfer, use the [source archive instructions](docs/PACKAGING.md#source-zip-for-another-mac).
+
 ## Features
 
 - **Multiple Camera Support:** Compatible with Raspberry Pi Camera Module 3, DSLR cameras (via gPhoto2), and USB webcams
@@ -17,15 +50,7 @@ originals and framed exports. Each session freezes its layout and sharing policy
 - **Touch Screen Interface:** Optimized for 7" Ingcool touchscreen and above
 - **WiFi Sharing:** Share photos via WiFi network (QR code generation)
 
-## Legacy kiosk screens
-
-![Waiting Screen](docs/waiting.jpeg)
-![Select Format](docs/select_format.jpeg)
-![Capture Screen](docs/capture.jpeg)
-![Capture Screen](docs/confirm.jpeg)
-![Review Screen](docs/review.jpeg)
-
-## Screen Flow
+## Legacy kiosk screen flow
 
 The photobooth application follows this screen navigation flow:
 
@@ -108,7 +133,7 @@ for webcams and capture cards. See [Camera compatibility](docs/CAMERA-COMPATIBIL
 for model selection, capture-only operation and evidence. The following
 hardware recommendations describe the legacy Raspberry Pi installation.
 
-## Recommended Hardware Components
+## Legacy Raspberry Pi hardware
 | Product                              | Links                                                                                                             |
 |--------------------------------------|-------------------------------------------------------------------------------------------------------------------|
 | Raspberry Pi 5                       | https://www.raspberrypi.com/products/raspberry-pi-5/                                                              |
@@ -120,17 +145,6 @@ hardware recommendations describe the legacy Raspberry Pi installation.
 | Godox Flash MS300V                   | https://store.godox.eu/en/flash-lamps/5732-godox-ms300-v-studio-flash-6952344225646.html                          |
 | Godox BDR-W420 Beauty Dish 42cm      | https://store.godox.eu/en/beauty-dish/101-godox-bdr-w420-beauty-dish-420mm-white-bounce-6952344206126.html        |
 | Pixel TF-321 Hot Shoe                |                                                                                                                   |
-
-## Installation
-
-For detailed installation instructions, please see [INSTALLATION.md](INSTALLATION.md).
-
-### macOS quick start
-
-From the checkout, run `bash install.sh --with-camera` and launch with
-`bash run-photobooth.command`. Use `bash install.sh` for an OpenCV-only setup.
-Keep your writable library separate from the source and back it up before an
-upgrade. See [macOS setup](docs/MACOS.md) and [Packaging](docs/PACKAGING.md).
 
 ## Customization
 
@@ -147,7 +161,7 @@ You can edit `config.ini` to change various parameters such as:
 
 ### Web server
 
-The web server uses the fixed port `5000`. Guests use their session QR link. Keep administrative access on a trusted LAN.
+The web server defaults to port `5000`. Guests use their session QR link. Keep administrative access on a trusted LAN.
 
 ### Template Editor
 
@@ -163,7 +177,6 @@ A web instance is also available directly on this page: https://iarchi.github.io
 - **Import/Export:** Save templates as JSON files and import existing templates
 - **Live Preview:** Real-time preview with scaling and duplication visualization
 
-![Template Editor](docs/template_editor.png)
 
 ## Legacy USB Photo Export
 
@@ -178,50 +191,8 @@ A dedicated background thread monitors for USB drives and automatically exports 
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+For changes to this private checkout, coordinate with the repository owner.
 
 ## License
 
-This project is open source and available under the MIT License.
-
-## Support
-
-For detailed installation instructions, troubleshooting, and configuration options, please refer to [INSTALLATION.md](INSTALLATION.md).
-
-## macOS (Apple Silicon)
-
-The macOS port keeps the same application and the same Linux/Raspberry Pi
-installation path described above; only the install and launch entry points are
-platform-aware. Detailed, honest status (what was executed vs. what still needs a
-real camera/phone/printer) is in [docs/MACOS.md](docs/MACOS.md).
-
-```bash
-cd /path/to/py-photobooth-simple-macos
-
-# Webcam/OpenCV-only install (works without gphoto2/pycups)
-bash install.sh
-
-# Optional: tethered-camera support (gphoto2), optional CUPS printing,
-# optional gphoto2 command-line diagnostics
-bash install.sh --with-camera
-bash install.sh --with-print
-bash install.sh --gphoto2-cli
-```
-
-`install.sh` detects macOS and runs `install-macos.sh`, which creates/updates a
-project-local `.venv` with Homebrew's Python 3.12, verifies the interpreter
-architecture, and never modifies `config.ini`, `DCIM/`, system services, or
-privacy settings. Re-running it is the supported update path.
-
-Launch the booth from Finder by double-clicking `run-photobooth.command`, or:
-
-```bash
-bash run-photobooth.command
-```
-
-The launcher works from any working directory, uses `.venv/bin/python
-photoboothapp.py`, and never installs packages on launch. Camera selection uses
-the `[Camera]` section of `config.ini` (webcam vs. tethered); see
-[docs/MACOS.md](docs/MACOS.md) and [docs/CAMERA.md](docs/CAMERA.md) for tethered
-setup. Camera and Local Network permission prompts are described there; the
-installer does not change them.
+The upstream project is available under the MIT License. This InfiBooth checkout is private.

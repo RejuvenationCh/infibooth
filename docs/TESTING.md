@@ -23,6 +23,14 @@ JPEG. This measures local processing without camera transfer, network or
 countdown delays. The packaged upgrade check preserved SHA-256 hashes for
 the edited config, template, original and session manifest.
 
+## Source transfer check
+
+A fresh source ZIP was extracted on the development Mac and installed with
+`bash install.sh --with-camera` in a new virtual environment. The launcher
+self-test loaded both templates and returned `"ok": true`. The installer and
+launcher suite passed 30 checks. The source transfer uses its own dependency
+installation. See [Installation](../INSTALLATION.md).
+
 ## Repeat locally
 
 Use Python 3.12 with the base, development, camera and packaging requirements.

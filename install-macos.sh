@@ -280,7 +280,7 @@ main() {
             print_error "gphoto2 was installed but cannot be imported."
             return 1
         fi
-        print_info "Connect the camera with a data-capable USB cable, enable PC Remote and close other camera apps."
+        print_info "Use a data-capable USB cable, enable the camera's USB tether mode and close competing apps."
         print_info "Camera setup and troubleshooting: docs/CAMERA.md"
         print_info "Optional CLI diagnostics: bash install-macos.sh --gphoto2-cli"
     fi
@@ -325,10 +325,12 @@ main() {
     print_success "InfiBooth is installed for macOS."
     echo ''
     print_info "Launch: double-click run-photobooth.command in Finder, or run: bash run-photobooth.command"
-    print_info "Webcam/OpenCV capture works now; tether a camera only if you selected it in config.ini [Camera]."
+    print_info "Check the installation without opening a camera: bash run-photobooth.command --self-test"
+    print_info "For a webcam or capture card, select BACKEND = opencv and set OPENCV_INDEX in config.ini [Camera]."
+    print_info "For tethered stills, run bash install.sh --with-camera and select auto or gphoto2."
     print_info "Printing stays disabled by default; configure a printer in config.ini before enabling it."
     print_info "Sharing: phones on the same network use the URL shown on screen (config.ini [Sharing])."
-    print_info "Documentation: docs/MACOS.md (install/launch) and docs/CAMERA.md (Sony setup)."
+    print_info "Documentation: INSTALLATION.md and docs/CAMERA-COMPATIBILITY.md."
     print_info "config.ini and existing photos were left unchanged."
     echo ''
     return 0

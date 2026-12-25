@@ -1,17 +1,8 @@
 # macOS install, launch, and permissions (Apple Silicon)
 
-This page documents the macOS port of InfiBooth. The Linux/Raspberry Pi
-path documented in [INSTALLATION.md](../INSTALLATION.md) is unchanged; this page
-only covers the Mac-specific installer, launcher, permissions, and the checks
-that were (and were not) actually executed.
-
-> **Honesty note:** the macOS installer and launcher are implemented and covered
-> by mocked-command tests, and the installer was also exercised as a real fresh
-> install in an isolated temporary copy of the committed tree (see
-> "Verification results" below). A packaged local `.app` was built and launched
-> as well (see [PACKAGING.md](PACKAGING.md)). Camera, phone, and printer hardware
-> were not exercised; "Not verified" below means it still needs a real
-> GUI/hardware run.
+Start with the [installation guide](../INSTALLATION.md) for a new Mac.
+The [testing record](TESTING.md) covers the current candidate. The older
+environment and verification notes below describe historical runs.
 
 ## Product name and compatibility
 
@@ -99,7 +90,7 @@ libgphoto2, so Homebrew's libgphoto2 is not needed for tethering.
 From the repository checkout:
 
 ```bash
-cd /path/to/py-photobooth-simple-macos
+cd "$HOME/Documents/InfiBooth"
 bash install.sh
 ```
 
@@ -137,6 +128,8 @@ dependencies.
 
 ## Launch
 
+Run `bash run-photobooth.command --self-test` to verify templates and a sample render.
+
 Double-click `run-photobooth.command` in Finder, or run:
 
 ```bash
@@ -156,8 +149,7 @@ is described next and in detail in [PACKAGING.md](PACKAGING.md).
 
 ## Packaged `.app`
 
-A self-contained local app can be built without the checkout, the dev `.venv`, or
-a Homebrew Python (`InfiBooth.app`, arm64; ad-hoc signed locally, not notarized):
+The packaged app runs without a Python installation. Building it requires the full checkout and build dependencies. The current local candidate is ad-hoc signed and awaits notarization.
 
 ```bash
 .venv/bin/python -m pip install -r requirements-packaging.txt
@@ -252,7 +244,7 @@ camera daemons.
   ```ini
   [Camera]
   BACKEND = opencv
-  OPENCV_INDEX = -1    ; -1 = automatic; 0, 1, ... select a specific video input
+  OPENCV_INDEX = -1
   ```
 
 - **Tethered camera (Sony ZV-E10 etc.):** install with `--with-camera`, then set
@@ -261,8 +253,7 @@ camera daemons.
   preview and stills; a missing/busy camera must surface an error instead of
   silently switching to the built-in webcam.
 
-  Sony-specific setup (PC Remote, JPEG transfer, cable, troubleshooting) is
-  covered in [CAMERA.md](CAMERA.md); that guide is owned by the camera workstream.
+  See [brand-specific setup](CAMERA-COMPATIBILITY.md) for tethering and troubleshooting.
 
 - Sony USB Streaming is a separate 720p webcam mode and cannot run at the same
   time as PC Remote tethering. Use PC Remote for camera-produced stills, or USB
@@ -350,6 +341,6 @@ Python 3.12.14):
   - `run-photobooth.command` was exercised as an import only (no Kivy window
     launched).
 - Full commands, exit codes and evidence:
-  [reviews/install-acceptance.md](reviews/install-acceptance.md).
+  the [current verification record](TESTING.md).
 - Still not run: Kivy window launch, permission prompts, camera/tethering,
   phone sharing, printing, and packaging.
