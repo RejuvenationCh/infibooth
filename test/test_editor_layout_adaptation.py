@@ -35,7 +35,9 @@ def _probe(width, height):
     from test_layout_editor_kivy import (
         FakeApp, _readonly_tmp, _screen_with_photo, _make_event_screen,
     )
-    from libs.layout_editor import ArtworkPickerOverlay, ConfirmOverlay, DraftPromptOverlay
+    from libs.layout_editor import (
+        ArtworkPickerOverlay, ConfirmOverlay, DIALOG_BG_COLOR, DraftPromptOverlay,
+    )
     from libs.event_editor import EventEditorOverlay, _input, _label
     density = Metrics.density
     monkeypatch = MonkeyPatch()
@@ -124,6 +126,13 @@ def _probe(width, height):
                 child.texture_update()
                 check(child._label.get_extents(child.text)[1] <= child.height,
                       f'event dialog text exceeds its row: {child.text}')
+        def _luminance(rgba):
+            channels = [v / 12.92 if v <= 0.04045
+                        else ((v + 0.055) / 1.055) ** 2.4
+                        for v in rgba[:3]]
+            return sum(a * b for a, b in zip(channels, (0.2126, 0.7152, 0.0722)))
+
+        bg_luminance = _luminance(DIALOG_BG_COLOR)
         for overlay in (
                 ConfirmOverlay(frame, 'Discard unsaved frame changes?', 'DISCARD', lambda: None),
                 DraftPromptOverlay(frame, {}, lambda *_: None, lambda *_: None)):
@@ -131,12 +140,11 @@ def _probe(width, height):
             settle()
             for child in overlay.children[0].children:
                 if isinstance(child, Label) and not isinstance(child, RoundedButton):
-                    channels = [v / 12.92 if v <= 0.04045
-                                else ((v + 0.055) / 1.055) ** 2.4
-                                for v in child.color[:3]]
-                    luminance = sum(a * b for a, b in zip(channels, (0.2126, 0.7152, 0.0722)))
-                    check(1.05 / (luminance + 0.05) >= 4.5,
-                          f'low-contrast text on light dialog: {child.text}')
+                    fg_luminance = _luminance(child.color)
+                    hi = max(fg_luminance, bg_luminance)
+                    lo = min(fg_luminance, bg_luminance)
+                    check((hi + 0.05) / (lo + 0.05) >= 4.5,
+                          f'low-contrast text on dialog: {child.text}')
             overlay.close()
         check(frame.state_label.shorten and frame.canvas_info_label.shorten,
               'long frame identifiers wrap into neighbouring rows')

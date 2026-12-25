@@ -113,7 +113,8 @@ def test_sessions_view_empty_store_is_honest(tmp_path):
         assert snapshot['total'] == 0
         assert 'No sessions' in snapshot['status_text']
         assert snapshot['finder_enabled'] is False
-        assert 'not configured' in snapshot['sharing_label'].lower()
+        assert snapshot['share_enabled'] is False
+        assert 'select a completed session' in snapshot['sharing_label'].lower()
     finally:
         view.clear_widgets()
 
@@ -227,7 +228,7 @@ def test_sessions_view_sharing_state_is_honest_and_optional(tmp_path):
     try:
         snapshot = view.status_snapshot()
         assert snapshot['share_enabled'] is False
-        assert 'not configured' in snapshot['sharing_label'].lower()
+        assert 'disabled' in snapshot['sharing_label'].lower()
         assert view.on_share_action() is False
 
         calls = []
@@ -236,6 +237,7 @@ def test_sessions_view_sharing_state_is_honest_and_optional(tmp_path):
             'label': 'Sharing configured (QR available)',
             'action': lambda: calls.append('qr'),
         }
+        view.share_status_provider = app.get_share_status
         view.refresh()
         snapshot = view.status_snapshot()
         assert snapshot['share_enabled'] is True

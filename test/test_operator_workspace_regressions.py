@@ -369,6 +369,12 @@ def test_operator_reentry_preserves_retina_window_points(workspace, monkeypatch)
         def size(self, value):
             self.system_size = tuple(value)
 
+        def bind(self, **_kwargs):
+            pass
+
+        def unbind(self, **_kwargs):
+            pass
+
     window = RetinaWindow()
     monkeypatch.setattr(module, 'Window', window)
     monkeypatch.setattr(screen, '_show_capture', lambda: None)

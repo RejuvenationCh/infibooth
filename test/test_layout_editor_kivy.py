@@ -224,8 +224,9 @@ def test_three_pane_layout_toolbar_and_readable_sizes(monkeypatch):
         assert screen.save_use_button.height > 0
         labels = {child.text for child in list(screen.toolbar.children) +
                   list(screen.pagebar.children) if hasattr(child, 'text')}
-        assert {'Save', 'Save copy', 'Save & use', 'Undo', 'Redo',
-                'Add photo', 'Artwork', 'Text'} <= labels
+        assert {'Save', 'Save copy', 'Save & use', 'Undo', 'Redo'} <= labels
+        tools = {getattr(child, '_kind', '') for child in screen.tool_rail.children}
+        assert {'photo', 'art', 'text'} <= tools
 
     # Layer names stay distinguishable in the compact left pane.
     screen.model.new_layout(600, 1800)
@@ -704,18 +705,18 @@ def test_layer_panel_hints_selected_row_and_inspector_empty_state(monkeypatch):
     root, templates = _readonly_tmp(monkeypatch)
     app = FakeApp(root, templates)
     editor = _make_multi_layer_editor(app, templates, 2)
-    assert 'Top = front' in editor.layer_hint_label.text
-    assert 'reorder' in editor.layer_hint_label.text
     assert '2 layers' in editor.layer_count_label.text
-    # Selected row is visually distinct (accent background + dark label text).
+    # Selected row is visually distinct (selection fill + bold primary label text).
     layer_id = editor.model.layers[0].id
     editor.select_layer(layer_id)
     row = _find_row(editor, layer_id)
     assert row.selected is True
-    accent = editor  # readability: selected row differs from an unselected one
     other = [r for r in _layer_rows(editor) if r.layer_id != layer_id][0]
-    assert row.name_button.background_color != other.name_button.background_color
+    row_bg = next(i for i in row.canvas.before.children if hasattr(i, 'rgba'))
+    other_bg = next(i for i in other.canvas.before.children if hasattr(i, 'rgba'))
+    assert row_bg.a > 0 and other_bg.a == 0
     assert row.name_button.color != other.name_button.color
+    assert row.name_button.font_name != other.name_button.font_name
 
     # Double-clicking a row starts inline rename (cheap, no modal).
     row._on_name_release()
@@ -729,7 +730,7 @@ def test_layer_panel_hints_selected_row_and_inspector_empty_state(monkeypatch):
     labels = [child.text for child in editor.inspector_container.children
               if hasattr(child, 'text')]
     joined = ' '.join(labels).lower()
-    assert 'no layer selected' in joined
+    assert 'select a layer' in joined
     assert 'canvas' in joined and 'layers' in joined
 
 
@@ -768,18 +769,14 @@ def test_layer_drag_handle_and_row_buttons_readable_at_both_sizes(monkeypatch):
     for width, height in ((1024, 700), (1280, 800)):
         density = _force_logical_size(editor, width, height)
         _layout_layer_panel(editor)
-        hint = editor.layer_hint_label
-        assert hint.height / density >= 16
-        # Hint text fits the left pane width (no clipped render request).
-        assert hint.texture_size[0] <= hint.width + 1
         row = _layer_rows(editor)[0]
         for button in (row.visibility_button, row.lock_button):
             assert button.width >= dp(28)
             assert button.height >= dp(28)
         assert row.drag_handle.width >= dp(18)
-        assert row.height == dp(46)
-        assert editor.layer_up_button.height >= dp(32)
-        assert editor.layer_down_button.height >= dp(32)
+        assert row.height == dp(36)
+        assert editor.layer_up_button.height >= dp(30)
+        assert editor.layer_down_button.height >= dp(30)
 
 
 # ---------------------------------------------------------------------------

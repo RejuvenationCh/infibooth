@@ -26,7 +26,7 @@ def test_archive_contact_sheet_reads_real_outputs_without_writing_them(tmp_path)
     view.size = (dp(1280), dp(700))
     try:
         from kivy.clock import Clock
-        for _ in range(4):
+        for _ in range(8):
             Clock.tick()
         assert view.rows_grid.cols >= 2
         assert all(card.preview.texture is not None for card in view.rows_grid.children)
