@@ -308,7 +308,7 @@ struct EventsWorkspaceView: View {
                                 Text(ev.name)
                                     .font(.callout.weight(sel ? .semibold : .regular))
                                     .lineLimit(1)
-                                Text("\(ev.settings.templates.count) strips · Updated \(ev.updatedAt.prefix(10))")
+                                Text("\(state.store.listTemplates(forEventID: ev.id).count) frames · Updated \(ev.updatedAt.prefix(10))")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -448,21 +448,21 @@ struct EventsWorkspaceView: View {
                         }
                     }
 
-                    // 2. Assigned Strips & Frames
-                    Section("Assigned Strips & Frames") {
-                        if state.templates.isEmpty {
-                            Text("No strip templates yet. Create one below to start designing.")
+                    // 2. Event-Specific Frames & Strips
+                    Section("Frames for This Event") {
+                        let eventTemplates = state.store.listTemplates(forEventID: state.events[idx].id)
+                        if eventTemplates.isEmpty {
+                            Text("No frames in this event yet. Create a new frame or import one from your shared library below.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
-                                ForEach(state.templates, id: \.filename) { item in
-                                    let assigned = state.events[idx].settings.templates.contains(item.filename)
+                                ForEach(eventTemplates, id: \.filename) { item in
                                     VStack(alignment: .leading, spacing: 6) {
-                                        ZStack(alignment: .topTrailing) {
+                                        ZStack {
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                                 .fill(Color(studioHex: p.bgCanvas))
-                                            if let thumb = templateThumbnails[item.filename] {
+                                            if let thumb = templateThumbnails[item.url.path] {
                                                 Image(nsImage: thumb)
                                                     .resizable()
                                                     .aspectRatio(contentMode: .fit)
@@ -471,30 +471,14 @@ struct EventsWorkspaceView: View {
                                                 Image(systemName: "photo.on.rectangle")
                                                     .foregroundStyle(.secondary)
                                             }
-                                            Image(systemName: assigned ? "checkmark.circle.fill" : "circle")
-                                                .symbolRenderingMode(.hierarchical)
-                                                .foregroundStyle(assigned ? Color(studioHex: p.accent) : .secondary)
-                                                .padding(6)
                                         }
                                         .frame(height: 112)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            toggleTemplate(item.filename, forEventIndex: idx)
-                                        }
 
                                         Text(item.name)
                                             .font(.caption.weight(.semibold))
                                             .lineLimit(1)
 
-                                        HStack(spacing: 6) {
-                                            Button {
-                                                toggleTemplate(item.filename, forEventIndex: idx)
-                                            } label: {
-                                                Text(assigned ? "Assigned" : "Assign").frame(maxWidth: .infinity)
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-
+                                        HStack(spacing: 5) {
                                             Button {
                                                 state.loadTemplate(url: item.url)
                                                 state.activeTab = .frames
@@ -503,13 +487,32 @@ struct EventsWorkspaceView: View {
                                             }
                                             .buttonStyle(.borderedProminent)
                                             .controlSize(.mini)
+
+                                            Button {
+                                                state.duplicateTemplate(url: item.url)
+                                                loadTemplateThumbnails()
+                                            } label: {
+                                                Image(systemName: "plus.square.on.square")
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .help("Duplicate frame")
+
+                                            Button(role: .destructive) {
+                                                state.deleteTemplate(url: item.url)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .help("Delete frame")
                                         }
                                     }
                                     .padding(8)
                                     .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(assigned ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: assigned ? 1.5 : 1)
+                                            .stroke(Color(studioHex: p.border), lineWidth: 1)
                                     )
                                 }
                             }
@@ -518,11 +521,8 @@ struct EventsWorkspaceView: View {
 
                         HStack(spacing: 8) {
                             Button {
-                                if let url = state.createNewTemplate(name: "\(state.events[idx].name) 2x6", width: 600, height: 1800) {
-                                    state.events[idx].settings.templates.append(url.lastPathComponent)
-                                    try? state.store.saveEvent(state.events[idx])
-                                    state.activeTab = .frames
-                                }
+                                _ = state.createNewTemplate(name: "\(state.events[idx].name) 2x6", width: 600, height: 1800)
+                                state.activeTab = .frames
                             } label: {
                                 Label("New 2×6 Strip", systemImage: "plus.rectangle.portrait")
                             }
@@ -530,16 +530,29 @@ struct EventsWorkspaceView: View {
                             .controlSize(.small)
 
                             Button {
-                                if let url = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800) {
-                                    state.events[idx].settings.templates.append(url.lastPathComponent)
-                                    try? state.store.saveEvent(state.events[idx])
-                                    state.activeTab = .frames
-                                }
+                                _ = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800)
+                                state.activeTab = .frames
                             } label: {
                                 Label("New 4×6 Frame", systemImage: "plus.rectangle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+
+                            if !state.sharedTemplates.isEmpty {
+                                Menu {
+                                    ForEach(state.sharedTemplates, id: \.filename) { shared in
+                                        Button(shared.name) {
+                                            state.importSharedTemplate(url: shared.url)
+                                            loadTemplateThumbnails()
+                                        }
+                                    }
+                                } label: {
+                                    Label("Import Shared", systemImage: "square.and.arrow.down")
+                                }
+                                .menuStyle(.borderedButton)
+                                .controlSize(.small)
+                                .fixedSize()
+                            }
                         }
                     }
 
@@ -590,6 +603,7 @@ struct EventsWorkspaceView: View {
         }
         .onAppear { loadTemplateThumbnails() }
         .onChange(of: state.templates.count) { _, _ in loadTemplateThumbnails() }
+        .onChange(of: state.selectedEventID) { _, _ in loadTemplateThumbnails() }
         .alert("Delete Event?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
@@ -607,20 +621,12 @@ struct EventsWorkspaceView: View {
         }
     }
 
-    private func toggleTemplate(_ filename: String, forEventIndex idx: Int) {
-        if let existing = state.events[idx].settings.templates.firstIndex(of: filename) {
-            state.events[idx].settings.templates.remove(at: existing)
-        } else {
-            state.events[idx].settings.templates.append(filename)
-        }
-    }
-
     private func loadTemplateThumbnails() {
         for item in state.templates {
-            if templateThumbnails[item.filename] != nil { continue }
+            if templateThumbnails[item.url.path] != nil { continue }
             if let doc = try? LayoutDocument.load(from: item.url),
                let img = CollageRenderer.render(document: doc, photos: [], scale: 0.16) {
-                templateThumbnails[item.filename] = img
+                templateThumbnails[item.url.path] = img
             }
         }
     }

@@ -35,9 +35,15 @@ struct InfiBoothMainApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
             CommandMenu("Workspace") {
+                Button("All Events (Startup Hub)") { state.returnToEventLauncher() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
                 ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { index, tab in
-                    Button(tab.rawValue) { state.activeTab = tab }
-                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                    Button(tab.rawValue) {
+                        state.hasEnteredEvent = true
+                        state.activeTab = tab
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 Divider()
                 Button("Duplicate Selected Layer") { state.editor.duplicateSelected() }
@@ -56,13 +62,19 @@ struct StudioRootView: View {
     var body: some View {
         let p = state.palette
         Group {
-            switch state.activeTab {
-            case .capture: CaptureWorkspaceView()
-            case .frames: FrameEditorView()
-            case .events: EventsWorkspaceView()
-            case .sessions: SessionsWorkspaceView()
-            case .camera: CameraWorkspaceView()
-            case .settings: SettingsWorkspaceView()
+            if state.activeTab == .settings {
+                SettingsWorkspaceView()
+            } else if !state.hasEnteredEvent {
+                EventLauncherView()
+            } else {
+                switch state.activeTab {
+                case .capture: CaptureWorkspaceView()
+                case .frames: FrameEditorView()
+                case .events: EventsWorkspaceView()
+                case .sessions: SessionsWorkspaceView()
+                case .camera: CameraWorkspaceView()
+                case .settings: SettingsWorkspaceView()
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,36 +83,55 @@ struct StudioRootView: View {
         .navigationTitle(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                HStack(spacing: 6) {
-                    Text(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
-                        .font(.headline)
-                    if state.showVersionInToolbar {
-                        Text("v\(AppPaths.appVersion)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if state.hasEnteredEvent || state.activeTab == .settings {
+                        Button {
+                            state.returnToEventLauncher()
+                            if state.activeTab == .settings {
+                                state.activeTab = .capture
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption.weight(.semibold))
+                                Text(state.activeEvent?.name ?? "All Events")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .help("Return to Event Launcher (⌘0)")
+                    } else {
+                        Text(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
+                            .font(.headline)
+                        if state.showVersionInToolbar {
+                            Text("v\(AppPaths.appVersion)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
 
             ToolbarItem(placement: .principal) {
-                Picker("Workspace", selection: Binding(
-                    get: { state.activeTab },
-                    set: { tab in
-                        switchTab(tab)
+                if state.hasEnteredEvent {
+                    Picker("Workspace", selection: Binding(
+                        get: { state.activeTab },
+                        set: { tab in switchTab(tab) }
+                    )) {
+                        ForEach(StudioTab.primaryTabs) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
                     }
-                )) {
-                    ForEach(StudioTab.primaryTabs) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(minWidth: 340, maxWidth: 440)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(minWidth: 340, maxWidth: 440)
             }
 
             ToolbarItemGroup(placement: .automatic) {
                 if state.showCameraChipInToolbar {
                     Button {
+                        state.hasEnteredEvent = true
                         switchTab(.camera)
                     } label: {
                         HStack(spacing: 6) {
@@ -129,7 +160,11 @@ struct StudioRootView: View {
 
                 // Dedicated Settings tab trigger on the rightmost area
                 Button {
-                    switchTab(.settings)
+                    if state.activeTab == .settings {
+                        switchTab(.capture)
+                    } else {
+                        switchTab(.settings)
+                    }
                 } label: {
                     if state.showSettingsLabel {
                         Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")

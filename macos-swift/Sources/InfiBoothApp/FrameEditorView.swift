@@ -218,35 +218,65 @@ struct FrameEditorView: View {
 
     private func framesLibraryContent(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            Menu {
-                Button("2×6 Photo Strip (600×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+            VStack(spacing: 6) {
+                if let evName = state.activeEvent?.name {
+                    HStack {
+                        Text(evName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(state.templates.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                Button("4×6 Portrait (1200×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+
+                Menu {
+                    Button("2×6 Photo Strip (600×1800)") {
+                        _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                    }
+                    Button("4×6 Portrait (1200×1800)") {
+                        _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                    }
+                    Button("4×6 Landscape (1800×1200)") {
+                        _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                    }
+                    Button("4×4 Square (1200×1200)") {
+                        _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                    }
+                } label: {
+                    Label("Create New Frame", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
                 }
-                Button("4×6 Landscape (1800×1200)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+
+                if !state.sharedTemplates.isEmpty {
+                    Menu {
+                        ForEach(state.sharedTemplates, id: \.filename) { shared in
+                            Button(shared.name) {
+                                state.importSharedTemplate(url: shared.url)
+                            }
+                        }
+                    } label: {
+                        Label("Import Shared Frame", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
                 }
-                Button("4×4 Square (1200×1200)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
-                }
-            } label: {
-                Label("Create New Frame", systemImage: "plus")
-                    .frame(maxWidth: .infinity)
             }
-            .menuStyle(.borderedButton)
-            .controlSize(.small)
             .padding(8)
 
             Divider()
 
             if state.templates.isEmpty {
-                ContentUnavailableView(
-                    "No Saved Frames",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("Click Create New Frame above to start designing a strip.")
-                )
+                ContentUnavailableView {
+                    Label("No Event Frames", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text("Frames here belong only to \(state.activeEvent?.name ?? "this event"). Create one or import a shared frame above.")
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(state.templates, id: \.filename) { item in

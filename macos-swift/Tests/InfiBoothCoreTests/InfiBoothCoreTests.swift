@@ -75,14 +75,23 @@ final class InfiBoothCoreTests: XCTestCase {
         try store.deleteEvent(id: duplicated.id)
         XCTAssertEqual(store.listEvents().count, 1)
 
-        // Template duplicate & delete
-        let tplURL = paths.templatesDir.appendingPathComponent("strip.json")
-        try engine.document.save(to: tplURL)
+        // Event-specific template isolation, import, duplicate & delete
+        let sharedURL = paths.templatesDir.appendingPathComponent("strip.json")
+        try engine.document.save(to: sharedURL)
         XCTAssertEqual(store.listTemplates().count, 1)
-        let dupURL = try store.duplicateTemplate(url: tplURL)
-        XCTAssertEqual(store.listTemplates().count, 2)
+        XCTAssertEqual(store.listTemplates(forEventID: ev.id).count, 0)
+
+        let importedURL = try store.importSharedTemplate(url: sharedURL, toEventID: ev.id)
+        XCTAssertEqual(store.listTemplates(forEventID: ev.id).count, 1)
+
+        let dupEvent = try store.duplicateEvent(ev)
+        XCTAssertEqual(store.listTemplates(forEventID: dupEvent.id).count, 1)
+        try store.deleteEvent(id: dupEvent.id)
+
+        let dupURL = try store.duplicateTemplate(url: importedURL, forEventID: ev.id)
+        XCTAssertEqual(store.listTemplates(forEventID: ev.id).count, 2)
         try store.deleteTemplate(url: dupURL)
-        XCTAssertEqual(store.listTemplates().count, 1)
+        XCTAssertEqual(store.listTemplates(forEventID: ev.id).count, 1)
     }
 
     func testPreferencesStorePreservesComments() throws {

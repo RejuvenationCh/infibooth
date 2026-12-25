@@ -81,7 +81,8 @@ public final class StudioAppState: ObservableObject {
     public let drive: GoogleDriveClient
     public let camera: CameraEngine
 
-    @Published public var activeTab: StudioTab = .frames
+    @Published public var hasEnteredEvent: Bool = false
+    @Published public var activeTab: StudioTab = .capture
     @Published public var themeID: StudioThemeID
     @Published public var customAccent: String
 
@@ -125,9 +126,24 @@ public final class StudioAppState: ObservableObject {
     }
 
     @Published public var events: [EventRecord] = []
-    @Published public var selectedEventID: String?
+    @Published public var selectedEventID: String? {
+        didSet {
+            if selectedEventID != oldValue {
+                sessionsEventFilterID = selectedEventID
+                reloadTemplatesForActiveEvent()
+                refreshSessions()
+            }
+        }
+    }
+    /// Frames belonging strictly to the currently selected event.
     @Published public var templates: [(filename: String, url: URL, name: String)] = []
+    /// Shared/legacy templates in `templates/` available for one-click import into an event.
+    @Published public var sharedTemplates: [(filename: String, url: URL, name: String)] = []
     @Published public var activeTemplateURL: URL?
+
+    public var activeEvent: EventRecord? {
+        events.first(where: { $0.id == selectedEventID })
+    }
 
     @Published public var editor: LayoutEditorEngine = LayoutEditorEngine()
     @Published public var sessions: [SessionSummary] = []
@@ -178,6 +194,20 @@ public final class StudioAppState: ObservableObject {
         camera.connect(backend: cameraBackend)
     }
 
+    public func enterEvent(_ event: EventRecord, openTab: StudioTab = .capture) {
+        selectedEventID = event.id
+        sessionsEventFilterID = event.id
+        reloadTemplatesForActiveEvent()
+        refreshSessions()
+        activeTab = openTab
+        hasEnteredEvent = true
+    }
+
+    public func returnToEventLauncher() {
+        hasEnteredEvent = false
+        reloadLibrary()
+    }
+
     public func reloadLibrary() {
         events = store.listEvents()
         if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
@@ -186,14 +216,29 @@ public final class StudioAppState: ObservableObject {
         if sessionsEventFilterID == nil {
             sessionsEventFilterID = selectedEventID
         }
-        templates = store.listTemplates()
-        if activeTemplateURL == nil, let first = templates.first {
+        sharedTemplates = store.listTemplates()
+        reloadTemplatesForActiveEvent()
+        refreshSessions()
+    }
+
+    public func reloadTemplatesForActiveEvent() {
+        if let eventID = selectedEventID {
+            templates = store.listTemplates(forEventID: eventID)
+        } else {
+            templates = []
+        }
+
+        if let active = activeTemplateURL, templates.contains(where: { $0.url == active }) {
+            return
+        }
+        if let first = templates.first {
             loadTemplate(url: first.url)
-        } else if templates.isEmpty && editor.document.layers.isEmpty {
+        } else {
+            activeTemplateURL = nil
+            editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
             _ = editor.addPhotoLayer()
             editor.isDirty = false
         }
-        refreshSessions()
     }
 
     public func loadTemplate(url: URL) {
@@ -215,45 +260,56 @@ public final class StudioAppState: ObservableObject {
     }
 
     public func saveCurrentTemplate(asCopy: Bool = false) {
+        let baseDir: URL
+        if let eventID = selectedEventID {
+            baseDir = store.templatesDir(forEventID: eventID)
+        } else {
+            baseDir = paths.templatesDir
+        }
         let filename: String
-        if asCopy || activeTemplateURL == nil {
+        if asCopy || activeTemplateURL == nil || activeTemplateURL?.deletingLastPathComponent() != baseDir {
             let safe = editor.document.name.replacingOccurrences(of: "/", with: "-")
             filename = "\(safe)-\(Int(Date().timeIntervalSince1970)).json"
         } else {
             filename = activeTemplateURL!.lastPathComponent
         }
-        let target = paths.templatesDir.appendingPathComponent(filename)
+        let target = baseDir.appendingPathComponent(filename)
         do {
+            try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
             try editor.document.save(to: target)
             editor.isDirty = false
             activeTemplateURL = target
-            templates = store.listTemplates()
+            if let eventID = selectedEventID {
+                templates = store.listTemplates(forEventID: eventID)
+            } else {
+                templates = store.listTemplates()
+            }
             statusMessage = "Saved \(editor.document.name)"
         } catch {
             statusMessage = "Save failed: \(error.localizedDescription)"
         }
     }
 
+    public func importSharedTemplate(url: URL) {
+        guard let eventID = selectedEventID else { return }
+        if let imported = try? store.importSharedTemplate(url: url, toEventID: eventID) {
+            templates = store.listTemplates(forEventID: eventID)
+            loadTemplate(url: imported)
+            statusMessage = "Imported frame into event"
+        }
+    }
+
     public func duplicateTemplate(url: URL) {
-        if let copyURL = try? store.duplicateTemplate(url: url) {
-            templates = store.listTemplates()
+        if let copyURL = try? store.duplicateTemplate(url: url, forEventID: selectedEventID) {
+            reloadTemplatesForActiveEvent()
             loadTemplate(url: copyURL)
         }
     }
 
     public func deleteTemplate(url: URL) {
         try? store.deleteTemplate(url: url)
-        templates = store.listTemplates()
-        if activeTemplateURL == url {
-            if let first = templates.first {
-                loadTemplate(url: first.url)
-            } else {
-                activeTemplateURL = nil
-                editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
-                _ = editor.addPhotoLayer()
-                editor.isDirty = false
-            }
-        }
+        if activeTemplateURL == url { activeTemplateURL = nil }
+        reloadTemplatesForActiveEvent()
         statusMessage = "Deleted frame"
     }
 

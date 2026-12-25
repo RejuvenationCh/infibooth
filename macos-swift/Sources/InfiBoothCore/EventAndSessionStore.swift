@@ -182,6 +182,19 @@ public struct EventAndSessionStore: Sendable {
         copy.createdAt = now
         copy.updatedAt = now
         try saveEvent(copy)
+
+        // Clone event-specific templates if present
+        let fm = FileManager.default
+        let srcTemplates = templatesDir(forEventID: event.id)
+        if fm.fileExists(atPath: srcTemplates.path) {
+            let dstTemplates = templatesDir(forEventID: copy.id)
+            try fm.createDirectory(at: dstTemplates, withIntermediateDirectories: true)
+            if let files = try? fm.contentsOfDirectory(at: srcTemplates, includingPropertiesForKeys: nil) {
+                for file in files where file.pathExtension.lowercased() == "json" {
+                    try? fm.copyItem(at: file, to: dstTemplates.appendingPathComponent(file.lastPathComponent))
+                }
+            }
+        }
         return copy
     }
 
@@ -192,9 +205,26 @@ public struct EventAndSessionStore: Sendable {
         }
     }
 
+    /// Directory holding frames/strips belonging exclusively to a single event.
+    public func templatesDir(forEventID eventID: String) -> URL {
+        paths.eventsDir
+            .appendingPathComponent(eventID, isDirectory: true)
+            .appendingPathComponent("templates", isDirectory: true)
+    }
+
+    /// Lists shared/global templates in `templates/` (used for one-click import into an event).
     public func listTemplates() -> [(filename: String, url: URL, name: String)] {
+        listTemplates(in: paths.templatesDir)
+    }
+
+    /// Lists frames/strips belonging exclusively to the given event.
+    public func listTemplates(forEventID eventID: String) -> [(filename: String, url: URL, name: String)] {
+        listTemplates(in: templatesDir(forEventID: eventID))
+    }
+
+    private func listTemplates(in directory: URL) -> [(filename: String, url: URL, name: String)] {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: paths.templatesDir, includingPropertiesForKeys: nil) else {
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
             return []
         }
         return files
@@ -207,12 +237,27 @@ public struct EventAndSessionStore: Sendable {
     }
 
     @discardableResult
-    public func duplicateTemplate(url: URL) throws -> URL {
+    public func duplicateTemplate(url: URL, forEventID eventID: String? = nil) throws -> URL {
         var doc = try LayoutDocument.load(from: url)
         doc.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         doc.name = "\(doc.name) Copy"
         let safe = doc.name.replacingOccurrences(of: "/", with: "-")
-        let target = paths.templatesDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
+        let baseDir = eventID.map { templatesDir(forEventID: $0) } ?? url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        let target = baseDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
+        try doc.save(to: target)
+        return target
+    }
+
+    /// Copies a shared/global template into a specific event's private templates folder.
+    @discardableResult
+    public func importSharedTemplate(url: URL, toEventID eventID: String) throws -> URL {
+        var doc = try LayoutDocument.load(from: url)
+        doc.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let baseDir = templatesDir(forEventID: eventID)
+        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        let safe = doc.name.replacingOccurrences(of: "/", with: "-")
+        let target = baseDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
         try doc.save(to: target)
         return target
     }
