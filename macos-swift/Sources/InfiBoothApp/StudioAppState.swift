@@ -158,8 +158,12 @@ public final class StudioAppState: ObservableObject {
         didSet {
             if selectedEventID != oldValue {
                 sessionsEventFilterID = selectedEventID
-                reloadTemplatesForActiveEvent()
-                refreshSessions()
+                // Only load heavy templates/sessions when inside an event workspace;
+                // clicking cards in the Event Launcher stays 0ms instantaneous.
+                if hasEnteredEvent {
+                    reloadTemplatesForActiveEvent()
+                    refreshSessionsAsync()
+                }
             }
         }
     }
@@ -253,12 +257,12 @@ public final class StudioAppState: ObservableObject {
     }
 
     public func enterEvent(_ event: EventRecord, openTab: StudioTab = .capture) {
+        hasEnteredEvent = true
         selectedEventID = event.id
         sessionsEventFilterID = event.id
         reloadTemplatesForActiveEvent()
-        refreshSessions()
+        refreshSessionsAsync()
         activeTab = openTab
-        hasEnteredEvent = true
     }
 
     public func returnToEventLauncher() {
@@ -403,9 +407,21 @@ public final class StudioAppState: ObservableObject {
     }
 
     public func refreshSessions() {
-        sessions = store.listSessions(eventID: sessionsEventFilterID)
-        if selectedSessionID == nil || !sessions.contains(where: { $0.id == selectedSessionID }) {
-            selectedSessionID = sessions.first?.id
+        refreshSessionsAsync()
+    }
+
+    public func refreshSessionsAsync() {
+        let filterID = sessionsEventFilterID
+        let storeCopy = store
+        Task.detached(priority: .userInitiated) {
+            let loaded = storeCopy.listSessions(eventID: filterID)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.sessions = loaded
+                if self.selectedSessionID == nil || !loaded.contains(where: { $0.id == self.selectedSessionID }) {
+                    self.selectedSessionID = loaded.first?.id
+                }
+            }
         }
     }
 

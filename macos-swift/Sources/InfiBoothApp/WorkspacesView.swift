@@ -510,14 +510,17 @@ struct EventsWorkspaceView: View {
                     }
 
                     // 2. Event-Specific Frames & Strips
-                    Section("Frames for This Event") {
+                    Section {
                         let eventTemplates = state.store.listTemplates(forEventID: state.events[idx].id)
+                        let cardMinWidth = round(160 * state.browserZoom)
+                        let cardThumbHeight = round(135 * state.browserZoom)
+
                         if eventTemplates.isEmpty {
                             Text("No frames in this event yet. Create a new frame or import one from your shared library below.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: cardMinWidth), spacing: 10)], spacing: 10) {
                                 ForEach(eventTemplates, id: \.filename) { item in
                                     VStack(alignment: .leading, spacing: 6) {
                                         ZStack {
@@ -533,21 +536,18 @@ struct EventsWorkspaceView: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                         }
-                                        .frame(height: 112)
+                                        .frame(height: cardThumbHeight)
 
                                         Text(item.name)
                                             .font(.caption.weight(.semibold))
                                             .lineLimit(1)
 
                                         HStack(spacing: 5) {
-                                            Button {
+                                            Button("Edit") {
                                                 state.loadTemplate(url: item.url)
                                                 state.activeTab = .frames
-                                            } label: {
-                                                Text("Edit").frame(maxWidth: .infinity)
                                             }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.mini)
+                                            .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
                                             Button {
                                                 state.duplicateTemplate(url: item.url)
@@ -555,17 +555,15 @@ struct EventsWorkspaceView: View {
                                             } label: {
                                                 Image(systemName: "plus.square.on.square")
                                             }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
+                                            .studioButton(p, variant: .secondary, compact: true)
                                             .help("Duplicate frame")
 
-                                            Button(role: .destructive) {
+                                            Button {
                                                 state.deleteTemplate(url: item.url)
                                             } label: {
                                                 Image(systemName: "trash")
                                             }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
+                                            .studioButton(p, variant: .destructive, compact: true)
                                             .help("Delete frame")
                                         }
                                     }
@@ -587,8 +585,7 @@ struct EventsWorkspaceView: View {
                             } label: {
                                 Label("New 2×6 Strip", systemImage: "plus.rectangle.portrait")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .studioButton(p, variant: .secondary, compact: true)
 
                             Button {
                                 _ = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800)
@@ -596,8 +593,7 @@ struct EventsWorkspaceView: View {
                             } label: {
                                 Label("New 4×6 Frame", systemImage: "plus.rectangle")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .studioButton(p, variant: .secondary, compact: true)
 
                             if !state.sharedTemplates.isEmpty {
                                 Menu {
@@ -608,12 +604,32 @@ struct EventsWorkspaceView: View {
                                         }
                                     }
                                 } label: {
-                                    Label("Import Shared", systemImage: "square.and.arrow.down")
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "square.and.arrow.down")
+                                            .font(.caption)
+                                        Text("Import Shared")
+                                            .font(.callout.weight(.medium))
+                                        Image(systemName: "chevron.down")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .foregroundStyle(Color(studioHex: p.text))
                                 }
-                                .menuStyle(.borderedButton)
-                                .controlSize(.small)
+                                .menuStyle(.borderlessButton)
+                                .studioMenuChrome(p)
                                 .fixedSize()
                             }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Frames for This Event")
+                            Spacer()
+                            StudioGridZoomRocker(
+                                value: $state.browserZoom,
+                                range: 0.7...1.8,
+                                palette: p,
+                                showPercentage: false
+                            )
                         }
                     }
 
@@ -705,13 +721,33 @@ struct SessionsWorkspaceView: View {
                 Text("Event")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("Event Filter", selection: $state.sessionsEventFilterID) {
-                    Text("All Events").tag(Optional<String>.none)
-                    ForEach(state.events) { ev in Text(ev.name).tag(Optional(ev.id)) }
+                Menu {
+                    Button("All Events") {
+                        state.sessionsEventFilterID = nil
+                        state.refreshSessions()
+                    }
+                    Divider()
+                    ForEach(state.events) { ev in
+                        Button(ev.name) {
+                            state.sessionsEventFilterID = ev.id
+                            state.refreshSessions()
+                        }
+                    }
+                } label: {
+                    let currentLabel = state.events.first(where: { $0.id == state.sessionsEventFilterID })?.name ?? "All Events"
+                    HStack(spacing: 6) {
+                        Text(currentLabel)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(Color(studioHex: p.text))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 220)
-                .onChange(of: state.sessionsEventFilterID) { _, _ in state.refreshSessions() }
+                .menuStyle(.borderlessButton)
+                .studioMenuChrome(p)
+                .frame(maxWidth: 230, alignment: .leading)
 
                 Text("\(state.sessions.count) sessions (read-only)")
                     .font(.caption.monospacedDigit())
@@ -725,8 +761,7 @@ struct SessionsWorkspaceView: View {
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .studioButton(p, variant: .secondary, compact: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
@@ -812,18 +847,16 @@ struct SessionsWorkspaceView: View {
                                     NSWorkspace.shared.activateFileViewerSelecting([sess.previewImageURL ?? sess.directory])
                                 } label: {
                                     Label("Show in Finder", systemImage: "folder")
-                                        .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
                                 if let shareURL = sess.shareURL, !shareURL.isEmpty {
                                     Button {
                                         showQR.toggle()
                                     } label: {
                                         Label("QR Code", systemImage: "qrcode")
-                                            .frame(maxWidth: .infinity)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                                     .popover(isPresented: $showQR) {
                                         VStack(spacing: 10) {
                                             if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
@@ -853,33 +886,15 @@ struct SessionsWorkspaceView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    HStack(spacing: 6) {
-                        Button { state.zoomOut() } label: {
-                            Image(systemName: "minus.magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        Slider(value: $state.browserZoom, in: 0.7...1.8)
-                            .controlSize(.mini)
-                            .frame(width: 96)
-                        Button { state.zoomIn() } label: {
-                            Image(systemName: "plus.magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        Button("\(Int(round(state.browserZoom * 100)))%") {
-                            state.resetZoom()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 36, alignment: .trailing)
-                    }
+                    StudioGridZoomRocker(
+                        value: $state.browserZoom,
+                        range: 0.7...1.8,
+                        palette: p,
+                        onReset: { state.resetZoom() }
+                    )
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .background(Color(studioHex: p.bgPanel))
             }
         }

@@ -235,14 +235,27 @@ struct FrameEditorView: View {
     // MARK: - Frames & Layers Sidebar
     private func layersPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            Picker("", selection: $sidebarMode) {
+            HStack(spacing: 3) {
                 ForEach(LeftSidebarMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    let active = sidebarMode == mode
+                    Button {
+                        sidebarMode = mode
+                    } label: {
+                        Text(mode.rawValue)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .foregroundStyle(Color(studioHex: active ? p.text : p.text2))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(active ? Color(studioHex: p.bgPanel) : .clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
+            .padding(3)
+            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(Color(studioHex: p.bgChrome))
@@ -287,11 +300,20 @@ struct FrameEditorView: View {
                         _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
                     }
                 } label: {
-                    Label("Create New Frame", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.semibold))
+                        Text("Create New Frame")
+                            .font(.callout.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(Color(studioHex: p.text))
                 }
-                .menuStyle(.borderedButton)
-                .controlSize(.small)
+                .menuStyle(.borderlessButton)
+                .studioMenuChrome(p)
 
                 if !state.sharedTemplates.isEmpty {
                     Menu {
@@ -301,11 +323,20 @@ struct FrameEditorView: View {
                             }
                         }
                     } label: {
-                        Label("Import Shared Frame", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.caption.weight(.medium))
+                            Text("Import Shared Frame")
+                                .font(.callout.weight(.medium))
+                            Spacer()
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(Color(studioHex: p.text))
                     }
-                    .menuStyle(.borderedButton)
-                    .controlSize(.small)
+                    .menuStyle(.borderlessButton)
+                    .studioMenuChrome(p)
                 }
             }
             .padding(8)
@@ -527,10 +558,10 @@ struct FrameEditorView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let doc = state.editor.document
-                let railClearance: CGFloat = toolButtonSize + 44
-                let dockClearance: CGFloat = toolButtonSize + 44
-                let availW = max(120, geo.size.width - railClearance - 36)
-                let availH = max(120, geo.size.height - dockClearance - 32)
+                let railClearance: CGFloat = toolButtonSize + 24
+                let dockClearance: CGFloat = toolButtonSize + 28
+                let availW = max(160, geo.size.width - railClearance - 24)
+                let availH = max(160, geo.size.height - dockClearance - 14)
                 let fitScale = min(
                     max(0.05, availW / CGFloat(doc.page.width)),
                     max(0.05, availH / CGFloat(doc.page.height))
@@ -1193,8 +1224,12 @@ struct FrameEditorView: View {
                     state.editor.isDirty = true
                 }
             ))
-            .textFieldStyle(.roundedBorder)
-            .controlSize(.small)
+            .textFieldStyle(.plain)
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
 
             Text("Paper Size Presets")
                 .font(.caption.weight(.semibold))
@@ -1272,7 +1307,7 @@ struct FrameEditorView: View {
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
                 .frame(width: 22, alignment: .leading)
-            TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number)
+            TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number.grouping(.never))
                 .labelsHidden()
                 .textFieldStyle(.plain)
                 .font(.caption.monospacedDigit())

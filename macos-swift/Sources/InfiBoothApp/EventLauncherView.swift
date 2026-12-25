@@ -84,7 +84,7 @@ struct EventLauncherView: View {
 
                 Divider()
 
-                // Native macOS Bottom Status + Zoom Slider (Finder / Photos style)
+                // Native macOS Bottom Status + Grid Zoom Rocker
                 HStack(spacing: 10) {
                     Text("\(filteredEvents.count) \(filteredEvents.count == 1 ? "event" : "events")  ·  Double-click an event to open")
                         .font(.caption2)
@@ -93,36 +93,12 @@ struct EventLauncherView: View {
 
                     Spacer()
 
-                    HStack(spacing: 6) {
-                        Button { state.zoomOut() } label: {
-                            Image(systemName: "minus.magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Zoom Out (⌘-)")
-
-                        Slider(value: $state.browserZoom, in: 0.7...1.8)
-                            .controlSize(.mini)
-                            .frame(width: 96)
-
-                        Button { state.zoomIn() } label: {
-                            Image(systemName: "plus.magnifyingglass")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Zoom In (⌘+)")
-
-                        Button("\(Int(round(state.browserZoom * 100)))%") {
-                            state.resetZoom()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 36, alignment: .trailing)
-                        .help("Reset Zoom (⌘0)")
-                    }
+                    StudioGridZoomRocker(
+                        value: $state.browserZoom,
+                        range: 0.7...1.8,
+                        palette: p,
+                        onReset: { state.resetZoom() }
+                    )
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)

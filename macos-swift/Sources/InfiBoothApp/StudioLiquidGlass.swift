@@ -200,3 +200,89 @@ extension View {
             )
     }
 }
+
+/// Tactile macOS grid-density zoom rocker: [ ⊞ (dense 3×3) ──◯── ⊞ (large 2×2) ]
+struct StudioGridZoomRocker: View {
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+    let palette: StudioPalette
+    var showPercentage: Bool = true
+    var onReset: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    value = max(range.lowerBound, round((value - 0.15) * 100) / 100)
+                } label: {
+                    Image(systemName: "square.grid.3x3")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(studioHex: palette.text2))
+                }
+                .buttonStyle(.plain)
+                .help("Smaller grid items (⌘-)")
+                .accessibilityLabel("Smaller grid items")
+
+                GeometryReader { geo in
+                    let w = max(1, geo.size.width)
+                    let norm = CGFloat((value - range.lowerBound) / max(0.001, range.upperBound - range.lowerBound))
+                    let thumbSize: CGFloat = 16
+                    let travel = max(1, w - thumbSize)
+                    let thumbX = norm * travel
+
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color(studioHex: palette.border))
+                            .frame(height: 4)
+
+                        Capsule()
+                            .fill(Color(studioHex: palette.bgPanel))
+                            .frame(width: thumbSize, height: thumbSize)
+                            .overlay(
+                                Capsule().stroke(Color(studioHex: palette.borderStrong), lineWidth: 1.25)
+                            )
+                            .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
+                            .offset(x: thumbX)
+                    }
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { drag in
+                                let pct = min(1, max(0, (drag.location.x - thumbSize / 2) / travel))
+                                let mapped = range.lowerBound + pct * (range.upperBound - range.lowerBound)
+                                value = round(mapped * 100) / 100
+                            }
+                    )
+                }
+                .frame(width: 92, height: 18)
+
+                Button {
+                    value = min(range.upperBound, round((value + 0.15) * 100) / 100)
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(studioHex: palette.text2))
+                }
+                .buttonStyle(.plain)
+                .help("Larger grid items (⌘+)")
+                .accessibilityLabel("Larger grid items")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color(studioHex: palette.bgRaised), in: Capsule())
+            .overlay(Capsule().stroke(Color(studioHex: palette.border), lineWidth: 1))
+
+            if showPercentage {
+                Button("\(Int(round(value * 100)))%") {
+                    if let onReset { onReset() } else { value = 1.0 }
+                }
+                .buttonStyle(.plain)
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(Color(studioHex: palette.text2))
+                .frame(minWidth: 34, alignment: .trailing)
+                .help("Reset Zoom (⌘0)")
+            }
+        }
+    }
+}
