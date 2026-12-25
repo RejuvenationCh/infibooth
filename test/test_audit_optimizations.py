@@ -240,63 +240,6 @@ def test_ringled_ws2812_get_returns_pixel_by_index():
     assert ws.get(1) == [0, 255, 0]
 
 
-def test_web_stats_requires_admin_auth(tmp_path):
-    """GET /stats must require admin authentication so LAN clients cannot scrape analytics."""
-    from libs.web_server import WebServer
-
-    server = WebServer(str(tmp_path), admin_password='secret', public_gallery=False)
-    client = server.app.test_client()
-    resp = client.get('/stats')
-    assert resp.status_code in (302, 401, 403), f'/stats leaked with status {resp.status_code}'
-
-
-def test_web_admin_routes_reject_cross_origin(tmp_path):
-    """Mutating admin endpoints must reject cross-origin requests."""
-    from libs.web_server import WebServer
-
-    server = WebServer(str(tmp_path), admin_password='secret', public_gallery=False)
-    client = server.app.test_client()
-    with client.session_transaction() as sess:
-        sess['is_admin_authenticated'] = True
-
-    resp_logs = client.delete('/api/admin/logs', headers={'Origin': 'https://evil.example'})
-    assert resp_logs.status_code == 403
-
-    resp_cfg = client.post('/admin/config', headers={'Origin': 'https://evil.example'})
-    assert resp_cfg.status_code == 403
-
-
-def test_web_admin_login_rate_limited(tmp_path):
-    """Repeated failed admin logins must trigger rate limiting (429)."""
-    from libs.web_server import WebServer
-
-    server = WebServer(str(tmp_path), admin_password='secret', public_gallery=False)
-    client = server.app.test_client()
-    statuses = [
-        client.post('/admin/login', data={'password': 'wrong'}).status_code
-        for _ in range(12)
-    ]
-    assert 429 in statuses, f'Expected 429 rate limit, got {statuses}'
-
-
-def test_web_validate_template_layout_fails_closed(tmp_path, monkeypatch):
-    """_validate_template_layout must not fail open when layout_schema import fails."""
-    import builtins
-    from libs.web_server import WebServer
-
-    server = WebServer(str(tmp_path), admin_password='secret')
-    real_import = builtins.__import__
-
-    def broken_import(name, *args, **kwargs):
-        if name == 'libs.layout_schema':
-            raise ImportError('simulated missing schema')
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, '__import__', broken_import)
-    errors = server._validate_template_layout({'name': '', 'page': {}})
-    assert errors, '_validate_template_layout failed open with empty errors'
-
-
 def test_stats_store_track_photo_taken_bounds_sessions(tmp_path):
     """StatsStore.track_photo_taken must bound the sessions list rather than growing forever."""
     from libs.stats_store import StatsStore
@@ -420,16 +363,3 @@ def test_outbox_prunes_old_terminal_jobs(tmp_path):
     ids = {j['id'] for j in outbox.jobs()}
     assert old_job['id'] not in ids
     assert new_job['id'] in ids
-
-
-def test_web_startscreen_background_blocks_paths_outside_roots(tmp_path):
-    """_resolve_start_screen_background_path must reject absolute paths outside data_root/project_root."""
-    from libs.web_server import WebServer
-
-    outside = tmp_path / 'secret.png'
-    outside.write_bytes(b'not-an-asset')
-
-    server = WebServer(str(tmp_path / 'dcim'), admin_password='secret')
-    resolved = server._resolve_start_screen_background_path(configured_path=str(outside))
-    default_path = server._resolve_start_screen_background_path(use_default=True)
-    assert resolved == default_path

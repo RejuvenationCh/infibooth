@@ -125,7 +125,7 @@ def test_spec_uses_version_module_and_build_id_not_hardcoded_versions():
 
 def test_spec_bundles_required_read_only_resources_only():
     text = SPEC.read_text()
-    for resource in ("ROOT / 'assets'", "ROOT / 'web'", "ROOT / 'translations'",
+    for resource in ("ROOT / 'assets'", "ROOT / 'translations'",
                      "ROOT / 'templates'", "ROOT / 'config.ini'"):
         assert resource in text, f'spec must bundle {resource}'
     # Writable user data / checkout-only trees must never be datas sources.

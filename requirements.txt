@@ -2,5 +2,4 @@ numpy
 kivy
 opencv-python-headless
 psutil
-flask
 qrcode[pil]

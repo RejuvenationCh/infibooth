@@ -134,11 +134,7 @@ def test_gdrive_auth_tool_imports_rclone_conf(tmp_path):
     assert data['refresh_token'] == 'rt'
 
 
-def test_webserver_config_lock_and_ui_qol_guards():
-    ws_src = Path('libs/web_server.py').read_text(encoding='utf-8')
-    assert 'self._config_lock = threading.Lock()' in ws_src
-    assert 'with self._config_lock:' in ws_src
-
+def test_desktop_ui_qol_guards():
     views_src = Path('libs/operator_views.py').read_text(encoding='utf-8')
     assert '_on_share_modal_key' in views_src
     assert '_retrying' in views_src
@@ -146,6 +142,3 @@ def test_webserver_config_lock_and_ui_qol_guards():
     ev_src = Path('libs/event_editor.py').read_text(encoding='utf-8')
     idx = ev_src.index('def on_exit(self, kwargs={}):')
     assert 'Window.unbind(size=self._on_window_resize)' in ev_src[idx:idx + 350]
-
-    logs_src = Path('web/admin/logs.html').read_text(encoding='utf-8')
-    assert 'data.truncated' in logs_src

@@ -548,54 +548,6 @@ class FakeConfig:
         return 'admin'
 
 
-def test_web_server_receives_stores_and_sharing_config(tmp_path, monkeypatch):
-    captured = {}
-
-    class FakeWebServer:
-        def __init__(self, save_directory, **kwargs):
-            captured['save_directory'] = save_directory
-            captured.update(kwargs)
-
-        def start(self):
-            return True
-
-    monkeypatch.setattr(photoboothapp, 'WebServer', FakeWebServer)
-    events_store = object()
-    sessions_store = object()
-    guest_access = object()
-    outbox = object()
-    worker = object()
-    app = _event_app(
-        tmp_path,
-        save_directory=os.path.join(str(tmp_path), 'save'),
-        stats_store=FakeStats(),
-        event_store=events_store,
-        session_store=sessions_store,
-        guest_access=guest_access,
-        delivery_outbox=outbox,
-        delivery_worker=worker,
-        SHARE_BASE_URL='https://booth.example.com',
-        TOKEN_TTL_HOURS=6,
-        _resolved_share_base=lambda: 'https://booth.example.com',
-    )
-
-    app._init_web_server(FakeConfig())
-
-    assert captured['port'] == 5000
-    assert captured['events_store'] is events_store
-    assert captured['sessions_store'] is sessions_store
-    assert captured['guest_access'] is guest_access
-    assert captured['outbox'] is outbox
-    assert captured['delivery_worker'] is worker
-    assert captured['public_gallery'] is False
-    sharing = captured['sharing_config']
-    assert sharing['base_url'] == 'https://booth.example.com'
-    assert sharing['public_base_url'] == 'https://booth.example.com'
-    assert sharing['token_ttl_seconds'] == 6 * 3600
-    assert sharing['whatsapp_enabled'] is True
-    assert sharing['email_enabled'] is False
-
-
 def test_build_share_state_uses_real_stores_and_public_configured_url(tmp_path):
     from libs.events import EventStore
     from libs.guest_access import GuestAccessStore
@@ -657,53 +609,6 @@ def _real_stack(tmp_path):
     session.complete()
     guest_access = GuestAccessStore(events_root / 'guest_tokens.json')
     return event_store, sessions, session, guest_access
-
-
-def test_real_web_server_serves_only_the_token_session(tmp_path, monkeypatch):
-    from libs.web_server import WebServer as RealWebServer
-
-    class NoStartWebServer(RealWebServer):
-        def start(self, *args, **kwargs):
-            return True
-
-    monkeypatch.setattr(photoboothapp, 'WebServer', NoStartWebServer)
-    event_store, sessions, session, guest_access = _real_stack(tmp_path)
-    save_directory = tmp_path / 'save'
-    save_directory.mkdir()
-    app = _event_app(
-        tmp_path,
-        save_directory=str(save_directory),
-        stats_store=FakeStats(),
-        event_store=event_store,
-        session_store=sessions,
-        guest_access=guest_access,
-        SHARE=True,
-        WEB_PORT=5099,
-        SHARING_MODE='lan',
-        SHARE_BASE_URL='https://booth.example.com',
-        TOKEN_TTL_HOURS=24,
-    )
-    app._init_web_server(FakeConfig())
-    token = guest_access.create(session.id, session.event_id, ttl_seconds=3600)
-    client = app.web_server.app.test_client()
-
-    page = client.get(f'/s/{token}')
-    assert page.status_code == 200
-    assert b'collage' in page.data or b'Gala' in page.data
-
-    photo = client.get(f'/s/{token}/photo')
-    assert photo.status_code == 200
-    assert photo.data == b'guest-collage-bytes'
-    assert photo.headers['Content-Type'].startswith('image/')
-
-    download = client.get(f'/s/{token}/download')
-    assert download.status_code == 200
-    assert 'attachment' in download.headers['Content-Disposition'].lower()
-
-    # Unknown or revoked tokens never expose a session.
-    assert client.get('/s/unknown-token-xyz').status_code in (404, 410)
-    guest_access.revoke(token)
-    assert client.get(f'/s/{token}').status_code in (404, 410)
 
 
 def test_init_delivery_uses_durable_outbox_across_restarts(tmp_path, monkeypatch):

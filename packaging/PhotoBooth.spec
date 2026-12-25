@@ -51,7 +51,6 @@ def _collect_runtime_assets(assets_root):
     return entries
 
 datas = _collect_runtime_assets(ROOT / 'assets') + [
-    (str(ROOT / 'web'), 'web'),
     (str(ROOT / 'translations'), 'translations'),
     (str(ROOT / 'templates'), 'templates'),
     (str(ROOT / 'config.ini'), '.'),

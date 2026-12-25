@@ -103,36 +103,6 @@ def test_cv2_and_gphoto2_capture_apply_zoom_above_one_and_shutdown_executor(tmp_
     assert getattr(gexec, '_shutdown', False) is True
 
 
-def test_webserver_stop_blocks_watchdog_resurrection(tmp_path):
-    from libs.web_server import WebServer
-
-    ws = WebServer(str(tmp_path), port=0)
-    ws._watchdog_stop.set()
-    started = ws.start(force_restart=True)
-    assert started is False
-    assert ws._watchdog_stop.is_set() is True
-
-
-def test_webserver_admin_login_failures_prunes_stale_entries(tmp_path):
-    from libs.web_server import WebServer
-
-    ws = WebServer(str(tmp_path), port=0)
-    ws._admin_login_failures = {'stale-ip': [time.monotonic() - 120.0]}
-    ws._record_failed_admin_login('fresh-ip')
-    assert 'stale-ip' not in ws._admin_login_failures
-
-
-def test_webserver_admin_password_reads_global_section_only(tmp_path):
-    from libs.web_server import WebServer
-
-    ws = WebServer(str(tmp_path), port=0)
-    cfg = tmp_path / 'config.ini'
-    cfg.write_text('[Other]\nADMIN_PASSWORD = wrong\n\n[Global]\nADMIN_PASSWORD = realpass\n', encoding='utf-8')
-    ws.config_file = str(cfg)
-    ws._refresh_admin_password_from_config(cfg.read_text(encoding='utf-8'))
-    assert ws.admin_password == 'realpass'
-
-
 def test_template_collage_handles_corrupt_image_and_grayscale_overlay_and_print_path(tmp_path):
     from libs.template_collage import TemplateCollage
 

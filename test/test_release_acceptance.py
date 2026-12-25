@@ -21,7 +21,6 @@ from libs.events import EventStore
 from libs.guest_access import GuestAccessStore
 from libs.sessions import SessionStore
 from libs.template_collage import load_templates
-from libs.web_server import WebServer as RealWebServer
 from photoboothapp import PhotoboothApp
 
 
@@ -71,11 +70,6 @@ def make_camera_frame(text='SONY ZV-E10 STILL'):
     ok, buffer = cv2.imencode('.jpg', image)
     assert ok
     return buffer.tobytes()
-
-
-class NoStartWebServer(RealWebServer):
-    def start(self, *args, **kwargs):
-        return True
 
 
 class FakeConfig:
@@ -136,7 +130,6 @@ def build_app(tmp_path, monkeypatch):
         target(*args, **kwargs)
 
     app._start_background_process = run_synchronously
-    monkeypatch.setattr(photoboothapp, 'WebServer', NoStartWebServer)
     return app, load_templates('templates')
 
 
@@ -233,33 +226,18 @@ def test_full_mock_release_flow(tmp_path, monkeypatch):
     record = app.guest_access.resolve(share['token'])
     assert record['session_id'] == session.id
 
-    # 6. The real Flask app serves only that session's rendered output.
-    app._init_web_server(FakeConfig())
-    client = app.web_server.app.test_client()
-    page = client.get(f'/s/{share["token"]}')
-    assert page.status_code == 200
-    photo = client.get(f'/s/{share["token"]}/photo')
-    assert photo.status_code == 200
-    assert hashlib.sha256(photo.data).hexdigest() == _sha256(os.path.join(session.directory, 'outputs', 'collage.jpg'))
-    download = client.get(f'/s/{share["token"]}/download')
-    assert download.status_code == 200
-    assert 'attachment' in download.headers['Content-Disposition'].lower()
-
-    # 7. A failed/unconfigured online delivery keeps the photo and queued state.
+    # 6. A failed/unconfigured online delivery keeps the photo and queued state.
     output_path = str(session.directory / 'outputs' / 'collage.jpg')
     job = app.delivery_outbox.enqueue(
         'email', session.id, output_path, recipient='guest@example.com',
     )
     reloaded = Outbox(os.path.join(app.EVENTS_DIRECTORY, 'delivery_outbox.json'))
     assert any(entry['id'] == job['id'] for entry in reloaded.jobs())
-    email_response = client.post(f'/s/{share["token"]}/email', data={'email': 'guest@example.com'})
-    assert email_response.status_code in (200, 400, 429, 503)
-    assert b'sent' not in email_response.data.lower() or b'not' in email_response.data.lower()
     assert os.path.isfile(output_path)
 
-    # 8. Revocation closes guest access without deleting the photo.
+    # 7. Revocation closes guest access without deleting the photo.
     app.guest_access.revoke(share['token'])
-    assert client.get(f'/s/{share["token"]}').status_code in (404, 410)
+    assert app.guest_access.resolve(share['token']) is None
     assert os.path.isfile(output_path)
 
 
@@ -289,15 +267,7 @@ def test_second_guest_cannot_see_previous_session(tmp_path, monkeypatch):
     assert app.guest_access.resolve(first_share['token'])['session_id'] == first.id
     assert app.guest_access.resolve(second_share['token'])['session_id'] == second.id
 
-    app._init_web_server(FakeConfig())
-    client = app.web_server.app.test_client()
-    first_photo = client.get(f'/s/{first_share["token"]}/photo')
-    second_photo = client.get(f'/s/{second_share["token"]}/photo')
-    assert first_photo.status_code == 200 and second_photo.status_code == 200
-    assert first_photo.data == first_output
-    assert second_photo.data == second_output
-    assert first_photo.data != second_photo.data
     first_token = first_share['token']
     app.guest_access.revoke(first_token)
-    assert client.get(f'/s/{first_token}/photo').status_code in (404, 410)
-    assert client.get(f'/s/{second_share["token"]}/photo').status_code == 200
+    assert app.guest_access.resolve(first_token) is None
+    assert app.guest_access.resolve(second_share['token'])['session_id'] == second.id

@@ -96,8 +96,6 @@ from libs.stats_store import StatsStore
 from libs.template_collage import load_templates
 from libs.usb_transfer import UsbTransfer
 
-# Lazily populated on first WebServer startup so importing photoboothapp stays free of Flask.
-WebServer = None
 
 RINGLED = None
 
@@ -280,8 +278,6 @@ class PhotoboothApp(App):
         else:
             Logger.info('PhotoboothApp: USB export disabled')
         
-        # Defer Flask/WebServer startup past the first frame so startup stays fast.
-        self._web_server_config = config
         self.web_server = None
 
         self._log_disk_space('startup')
@@ -347,8 +343,6 @@ class PhotoboothApp(App):
             self.sm.current_screen.on_entry(self._requested_kwargs)
         else:
             self.sm.current_screen.on_entry()
-        if getattr(self, 'web_server', None) is None and getattr(self, '_web_server_config', None) is not None:
-            Clock.schedule_once(lambda _dt: self._start_deferred_web_server(), 0.05)
         # Keep the screen manager (and therefore every screen/widget) matched to the
         # window; screens that size from Window.* still work, but layout-driven screens
         # such as the desktop layout editor need a real parent size.
@@ -524,7 +518,6 @@ class PhotoboothApp(App):
                                            getattr(self, 'abandon_active_session', None))),
                 ('ringled', getattr(getattr(self, 'ringled', None), 'clear', None)),
                 ('delivery worker', getattr(getattr(self, 'delivery_worker', None), 'stop', None)),
-                ('web server', getattr(getattr(self, 'web_server', None), 'stop', None)),
                 ('usb transfer', getattr(getattr(self, 'usb_transfer', None), 'stop', None)),
                 ('camera', getattr(getattr(self, 'devices', None), 'close', None)),
             )
@@ -1073,45 +1066,6 @@ class PhotoboothApp(App):
             'token_ttl_seconds': max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))) * 3600,
             'token_ttl_hours': max(1, int(getattr(self, 'TOKEN_TTL_HOURS', 24))),
         }
-
-    def _start_deferred_web_server(self):
-        config = getattr(self, '_web_server_config', None)
-        if self.web_server is None and config is not None:
-            self._init_web_server(config)
-
-    def _init_web_server(self, config):
-        web_server_cls = WebServer
-        if web_server_cls is None:
-            from libs.web_server import WebServer as web_server_cls
-        abs_save_directory = os.path.abspath(self.save_directory)
-        self.web_server = web_server_cls(
-            abs_save_directory,
-            host='0.0.0.0',
-            port=self.WEB_PORT,
-            admin_password=config.get_admin_password(),
-            stats_store=self.stats_store,
-            restart_callback=self.request_restart,
-            events_store=getattr(self, 'event_store', None),
-            sessions_store=getattr(self, 'session_store', None),
-            guest_access=getattr(self, 'guest_access', None),
-            outbox=getattr(self, 'delivery_outbox', None),
-            delivery_worker=getattr(self, 'delivery_worker', None),
-            sharing_config=self._web_sharing_config(),
-            public_gallery=getattr(self, 'PUBLIC_GALLERY', False),
-        )
-        if self.web_server.start():
-            Logger.info(
-                'PhotoboothApp: Web server started at %s:%s (share_ui=%s)',
-                abs_save_directory,
-                self.WEB_PORT,
-                self.SHARE,
-            )
-        else:
-            # Optional sharing/guest pages must never prevent local authoring or capture.
-            Logger.warning(
-                'PhotoboothApp: Web server failed to start on port %s; local photos and '
-                'authoring continue, sharing/admin are unavailable.', self.WEB_PORT)
-            self.WEB_SERVER_ERROR = self.t('web.port_error', port=self.WEB_PORT)
 
     def _ensure_active_event(self):
         """Create a first event from current settings; select the operator's event."""
@@ -2246,7 +2200,7 @@ class PhotoboothApp(App):
         devices_status.update({
             'print_limit': self.get_print_limit_info(),
             'printer_config_name': self.PRINTER,
-            'web_ok': self.web_server.is_running(),
+            'web_ok': False,
             'web_port': self.WEB_PORT,
             'storage_ok': not self.is_disk_space_critical(),
             'storage': usage,
