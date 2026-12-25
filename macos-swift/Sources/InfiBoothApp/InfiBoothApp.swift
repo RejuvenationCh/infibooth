@@ -83,6 +83,7 @@ struct StudioRootView: View {
                 case .frames: FrameEditorView()
                 case .events: EventsWorkspaceView()
                 case .sessions: SessionsWorkspaceView()
+                case .sharing: SharingWorkspaceView()
                 case .camera: CameraWorkspaceView()
                 case .settings: SettingsWorkspaceView()
                 }

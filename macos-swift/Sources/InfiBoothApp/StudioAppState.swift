@@ -8,13 +8,14 @@ public enum StudioTab: String, CaseIterable, Identifiable, Sendable {
     case frames = "Frames"
     case events = "Events"
     case sessions = "Sessions"
+    case sharing = "Sharing"
     case camera = "Camera"
     case settings = "Settings"
 
     public var id: String { rawValue }
 
-    /// The 5 operational workspaces shown in the center segmented bar.
-    public static let primaryTabs: [StudioTab] = [.capture, .frames, .events, .sessions, .camera]
+    /// The 6 operational workspaces shown in the center segmented bar.
+    public static let primaryTabs: [StudioTab] = [.capture, .frames, .events, .sessions, .sharing, .camera]
 }
 
 public enum StudioDensity: String, CaseIterable, Identifiable, Sendable {
@@ -182,6 +183,41 @@ public final class StudioAppState: ObservableObject {
     @Published public var selectedSessionID: String?
     @Published public var sessionsEventFilterID: String?
 
+    // Google Drive & Sharing preferences
+    @Published public var driveFolderInput: String {
+        didSet { prefs.writeValue(section: "Sharing", key: "DRIVE_FOLDER", value: driveFolderInput) }
+    }
+    @Published public var driveAutoUpload: Bool {
+        didSet { prefs.writeValue(section: "Sharing", key: "AUTO_UPLOAD", value: driveAutoUpload ? "true" : "false") }
+    }
+    @Published public var driveMakePublic: Bool {
+        didSet { prefs.writeValue(section: "Sharing", key: "MAKE_PUBLIC", value: driveMakePublic ? "true" : "false") }
+    }
+    @Published public var qrCaption: String {
+        didSet { prefs.writeValue(section: "Sharing", key: "QR_CAPTION", value: qrCaption) }
+    }
+    @Published public var lastUploadedShareURL: String?
+    @Published public var driveUploadStatus: String = ""
+    @Published public var isUploadingToDrive: Bool = false
+
+    /// Extracts a clean Google Drive folder ID from either a full Drive URL or a raw ID.
+    public var resolvedDriveFolderID: String {
+        let trimmed = driveFolderInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let range = trimmed.range(of: "/folders/") {
+            let after = trimmed[range.upperBound...]
+            let idPart = after.split(whereSeparator: { $0 == "?" || $0 == "/" || $0 == "#" }).first
+            return idPart.map(String.init) ?? ""
+        }
+        return trimmed
+    }
+
+    public var resolvedDriveFolderURL: String? {
+        let fid = resolvedDriveFolderID
+        guard !fid.isEmpty else { return nil }
+        return "https://drive.google.com/drive/folders/\(fid)"
+    }
+
     @Published public var cameraBackend: CameraBackendMode = .auto
     @Published public var statusMessage: String = "Ready"
 
@@ -248,6 +284,11 @@ public final class StudioAppState: ObservableObject {
         self.defaultSnap = prefs.readValue(section: "Operator", key: "DEFAULT_SNAP", default: "true").lowercased() != "false"
         self.defaultGuides = prefs.readValue(section: "Operator", key: "DEFAULT_GUIDES", default: "true").lowercased() != "false"
         self.defaultMeasurements = prefs.readValue(section: "Operator", key: "DEFAULT_MEASUREMENTS", default: "true").lowercased() != "false"
+
+        self.driveFolderInput = prefs.readValue(section: "Sharing", key: "DRIVE_FOLDER", default: "")
+        self.driveAutoUpload = prefs.readValue(section: "Sharing", key: "AUTO_UPLOAD", default: "false").lowercased() == "true"
+        self.driveMakePublic = prefs.readValue(section: "Sharing", key: "MAKE_PUBLIC", default: "true").lowercased() != "false"
+        self.qrCaption = prefs.readValue(section: "Sharing", key: "QR_CAPTION", default: "Scan to download your photos")
 
         let savedBackend = prefs.readValue(section: "Camera", key: "BACKEND", default: "auto").lowercased()
         self.cameraBackend = CameraBackendMode(rawValue: savedBackend) ?? .auto
@@ -469,12 +510,60 @@ public final class StudioAppState: ObservableObject {
             if capturedPhotos.count >= needed, let ev = activeEvent,
                let finalImg = CollageRenderer.render(document: editor.document, photos: capturedPhotos, scale: 1.0),
                let collageData = CollageRenderer.jpegData(from: finalImg) {
+                var uploadedURL: String?
+                if driveAutoUpload && drive.isConfigured {
+                    let fname = "\(ev.name)-\(Int(Date().timeIntervalSince1970)).jpg"
+                    let fid = resolvedDriveFolderID
+                    if let res = try? await drive.uploadJPEG(
+                        data: collageData,
+                        filename: fname,
+                        folderID: fid.isEmpty ? nil : fid,
+                        makePublic: driveMakePublic
+                    ) {
+                        uploadedURL = res.shareURL
+                        lastUploadedShareURL = res.shareURL
+                    }
+                }
                 let rawDatas = capturedPhotos.compactMap { CollageRenderer.jpegData(from: $0) }
-                if let saved = try? store.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData) {
+                if let saved = try? store.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData, shareURL: uploadedURL) {
                     statusMessage = "Saved session \(saved.id.prefix(8).uppercased())"
+                    refreshEventStats()
                     refreshSessions()
                 }
             }
+        }
+    }
+    public func uploadLatestSessionToDrive() {
+        guard !isUploadingToDrive else { return }
+        guard drive.isConfigured else {
+            driveUploadStatus = "Google Drive not signed in (missing gdrive_tokens.json)."
+            return
+        }
+        guard let latest = sessions.first, let imgURL = latest.previewImageURL,
+              let data = try? Data(contentsOf: imgURL) else {
+            driveUploadStatus = "No completed session image found to upload."
+            return
+        }
+        isUploadingToDrive = true
+        driveUploadStatus = "Uploading \(latest.id.prefix(8).uppercased())…"
+        let fid = resolvedDriveFolderID
+        let makePub = driveMakePublic
+        let driveClient = drive
+        let filename = "\(latest.eventName)-\(latest.id.prefix(8)).jpg"
+        Task {
+            do {
+                let result = try await driveClient.uploadJPEG(
+                    data: data,
+                    filename: filename,
+                    folderID: fid.isEmpty ? nil : fid,
+                    makePublic: makePub
+                )
+                lastUploadedShareURL = result.shareURL
+                driveUploadStatus = "Uploaded to Google Drive."
+            } catch {
+                driveUploadStatus = error.localizedDescription
+            }
+            isUploadingToDrive = false
         }
     }
 }
