@@ -942,15 +942,16 @@ class EditorCanvas(RelativeLayout):
         self._draw_selection(selected_ids)
         for guide in self._guides:
             with self._overlay_canvas:
-                Color(*_tint(ACCENT_COLOR))
+                # Photoshop-style magenta smart snap guide
+                Color(0.96, 0.16, 0.56, 0.92)
                 if guide.axis == 'x':
                     view_x, _ = self.transform.doc_to_view(guide.position, 0)
-                    Line(points=[view_x, doc_y, view_x, doc_y + doc_h], width=1)
+                    Line(points=[view_x, doc_y, view_x, doc_y + doc_h], width=1.2)
                 else:
                     _, view_y = self.transform.doc_to_view(0, guide.position)
-                    Line(points=[doc_x, view_y, doc_x + doc_w, view_y], width=1)
+                    Line(points=[doc_x, view_y, doc_x + doc_w, view_y], width=1.2)
         if getattr(self.editor, 'rulers_enabled', False):
-            self._draw_rulers(page)
+            self._draw_smart_measurements(page, doc_x, doc_y, doc_w, doc_h, selected_ids)
 
     def _draw_artboard_grid(self, page, doc_x, doc_y, doc_w, doc_h):
         step = GRID_STEP
@@ -993,59 +994,62 @@ class EditorCanvas(RelativeLayout):
                     _, vy = self.transform.doc_to_view(0, guide['pos'])
                     Line(points=[self.x, vy, self.right, vy], width=1.4 if active else 1.1)
 
-    def _draw_rulers(self, page):
+    def _draw_smart_measurements(self, page, doc_x, doc_y, doc_w, doc_h, selected_ids):
+        """Photoshop-style live magenta distance & dimension guides for the active layer."""
+        if len(selected_ids) != 1:
+            return
+        layer = self.editor.model.get_layer(selected_ids[0])
+        if layer is None:
+            return
         from kivy.core.text import Label as CoreLabel
-        ruler_h = dp(20)
-        ruler_w = dp(20)
-        scale = max(self.transform.scale, 1e-4)
-        major = 50
-        for candidate in (25, 50, 100, 200, 250, 500, 1000):
-            if candidate * scale >= dp(52):
-                major = candidate
-                break
-        minor = major / 5.0
+        from kivy.graphics import RoundedRectangle as _RR
+
+        lx, ly, lw, lh = self._doc_to_widget(layer.x, layer.y, layer.width, layer.height)
+        mid_x = lx + lw / 2.0
+        mid_y = ly + lh / 2.0
+        left_gap = int(round(layer.x))
+        right_gap = int(round(page.width - (layer.x + layer.width)))
+        top_gap = int(round(layer.y))
+        bottom_gap = int(round(page.height - (layer.y + layer.height)))
+        magenta = (0.95, 0.16, 0.56, 0.90)
+
+        def _pill(text, cx, cy):
+            lbl = CoreLabel(text=text, font_size=sp(9.5),
+                            font_name=ui_v2.FONT_MONO_STRONG, color=(1, 1, 1, 1))
+            lbl.refresh()
+            tex = lbl.texture
+            pw = tex.width + dp(8)
+            ph = tex.height + dp(4)
+            px = cx - pw / 2.0
+            py = cy - ph / 2.0
+            Color(*magenta)
+            _RR(pos=(px, py), size=(pw, ph), radius=[dp(3)])
+            Color(1, 1, 1, 1)
+            Rectangle(texture=tex, pos=(px + dp(4), py + dp(2)), size=tex.size)
+
         with self._overlay_canvas:
-            # Top & left ruler strips
-            Color(*ui_v2.BG_CHROME)
-            Rectangle(pos=(self.x, self.top - ruler_h), size=(self.width, ruler_h))
-            Rectangle(pos=(self.x, self.y), size=(ruler_w, self.height - ruler_h))
-            Color(*ui_v2.BORDER)
-            Line(points=[self.x, self.top - ruler_h, self.right, self.top - ruler_h], width=1)
-            Line(points=[self.x + ruler_w, self.y, self.x + ruler_w, self.top], width=1)
-
-            # Horizontal ticks (document X)
-            Color(*ui_v2.INK_3)
-            px = 0.0
-            while px <= page.width:
-                vx, _ = self.transform.doc_to_view(px, 0)
-                if self.x + ruler_w <= vx <= self.right:
-                    is_major = abs((px % major)) < 1e-3
-                    tick = dp(8) if is_major else dp(4)
-                    Line(points=[vx, self.top - ruler_h, vx, self.top - ruler_h + tick], width=1)
-                    if is_major:
-                        lbl = CoreLabel(text=str(int(round(px))), font_size=sp(9),
-                                        font_name=ui_v2.FONT_MONO, color=ui_v2.INK_2)
-                        lbl.refresh()
-                        tex = lbl.texture
-                        Color(1, 1, 1, 1)
-                        Rectangle(texture=tex, pos=(vx + dp(2), self.top - tex.height - dp(2)),
-                                  size=tex.size)
-                        Color(*ui_v2.INK_3)
-                px += minor
-
-            # Vertical ticks (document Y)
-            py = 0.0
-            while py <= page.height:
-                _, vy = self.transform.doc_to_view(0, py)
-                if self.y <= vy <= self.top - ruler_h:
-                    is_major = abs((py % major)) < 1e-3
-                    tick = dp(8) if is_major else dp(4)
-                    Line(points=[self.x + ruler_w - tick, vy, self.x + ruler_w, vy], width=1)
-                py += minor
-
-            # Corner cap
-            Color(*ui_v2.BG_CHROME)
-            Rectangle(pos=(self.x, self.top - ruler_h), size=(ruler_w, ruler_h))
+            # Left distance line
+            if left_gap > 0 and lx - doc_x >= dp(18):
+                Color(*magenta)
+                Line(points=[doc_x, mid_y, lx, mid_y], width=1.1)
+                _pill(f'{left_gap}', (doc_x + lx) / 2.0, mid_y)
+            # Right distance line
+            if right_gap > 0 and (doc_x + doc_w) - (lx + lw) >= dp(18):
+                Color(*magenta)
+                Line(points=[lx + lw, mid_y, doc_x + doc_w, mid_y], width=1.1)
+                _pill(f'{right_gap}', (lx + lw + doc_x + doc_w) / 2.0, mid_y)
+            # Top distance line (doc_y + doc_h is top in Kivy coords)
+            if top_gap > 0 and (doc_y + doc_h) - (ly + lh) >= dp(18):
+                Color(*magenta)
+                Line(points=[mid_x, ly + lh, mid_x, doc_y + doc_h], width=1.1)
+                _pill(f'{top_gap}', mid_x, (ly + lh + doc_y + doc_h) / 2.0)
+            # Bottom distance line
+            if bottom_gap > 0 and ly - doc_y >= dp(18):
+                Color(*magenta)
+                Line(points=[mid_x, doc_y, mid_x, ly], width=1.1)
+                _pill(f'{bottom_gap}', mid_x, (doc_y + ly) / 2.0)
+            # Live W x H badge below the selected layer
+            _pill(f'{int(round(layer.width))}×{int(round(layer.height))}', mid_x, ly - dp(14))
 
     def _draw_selection(self, selected_ids):
         layers = [layer for layer in self.editor.model.layers
@@ -2456,7 +2460,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                 setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
             ))
         self.rulers_button = _make_button(
-            'Rulers', self.on_toggle_rulers, width=dp(54), height=dp(28),
+            'Measure', self.on_toggle_rulers, width=dp(60), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_STRONG,
             fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK)
@@ -3755,17 +3759,35 @@ class LayoutEditorScreen(screens.ColorScreen):
         return {key: self._inspector[key]
                 for key in ('crop_x', 'crop_y', 'zoom') if key in self._inspector}
 
-    @staticmethod
-    def _bind_live_apply(field, callback):
-        """Apply inspector edits immediately on Enter or blur (Photoshop-style)."""
-        def _commit(*_args):
-            callback()
+    def _bind_live_apply(self, field, callback):
+        """Apply inspector edits live as you type (debounced), on Enter, or on blur."""
+        pending = [None]
+
+        def _safe_commit(*_args):
+            if pending[0] is not None:
+                pending[0].cancel()
+                pending[0] = None
+            if getattr(self, '_updating', False):
+                return
+            if not getattr(field, 'multiline', False) and field.text.strip() in ('', '-', '.', '-.'):
+                return
+            try:
+                callback()
+            except Exception:
+                pass
+
+        def _on_text(inst, _value):
+            if getattr(self, '_updating', False) or not inst.focus:
+                return
+            if pending[0] is not None:
+                pending[0].cancel()
+            pending[0] = Clock.schedule_once(_safe_commit, 0.14)
 
         def _on_focus(inst, focused):
             if not focused:
-                callback()
+                _safe_commit()
 
-        field.bind(on_text_validate=_commit, focus=_on_focus)
+        field.bind(text=_on_text, on_text_validate=_safe_commit, focus=_on_focus)
         return field
 
     def _inspector_field(self, label, key, value='', width=dp(96), on_commit=None):

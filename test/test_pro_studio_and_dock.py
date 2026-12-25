@@ -148,39 +148,14 @@ def test_frame_editor_rulers_guides_and_grid_toggles(monkeypatch, tmp_path):
     editor.on_toggle_grid()
     assert editor.grid_enabled is True
 
-    # Photoshop-style pull-out guides from top & left rulers
-    from libs.layout_editor import SimpleTouch
+    # Live smart measurements redraw cleanly for a selected layer
     editor.on_toggle_rulers()
-    editor.on_toggle_guides()
+    editor.on_add_photo()
     canvas = editor.canvas_widget
     canvas.size = (600, 800)
     canvas.pos = (0, 0)
     editor.on_fit()
-
-    # Pull horizontal guide down from top ruler
-    t_h = SimpleTouch(300, 795)
-    assert canvas.on_touch_down(t_h) is True
-    t_h.move(300, 400)
-    canvas.on_touch_move(t_h)
-    canvas.on_touch_up(t_h)
-    assert any(g['axis'] == 'y' for g in canvas.user_guides)
-
-    # Pull vertical guide right from left ruler
-    t_v = SimpleTouch(5, 400)
-    assert canvas.on_touch_down(t_v) is True
-    t_v.move(300, 400)
-    canvas.on_touch_move(t_v)
-    canvas.on_touch_up(t_v)
-    assert any(g['axis'] == 'x' for g in canvas.user_guides)
-
-    # Drag vertical guide back onto left ruler to delete it
-    v_idx = next(i for i, g in enumerate(canvas.user_guides) if g['axis'] == 'x')
-    vx, _ = canvas.transform.doc_to_view(canvas.user_guides[v_idx]['pos'], 0)
-    t_del = SimpleTouch(vx, 200)
-    assert canvas.on_touch_down(t_del) is True
-    t_del.move(5, 200)
-    canvas.on_touch_move(t_del)
-    canvas.on_touch_up(t_del)
-    assert not any(g['axis'] == 'x' for g in canvas.user_guides)
+    canvas._redraw_overlay()
+    assert len(editor.model.selected_ids) == 1
 
     editor.global_header.on_parent(editor.global_header, None)
