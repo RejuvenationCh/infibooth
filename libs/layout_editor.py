@@ -768,6 +768,8 @@ class EditorCanvas(RelativeLayout):
         self._drag = None
         self._pan = None
         self._guides = []
+        self.user_guides = []
+        self._guide_drag = None
         self.bind(pos=self._layout_preview, size=self._layout_preview)
 
     # -- view transform -----------------------------------------------------
@@ -974,12 +976,22 @@ class EditorCanvas(RelativeLayout):
         sx, sy, sw, sh = self._doc_to_widget(mx, my, page.width - 2 * mx, page.height - 2 * my)
         with self._overlay_canvas:
             # Center crosshair guides
-            Color(0.14, 0.34, 0.84, 0.40)
+            Color(0.14, 0.34, 0.84, 0.34)
             Line(points=[cx, doc_y, cx, doc_y + doc_h], width=1, dash_length=5, dash_offset=4)
             Line(points=[doc_x, cy, doc_x + doc_w, cy], width=1, dash_length=5, dash_offset=4)
             # 5% print-safe margin box
-            Color(0.12, 0.48, 0.30, 0.42)
+            Color(0.12, 0.48, 0.30, 0.36)
             Line(rectangle=(sx, sy, sw, sh), width=1, dash_length=4, dash_offset=4)
+            # Photoshop-style user-placed cyan guides (pulled from top/left rulers)
+            for idx, guide in enumerate(self.user_guides):
+                active = (self._guide_drag is not None and self._guide_drag.get('index') == idx)
+                Color(0.0, 0.78, 0.92, 0.98 if active else 0.84)
+                if guide['axis'] == 'x':
+                    vx, _ = self.transform.doc_to_view(guide['pos'], 0)
+                    Line(points=[vx, self.y, vx, self.top], width=1.4 if active else 1.1)
+                else:
+                    _, vy = self.transform.doc_to_view(0, guide['pos'])
+                    Line(points=[self.x, vy, self.right, vy], width=1.4 if active else 1.1)
 
     def _draw_rulers(self, page):
         from kivy.core.text import Label as CoreLabel
@@ -1143,6 +1155,30 @@ class EditorCanvas(RelativeLayout):
                          'start_offset': self.transform.offset}
             touch.grab(self)
             return True
+        # Photoshop-style pull-out guides from top/left rulers
+        ruler_band = dp(20)
+        if touch.button == 'left' and getattr(self.editor, 'rulers_enabled', False):
+            in_top_ruler = local_y >= self.height - ruler_band and local_x > ruler_band
+            in_left_ruler = local_x <= ruler_band and local_y < self.height - ruler_band
+            if in_top_ruler or in_left_ruler:
+                axis = 'y' if in_top_ruler else 'x'
+                doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+                pos_val = doc_y if axis == 'y' else doc_x
+                if not getattr(self.editor, 'guides_enabled', True):
+                    self.editor.on_toggle_guides()
+                self.user_guides.append({'axis': axis, 'pos': float(pos_val)})
+                self._guide_drag = {'index': len(self.user_guides) - 1, 'axis': axis}
+                touch.grab(self)
+                self._redraw_overlay()
+                return True
+        # Reposition an existing user guide by grabbing it directly
+        if touch.button == 'left' and getattr(self.editor, 'guides_enabled', False) and self.user_guides:
+            hit_idx = self._user_guide_at_view(local_x, local_y)
+            if hit_idx is not None:
+                self._guide_drag = {'index': hit_idx, 'axis': self.user_guides[hit_idx]['axis']}
+                touch.grab(self)
+                self._redraw_overlay()
+                return True
         if self.editor.model.selected_layers() and self.editor.crop_mode:
             layer = self.editor.model.selected_layers()[0]
             if (layer.type == 'photo' and self._point_in_layer(layer, local_x, local_y)):
@@ -1170,6 +1206,19 @@ class EditorCanvas(RelativeLayout):
         if not self.editor.shift_pressed:
             self.editor.clear_layer_selection()
         return True
+
+    def _user_guide_at_view(self, local_x, local_y, hit_px=None):
+        tol = hit_px if hit_px is not None else dp(7)
+        for idx, guide in enumerate(self.user_guides):
+            if guide['axis'] == 'x':
+                vx, _ = self.transform.doc_to_view(guide['pos'], 0)
+                if abs(local_x - vx) <= tol:
+                    return idx
+            else:
+                _, vy = self.transform.doc_to_view(0, guide['pos'])
+                if abs(local_y - vy) <= tol:
+                    return idx
+        return None
 
     def _on_scroll(self, touch, local_x, local_y):
         factor = 1.12 if touch.button == 'scrollup' else 1 / 1.12
@@ -1254,6 +1303,17 @@ class EditorCanvas(RelativeLayout):
         if getattr(touch, 'grab_current', None) is not self:
             return super().on_touch_move(touch)
         local_x, local_y = self._local(touch)
+        if self._guide_drag is not None:
+            idx = self._guide_drag['index']
+            axis = self._guide_drag['axis']
+            if 0 <= idx < len(self.user_guides):
+                doc_x, doc_y = self._widget_to_doc(local_x, local_y)
+                pos_val = round(doc_y if axis == 'y' else doc_x, 1)
+                self.user_guides[idx]['pos'] = pos_val
+                self.editor.set_status(
+                    f'{"Horizontal" if axis == "y" else "Vertical"} guide: {int(round(pos_val))} px (drag back to ruler to remove)')
+                self._redraw_overlay()
+            return True
         if self._pan is not None:
             offset = self._pan['start_offset']
             start = self._pan['start_view']
@@ -1304,6 +1364,9 @@ class EditorCanvas(RelativeLayout):
                 self.editor.model.document.page.height,
                 self.editor.model.layers, exclude_ids=set(ids),
                 grid=GRID_STEP if self.editor.grid_enabled else 0.0)
+            if getattr(self.editor, 'guides_enabled', False):
+                for guide in self.user_guides:
+                    candidates.append(geo.SnapCandidate(guide['axis'], guide['pos'], 'guide'))
             tolerance = geo.screen_threshold_to_doc(SNAP_SCREEN_PX, self.transform.scale)
             snapped_x, snapped_y, guides = geo.snap_rect(
                 bounds[0] + delta_x, bounds[1] + delta_y, bounds[2], bounds[3],
@@ -1399,6 +1462,28 @@ class EditorCanvas(RelativeLayout):
             return super().on_touch_up(touch)
         if hasattr(touch, 'ungrab'):
             touch.ungrab(self)
+        if self._guide_drag is not None:
+            idx = self._guide_drag['index']
+            axis = self._guide_drag['axis']
+            self._guide_drag = None
+            local_x, local_y = self._local(touch)
+            ruler_band = dp(20)
+            page = self._pages()
+            if 0 <= idx < len(self.user_guides):
+                pos_val = self.user_guides[idx]['pos']
+                dropped_on_ruler = (
+                    (axis == 'y' and local_y >= self.height - ruler_band)
+                    or (axis == 'x' and local_x <= ruler_band)
+                    or pos_val < -20 or pos_val > (page.height + 20 if axis == 'y' else page.width + 20)
+                )
+                if dropped_on_ruler:
+                    self.user_guides.pop(idx)
+                    self.editor.set_status('Guide removed')
+                else:
+                    self.editor.set_status(
+                        f'Placed {"horizontal" if axis == "y" else "vertical"} guide at {int(round(pos_val))} px')
+            self._redraw_overlay()
+            return True
         was_gesture = self._drag is not None
         keep_live = was_gesture and self._drag['mode'] != 'crop' and self._live_ready
         self._pan = None
