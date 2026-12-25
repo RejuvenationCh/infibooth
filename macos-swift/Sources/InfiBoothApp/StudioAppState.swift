@@ -687,7 +687,7 @@ public final class StudioAppState: ObservableObject {
                     try? await Task.sleep(nanoseconds: 700_000_000)
                 }
                 countdownValue = nil
-                if let jpeg = camera.captureStillJPEG(), let img = NSImage(data: jpeg) {
+                if let jpeg = await camera.captureStillJPEGAsync(), let img = NSImage(data: jpeg) {
                     if take < capturedPhotos.count {
                         capturedPhotos[take] = img
                     } else {

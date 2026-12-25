@@ -47,7 +47,7 @@ public struct CameraStatusSnapshot: Equatable, Sendable {
     }
 }
 
-/// Native macOS camera controller: AVFoundation for webcams/capture cards + honest USB tether detection.
+/// Native macOS camera controller: AVFoundation for webcams/capture cards + real gPhoto2 USB DSLR live preview & shutter capture.
 @MainActor
 public final class CameraEngine: NSObject, ObservableObject {
     @Published public var status: CameraStatusSnapshot
@@ -56,8 +56,11 @@ public final class CameraEngine: NSObject, ObservableObject {
     private var captureSession: AVCaptureSession?
     private var videoOutput: AVCaptureVideoDataOutput?
     private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
-    private let ciContext = CIContext()
     private var latestFrame: NSImage?
+
+    private var gphotoBinaryPath: String?
+    private var gphotoPreviewTask: Task<Void, Never>?
+    private var isCapturingStill: Bool = false
 
     public override init() {
         self.status = CameraStatusSnapshot(
@@ -79,29 +82,51 @@ public final class CameraEngine: NSObject, ObservableObject {
             startAVFoundation()
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
-            if let detected = detectTetheredCameraCLI() {
-                status = CameraStatusSnapshot(
-                    available: true, connecting: false, model: detected,
-                    backend: backend,
-                    message: "Tethered camera ready over USB."
-                )
-            } else {
-                status = CameraStatusSnapshot(
-                    available: false, connecting: false, model: "",
-                    backend: backend,
-                    message: "No tethered DSLR/mirrorless camera detected over USB. Built-in webcam is not substituted automatically; choose Webcam / Capture Card if you want to use it."
-                )
+            Task { [weak self] in
+                guard let self else { return }
+                let (bin, detected) = await Task.detached(priority: .userInitiated) {
+                    Self.releaseMacOSPTPLock()
+                    let path = Self.findGPhoto2Binary()
+                    let model = path.flatMap { Self.detectTetheredCameraCLI(binary: $0) }
+                    return (path, model)
+                }.value
+
+                if let bin, let detected {
+                    self.gphotoBinaryPath = bin
+                    self.status = CameraStatusSnapshot(
+                        available: true, connecting: false, model: detected,
+                        backend: backend,
+                        message: "USB DSLR connected via gPhoto2."
+                    )
+                    self.startGPhotoPreviewLoop(binary: bin)
+                } else if bin == nil {
+                    self.status = CameraStatusSnapshot(
+                        available: false, connecting: false, model: "",
+                        backend: backend,
+                        message: "gphoto2 is not installed. Run `brew install gphoto2` in Terminal, or choose Webcam / Capture Card."
+                    )
+                } else {
+                    self.status = CameraStatusSnapshot(
+                        available: false, connecting: false, model: "",
+                        backend: backend,
+                        message: "No tethered DSLR/mirrorless camera detected over USB. Built-in webcam is not substituted automatically; choose Webcam / Capture Card if you want to use it."
+                    )
+                }
             }
         }
     }
 
     public func stop() {
+        gphotoPreviewTask?.cancel()
+        gphotoPreviewTask = nil
+        gphotoBinaryPath = nil
         captureSession?.stopRunning()
         captureSession = nil
         videoOutput = nil
         previewImage = nil
     }
 
+    /// Synchronous fallback capture (for AVFoundation / tests).
     public func captureStillJPEG() -> Data? {
         if let frame = latestFrame ?? previewImage {
             return CollageRenderer.jpegData(from: frame, quality: 0.94)
@@ -109,6 +134,153 @@ public final class CameraEngine: NSObject, ObservableObject {
         return nil
     }
 
+    /// Asynchronous full-resolution still capture: triggers real USB DSLR shutter via `gphoto2 --capture-image-and-download`
+    /// when tethered, or captures the live AVFoundation frame when using a webcam/capture card.
+    public func captureStillJPEGAsync() async -> Data? {
+        if status.backend == .webcam {
+            return captureStillJPEG()
+        }
+        guard let bin = gphotoBinaryPath else {
+            return captureStillJPEG()
+        }
+
+        // Pause live preview so gphoto2 has exclusive USB access for shutter + download
+        isCapturingStill = true
+        gphotoPreviewTask?.cancel()
+        gphotoPreviewTask = nil
+        // Brief settle so any in-flight preview process releases USB cleanly
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        let capturedData: Data? = await Task.detached(priority: .userInitiated) {
+            Self.captureGPhotoStill(binary: bin)
+        }.value
+
+        isCapturingStill = false
+        if let data = capturedData, let img = NSImage(data: data) {
+            latestFrame = img
+            previewImage = img
+        }
+        if status.available, gphotoBinaryPath != nil {
+            startGPhotoPreviewLoop(binary: bin)
+        }
+        return capturedData ?? captureStillJPEG()
+    }
+
+    // MARK: - gPhoto2 Live Preview & Shutter Execution
+    private func startGPhotoPreviewLoop(binary: String) {
+        gphotoPreviewTask?.cancel()
+        gphotoPreviewTask = Task { [weak self] in
+            var consecutiveFailures = 0
+            while !Task.isCancelled {
+                guard let self else { break }
+                if self.isCapturingStill {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    continue
+                }
+                let frameData = await Task.detached(priority: .utility) {
+                    Self.captureGPhotoPreviewFrame(binary: binary)
+                }.value
+                if Task.isCancelled { break }
+                if let data = frameData, let img = NSImage(data: data) {
+                    consecutiveFailures = 0
+                    self.latestFrame = img
+                    self.previewImage = img
+                    try? await Task.sleep(nanoseconds: 70_000_000) // ~14 fps smooth live view
+                } else {
+                    consecutiveFailures += 1
+                    let backoff: UInt64 = consecutiveFailures > 5 ? 1_000_000_000 : 250_000_000
+                    try? await Task.sleep(nanoseconds: backoff)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func findGPhoto2Binary() -> String? {
+        let candidates = ["/opt/homebrew/bin/gphoto2", "/usr/local/bin/gphoto2", "/usr/bin/gphoto2"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Releases macOS's `PTPCamera` background daemon if it grabbed the tethered USB DSLR.
+    private nonisolated static func releaseMacOSPTPLock() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        proc.arguments = ["-9", "PTPCamera"]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
+    }
+
+    public nonisolated static func parseAutoDetectOutput(_ output: String) -> String? {
+        for line in output.components(separatedBy: .newlines).dropFirst(2) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty, let range = trimmed.range(of: "usb:") {
+                return String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func detectTetheredCameraCLI(binary: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = ["--auto-detect"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let out = String(data: data, encoding: .utf8) ?? ""
+            return parseAutoDetectOutput(out)
+        } catch {
+            return nil
+        }
+    }
+
+    private nonisolated static func captureGPhotoPreviewFrame(binary: String) -> Data? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = ["--capture-preview", "--stdout"]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0, data.count > 1024 else { return nil }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    private nonisolated static func captureGPhotoStill(binary: String) -> Data? {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-capture-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = ["--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0,
+                  let data = try? Data(contentsOf: tempURL), !data.isEmpty else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - AVFoundation Webcam / Capture Card
     private func startAVFoundation() {
         let session = AVCaptureSession()
         session.sessionPreset = .high
@@ -141,34 +313,6 @@ public final class CameraEngine: NSObject, ObservableObject {
             backend: .webcam,
             message: "Live preview active via native AVFoundation."
         )
-    }
-
-    private func detectTetheredCameraCLI() -> String? {
-        let candidates = ["/opt/homebrew/bin/gphoto2", "/usr/local/bin/gphoto2"]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["--auto-detect"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let out = String(data: data, encoding: .utf8) ?? ""
-            for line in out.components(separatedBy: .newlines).dropFirst(2) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if !trimmed.isEmpty, let range = trimmed.range(of: "usb:") {
-                    return String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                }
-            }
-        } catch {
-            return nil
-        }
-        return nil
     }
 }
 

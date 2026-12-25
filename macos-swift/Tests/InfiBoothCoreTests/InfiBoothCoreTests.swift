@@ -158,5 +158,14 @@ final class InfiBoothCoreTests: XCTestCase {
         try scanner.saveLedger([entry.key: entry], forEventID: ev.id)
         XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false).count, 0)
         XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true).count, 2)
+
+        // gPhoto2 --auto-detect parser
+        let sampleDetect = """
+        Model                          Port
+        ----------------------------------------------------------
+        Sony ZV-E10                    usb:001,004
+        """
+        XCTAssertEqual(CameraEngine.parseAutoDetectOutput(sampleDetect), "Sony ZV-E10")
+        XCTAssertNil(CameraEngine.parseAutoDetectOutput("Model  Port\n----\n"))
     }
 }
