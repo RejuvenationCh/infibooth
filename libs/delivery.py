@@ -38,7 +38,7 @@ from libs.sharing import session_share_url, validate_base_url
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-CHANNELS = ('email', 'whatsapp', 'public_link')
+CHANNELS = ('email', 'whatsapp', 'public_link', 'gdrive')
 STATES = ('queued', 'attempting', 'accepted', 'delivered', 'failed', 'uncertain', 'cancelled')
 
 DEFAULT_MAX_ATTEMPTS = 5
@@ -918,6 +918,7 @@ def build_adapters(
     email_settings: dict | None = None,
     public_base_url: str | None = None,
     public_upload_settings: dict | None = None,
+    gdrive_settings: dict | None = None,
     whatsapp_enabled: bool = False,
     email_enabled: bool = False,
 ) -> dict[str, object]:
@@ -941,8 +942,11 @@ def build_adapters(
         'timeout': upload_config.get('timeout', 30.0),
     }
 
+    from libs.gdrive_delivery import GoogleDriveAdapter
+
     return {
         'email': EmailAdapter(email_config),
         'whatsapp': WhatsAppHandoff(enabled=whatsapp_enabled),
         'public_link': PublicLink(public_settings),
+        'gdrive': GoogleDriveAdapter(gdrive_settings),
     }

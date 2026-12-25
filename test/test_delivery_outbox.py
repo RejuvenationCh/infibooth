@@ -1112,7 +1112,7 @@ def test_build_adapters_returns_all_channels_with_honest_availability(monkeypatc
         email_enabled=True,
     )
 
-    assert set(adapters) == {'email', 'whatsapp', 'public_link'}
+    assert set(adapters) == {'email', 'whatsapp', 'public_link', 'gdrive'}
     assert adapters['email'].available() is True
     assert adapters['whatsapp'].available() is True
     assert adapters['public_link'].available() is True
@@ -1185,7 +1185,7 @@ def test_outbox_accepts_absolute_path_to_missing_file(tmp_path):
 
 
 def test_contract_constants_are_exact():
-    assert CHANNELS == ('email', 'whatsapp', 'public_link')
+    assert CHANNELS == ('email', 'whatsapp', 'public_link', 'gdrive')
     assert STATES == (
         'queued',
         'attempting',

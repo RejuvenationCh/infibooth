@@ -992,10 +992,13 @@ class PhotoboothApp(App):
             self.delivery_outbox = delivery.Outbox(
                 os.path.join(self.EVENTS_DIRECTORY, 'delivery_outbox.json'),
             )
+            gdrive_settings = config.get_gdrive_settings() if hasattr(config, 'get_gdrive_settings') else {}
+            self.GDRIVE_SETTINGS = gdrive_settings
             adapters = delivery.build_adapters(
                 email_settings=self.EMAIL_SETTINGS,
                 public_base_url=self._resolved_share_base(),
                 public_upload_settings=self.PUBLIC_UPLOAD_SETTINGS,
+                gdrive_settings=gdrive_settings,
                 whatsapp_enabled=self.WHATSAPP_ENABLED,
                 email_enabled=self.EMAIL_ENABLED,
             )
@@ -1029,6 +1032,11 @@ class PhotoboothApp(App):
                     and record['event_id'] == session.event_id
                     and any(entry['kind'] == 'collage' and session.resolve(entry['path']) == path
                             for entry in session.data['outputs']))
+        if job['channel'] == 'gdrive':
+            return any(
+                session.resolve(entry['path']) == path
+                for entry in session.data.get('outputs', [])
+            )
         if job['channel'] != 'public_link':
             return False
         from libs.photo_exports import session_photo_paths
@@ -1637,6 +1645,14 @@ class PhotoboothApp(App):
         upload_cfg = getattr(self, 'PUBLIC_UPLOAD_SETTINGS', None) or {}
         upload_url = upload_cfg.get('upload_url')
         outbox = getattr(self, 'delivery_outbox', None)
+        gdrive_cfg = getattr(self, 'GDRIVE_SETTINGS', None) or {}
+        if gdrive_cfg.get('enabled') and outbox is not None:
+            outbox.enqueue(
+                session_id=session.id,
+                event_id=session.event_id,
+                output_path=str(framed_path),
+                channel='gdrive',
+            )
         if not sync_dir and not (upload_url and outbox is not None):
             return
 

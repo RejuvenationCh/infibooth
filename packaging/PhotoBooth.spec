@@ -82,6 +82,7 @@ hiddenimports = [
     # by the app entry point, so declare them explicitly for PyInstaller.
     'libs.instance_lock', 'libs.camera_setup', 'libs.camera_setup_ui',
     'libs.camera_check_mode', 'libs.recovery_check_mode', 'libs.live_session_check',
+    'libs.gdrive_delivery',
 ]
 
 # Operator-workspace modules (1.3.0). Declared explicitly because the app imports

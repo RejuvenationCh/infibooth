@@ -206,6 +206,16 @@ class Config:
             'folder': parsed['folder'] if parsed else None,
         }
 
+    def get_gdrive_settings(self):
+        """Opt-in Google Drive background delivery settings (tokens live in 0o600 token file)."""
+        return {
+            'enabled': self._get_boolean(('GoogleDrive',), 'ENABLED', fallback=False),
+            'folder_id': self._get_string(('GoogleDrive',), 'FOLDER_ID', fallback='').strip() or None,
+            'upload_originals': self._get_boolean(('GoogleDrive',), 'UPLOAD_ORIGINALS', fallback=False),
+            'public_file_link': self._get_boolean(('GoogleDrive',), 'PUBLIC_FILE_LINK', fallback=True),
+            'token_file': self._get_string(('GoogleDrive',), 'TOKEN_FILE', fallback='').strip() or None,
+        }
+
     def get_events_directory(self):
         directory = self._get_string(('Events',), 'DATA_DIRECTORY', fallback='./DCIM/events')
         path = Path(directory).expanduser()
