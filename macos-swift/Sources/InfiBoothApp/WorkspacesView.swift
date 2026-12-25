@@ -5,15 +5,19 @@ import SwiftUI
 // MARK: - Capture Workspace
 struct CaptureWorkspaceView: View {
     @EnvironmentObject var state: StudioAppState
+    @ScaledMetric(relativeTo: .body) private var thumbWidth: CGFloat = 96
+    @ScaledMetric(relativeTo: .body) private var thumbHeight: CGFloat = 60
 
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Inline context strip
-            HStack(spacing: 12) {
+            // Inline capture context strip
+            HStack(spacing: 14) {
                 HStack(spacing: 6) {
-                    Text("Event").font(.system(size: 11.5)).foregroundColor(Color(studioHex: p.text3))
-                    Picker("", selection: $state.selectedEventID) {
+                    Text("Event")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Event", selection: $state.selectedEventID) {
                         ForEach(state.events) { ev in
                             Text(ev.name).tag(Optional(ev.id))
                         }
@@ -23,29 +27,32 @@ struct CaptureWorkspaceView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text("Frame").font(.system(size: 11.5)).foregroundColor(Color(studioHex: p.text3))
+                    Text("Frame")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Menu(state.editor.document.name) {
                         ForEach(state.templates, id: \.filename) { t in
                             Button(t.name) { state.loadTemplate(url: t.url) }
                         }
                     }
                     .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
 
                 Toggle("Auto sequence", isOn: $state.captureModeAutomatic)
                     .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.system(size: 11.5))
+                    .controlSize(.small)
 
                 Spacer()
+
                 Text("Space: Capture  ·  R: Retake")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(Color(studioHex: p.text3))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .padding(.vertical, 7)
             .background(Color(studioHex: p.bgChrome))
-            Divider().overlay(Color(studioHex: p.border))
+            Divider()
 
             HSplitView {
                 if state.panelsSwapped {
@@ -57,52 +64,56 @@ struct CaptureWorkspaceView: View {
                 }
             }
         }
+        .sensoryFeedback(.success, trigger: state.capturedPhotos.count)
     }
 
     private func monitorPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
             ZStack {
                 Color(red: 0.07, green: 0.08, blue: 0.09)
+
                 if let img = state.camera.previewImage {
-                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
                 } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "camera.aperture")
-                            .font(.system(size: 38))
-                            .foregroundColor(.white.opacity(0.28))
-                        Text("Camera unavailable")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
+                    ContentUnavailableView {
+                        Label("Camera Unavailable", systemImage: "camera.aperture")
+                            .foregroundStyle(.white)
+                    } description: {
                         Text(state.camera.status.message)
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.55))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 420)
-                        Button("Open Camera Setup") { state.activeTab = .camera }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .foregroundStyle(.white.opacity(0.7))
+                    } actions: {
+                        Button("Open Camera Setup") {
+                            state.activeTab = .camera
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
+                    .frame(maxWidth: 460)
                 }
 
-                // Liquid Glass live telemetry pill
+                // Floating Liquid Glass telemetry pill (controls/chrome layer)
                 VStack {
                     HStack {
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
                                 .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
                             Text(state.camera.status.available ? "LIVE · \(state.camera.status.model)" : "No signal")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(.white)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.white)
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .adaptiveGlassCapsule(
+                            interactive: false,
+                            clearOverMedia: true,
+                            fallbackColor: Color.black.opacity(0.72)
+                        )
                         Spacer()
                     }
-                    .padding(12)
+                    .padding(14)
                     Spacer()
                 }
 
@@ -110,38 +121,48 @@ struct CaptureWorkspaceView: View {
                     ZStack {
                         Color.black.opacity(0.45)
                         Text("\(count)")
-                            .font(.system(size: 86, weight: .bold, design: .rounded))
-                            .foregroundColor(.white)
+                            .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
+                            .scaleEffect(2.4)
+                            .foregroundStyle(.white)
+                            .contentTransition(.numericText())
                     }
                 }
             }
 
-            // Filmstrip
-            Divider().overlay(Color(studioHex: p.border))
-            HStack(spacing: 10) {
-                let total = max(1, state.editor.document.captureCount)
-                ForEach(0..<total, id: \.self) { idx in
-                    VStack(spacing: 4) {
-                        if idx < state.capturedPhotos.count {
-                            Image(nsImage: state.capturedPhotos[idx])
-                                .resizable().aspectRatio(contentMode: .fill)
-                                .frame(width: 96, height: 60).clipped()
-                                .cornerRadius(5)
-                        } else {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color(studioHex: p.bgRaised))
-                                .frame(width: 96, height: 60)
-                                .overlay(Text(String(format: "%02d", idx + 1)).font(.system(size: 14, weight: .semibold, design: .monospaced)).foregroundColor(Color(studioHex: p.text3)))
+            Divider()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    let total = max(1, state.editor.document.captureCount)
+                    ForEach(0..<total, id: \.self) { idx in
+                        VStack(spacing: 4) {
+                            if idx < state.capturedPhotos.count {
+                                Image(nsImage: state.capturedPhotos[idx])
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: thumbWidth, height: thumbHeight)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            } else {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(studioHex: p.bgRaised))
+                                    .frame(width: thumbWidth, height: thumbHeight)
+                                    .overlay(
+                                        Text(String(format: "%02d", idx + 1))
+                                            .font(.headline.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    )
+                            }
+                            Text("Photo \(idx + 1)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Photo \(idx + 1)")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(Color(studioHex: p.text2))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(idx < state.capturedPhotos.count ? "Photo \(idx + 1), captured" : "Photo \(idx + 1), empty slot")
                     }
                 }
-                Spacer()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 14)
-            .frame(height: 102)
             .background(Color(studioHex: p.bgPanel))
         }
     }
@@ -149,18 +170,22 @@ struct CaptureWorkspaceView: View {
     private func sessionRail(_ p: StudioPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Current session").font(.system(size: 13.5, weight: .semibold))
+                Text("Current Session")
+                    .font(.headline)
                 Spacer()
                 Text("\(state.capturedPhotos.count) / \(max(1, state.editor.document.captureCount))")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundColor(Color(studioHex: p.text2))
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
             }
 
             ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(Color(studioHex: p.bgCanvas))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(studioHex: p.bgCanvas))
                 if let proof = state.lastProofImage ?? CollageRenderer.render(document: state.editor.document, photos: state.capturedPhotos, scale: 0.3) {
                     Image(nsImage: proof)
-                        .resizable().aspectRatio(contentMode: .fit)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
                         .padding(12)
                         .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
                 }
@@ -170,38 +195,36 @@ struct CaptureWorkspaceView: View {
             Button {
                 state.startCaptureSequence()
             } label: {
-                Text(state.countdownValue != nil ? "Capturing..." : "Start sequence")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(Color(studioHex: p.accentForegroundHex))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 42)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(studioHex: p.accent)))
+                Label(
+                    state.countdownValue != nil ? "Capturing..." : "Start Sequence",
+                    systemImage: "camera.shutter.button.fill"
+                )
+                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(!state.camera.status.available || state.countdownValue != nil)
-            .opacity(state.camera.status.available ? 1.0 : 0.48)
 
             Button {
                 if !state.capturedPhotos.isEmpty { state.capturedPhotos.removeLast() }
             } label: {
-                Text("Retake last photo")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(Color(studioHex: state.capturedPhotos.isEmpty ? p.text3 : p.text))
+                Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.bgRaised)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
             .disabled(state.capturedPhotos.isEmpty)
 
-            Button("Clear session") {
+            Button(role: .destructive) {
                 state.capturedPhotos.removeAll()
                 state.lastProofImage = nil
+            } label: {
+                Text("Clear Session")
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12))
-            .foregroundColor(Color(studioHex: p.text2))
-            .frame(maxWidth: .infinity)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(state.capturedPhotos.isEmpty && state.lastProofImage == nil)
         }
         .padding(14)
         .background(Color(studioHex: p.bgPanel))
@@ -211,14 +234,14 @@ struct CaptureWorkspaceView: View {
 // MARK: - Events Workspace
 struct EventsWorkspaceView: View {
     @EnvironmentObject var state: StudioAppState
-    @State private var newEventName: String = ""
 
     var body: some View {
         let p = state.palette
         HSplitView {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Your Events").font(.system(size: 12.5, weight: .semibold))
+                    Text("Events")
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
                         let ev = EventRecord(name: "New Event \(state.events.count + 1)")
@@ -226,76 +249,104 @@ struct EventsWorkspaceView: View {
                         state.reloadLibrary()
                         state.selectedEventID = ev.id
                     } label: {
-                        Image(systemName: "plus")
-                            .frame(width: 24, height: 24)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+                        Label("New Event", systemImage: "plus")
+                            .labelStyle(.iconOnly)
                     }
-                    .buttonStyle(.plain).help("Create New Event")
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Create New Event")
                 }
-                .padding(.horizontal, 12).frame(height: 38).background(Color(studioHex: p.bgChrome))
-                Divider().overlay(Color(studioHex: p.border))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(studioHex: p.bgChrome))
+                Divider()
 
-                List(state.events) { ev in
-                    let sel = state.selectedEventID == ev.id
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ev.name).font(.system(size: 12.5, weight: sel ? .semibold : .medium))
-                        Text("Updated \(ev.updatedAt.prefix(10))").font(.system(size: 11)).foregroundColor(Color(studioHex: p.text3))
+                if state.events.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Events", systemImage: "calendar.badge.plus")
+                    } description: {
+                        Text("Create an event to organize sessions, countdown timing, and sharing.")
                     }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(sel ? Color(studioHex: p.selected) : .clear))
-                    .contentShape(Rectangle())
-                    .onTapGesture { state.selectedEventID = ev.id }
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(state.events) { ev in
+                        let sel = state.selectedEventID == ev.id
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ev.name)
+                                .font(.callout.weight(sel ? .semibold : .regular))
+                            Text("Updated \(ev.updatedAt.prefix(10))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(sel ? Color(studioHex: p.selected) : .clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.selectedEventID = ev.id }
+                        .accessibilityElement(children: .combine)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
-                .listStyle(.plain).scrollContentBackground(.hidden)
             }
             .frame(minWidth: 230, idealWidth: 260, maxWidth: 340)
             .background(Color(studioHex: p.bgPanel))
 
             if let idx = state.events.firstIndex(where: { $0.id == state.selectedEventID }) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(state.events[idx].name)
-                            .font(.system(size: 20, weight: .bold))
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Event name").font(.system(size: 12, weight: .semibold)).foregroundColor(Color(studioHex: p.text2))
-                            TextField("Event name", text: $state.events[idx].name)
-                                .textFieldStyle(.plain)
-                                .padding(9)
-                                .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.bgRaised)))
+                Form {
+                    Section("Event Details") {
+                        TextField("Event Name", text: $state.events[idx].name)
+                        LabeledContent("Updated") {
+                            Text(String(state.events[idx].updatedAt.prefix(10)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
-                        HStack(spacing: 12) {
-                            Stepper("Countdown: \(state.events[idx].settings.countdown)s",
-                                    value: $state.events[idx].settings.countdown, in: 1...15)
-                            Toggle("Share QR enabled", isOn: $state.events[idx].settings.shareEnabled)
+                    }
+
+                    Section("Booth Behavior") {
+                        Stepper(value: $state.events[idx].settings.countdown, in: 1...15) {
+                            LabeledContent("Countdown Timer") {
+                                Text("\(state.events[idx].settings.countdown) seconds")
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                            }
                         }
+                        Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
+                    }
+
+                    Section {
                         HStack(spacing: 10) {
-                            Button("Save changes") {
+                            Button("Save Changes") {
                                 try? state.store.saveEvent(state.events[idx])
                                 state.statusMessage = "Saved event \(state.events[idx].name)"
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(Color(studioHex: p.accentForegroundHex))
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.accent)))
+                            .buttonStyle(.borderedProminent)
 
-                            Button("Open in Capture") { state.activeTab = .capture }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.bgRaised)))
+                            Button("Open in Capture") {
+                                state.activeTab = .capture
+                            }
+                            .buttonStyle(.bordered)
                         }
                     }
-                    .padding(24)
-                    .frame(maxWidth: 620, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
                 .background(Color(studioHex: p.bgApp))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text("Select or create an event.").foregroundColor(Color(studioHex: p.text3))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(
+                    "Select an Event",
+                    systemImage: "calendar",
+                    description: Text("Choose an event from the sidebar or click + to create one.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(studioHex: p.bgApp))
             }
         }
     }
@@ -310,9 +361,11 @@ struct SessionsWorkspaceView: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("Event").font(.system(size: 12)).foregroundColor(Color(studioHex: p.text3))
-                Picker("", selection: $state.sessionsEventFilterID) {
-                    Text("All events").tag(Optional<String>.none)
+                Text("Event")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Event Filter", selection: $state.sessionsEventFilterID) {
+                    Text("All Events").tag(Optional<String>.none)
                     ForEach(state.events) { ev in Text(ev.name).tag(Optional(ev.id)) }
                 }
                 .labelsHidden()
@@ -320,96 +373,137 @@ struct SessionsWorkspaceView: View {
                 .onChange(of: state.sessionsEventFilterID) { _, _ in state.refreshSessions() }
 
                 Text("\(state.sessions.count) sessions (read-only)")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(Color(studioHex: p.text3))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+
                 Spacer()
-                Button { state.refreshSessions() } label: {
+
+                Button {
+                    state.refreshSessions()
+                } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .padding(.horizontal, 14).frame(height: 40).background(Color(studioHex: p.bgChrome))
-            Divider().overlay(Color(studioHex: p.border))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color(studioHex: p.bgChrome))
+            Divider()
 
-            HSplitView {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 12)], spacing: 12) {
-                        ForEach(state.sessions) { sess in
-                            let sel = state.selectedSessionID == sess.id
-                            VStack(alignment: .leading, spacing: 6) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised))
-                                    if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
-                                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
-                                            .frame(height: 120).clipped().cornerRadius(6)
-                                    } else {
-                                        Image(systemName: "photo").foregroundColor(Color(studioHex: p.text3))
-                                    }
-                                }
-                                .frame(height: 120)
-                                Text("Session \(sess.id.prefix(8).uppercased())")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("\(sess.createdAt.prefix(10)) · \(sess.status.capitalized)")
-                                    .font(.system(size: 10.5)).foregroundColor(Color(studioHex: p.text3))
-                            }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(studioHex: p.bgPanel)))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(studioHex: sel ? p.accent : p.border), lineWidth: sel ? 1.5 : 1))
-                            .onTapGesture { state.selectedSessionID = sess.id }
-                        }
-                    }
-                    .padding(16)
-                }
+            if state.sessions.isEmpty {
+                ContentUnavailableView(
+                    "No Saved Sessions",
+                    systemImage: "photo.on.rectangle.angled",
+                    description: Text("Completed capture sessions for this event will appear here automatically.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(studioHex: p.bgCanvas))
-                .frame(minWidth: 420)
+            } else {
+                HSplitView {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
+                            ForEach(state.sessions) { sess in
+                                let sel = state.selectedSessionID == sess.id
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color(studioHex: p.bgRaised))
+                                        if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                                .frame(height: 124)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        } else {
+                                            Image(systemName: "photo")
+                                                .foregroundStyle(.secondary)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .frame(height: 124)
 
-                if let sess = state.sessions.first(where: { $0.id == state.selectedSessionID }) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Session \(sess.id.prefix(8).uppercased())")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("\(sess.eventName) · \(sess.captureCount) photos")
-                            .font(.system(size: 11.5)).foregroundColor(Color(studioHex: p.text2))
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8).fill(Color(studioHex: p.bgCanvas))
-                            if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
-                                Image(nsImage: img).resizable().aspectRatio(contentMode: .fit).padding(12)
+                                    Text("Session \(sess.id.prefix(8).uppercased())")
+                                        .font(.callout.weight(.semibold).monospacedDigit())
+                                    Text("\(sess.createdAt.prefix(10)) · \(sess.status.capitalized)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(8)
+                                .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(sel ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: sel ? 1.5 : 1)
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture { state.selectedSessionID = sess.id }
+                                .accessibilityElement(children: .combine)
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        HStack(spacing: 8) {
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([sess.previewImageURL ?? sess.directory])
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(Color(studioHex: p.accentForegroundHex))
-                            .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.accent)))
+                        .padding(16)
+                    }
+                    .background(Color(studioHex: p.bgCanvas))
+                    .frame(minWidth: 420)
 
-                            if let shareURL = sess.shareURL, !shareURL.isEmpty {
-                                Button("Show QR") { showQR.toggle() }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.bgRaised)))
+                    if let sess = state.sessions.first(where: { $0.id == state.selectedSessionID }) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Session \(sess.id.prefix(8).uppercased())")
+                                .font(.headline.monospacedDigit())
+                            Text("\(sess.eventName) · \(sess.captureCount) photos")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color(studioHex: p.bgCanvas))
+                                if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
+                                    Image(nsImage: img)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .padding(12)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    NSWorkspace.shared.activateFileViewerSelecting([sess.previewImageURL ?? sess.directory])
+                                } label: {
+                                    Label("Show in Finder", systemImage: "folder")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+
+                                if let shareURL = sess.shareURL, !shareURL.isEmpty {
+                                    Button {
+                                        showQR.toggle()
+                                    } label: {
+                                        Label("QR Code", systemImage: "qrcode")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
                                     .popover(isPresented: $showQR) {
                                         VStack(spacing: 10) {
                                             if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
-                                                Image(nsImage: qr).interpolation(.none).resizable().frame(width: 200, height: 200)
+                                                Image(nsImage: qr)
+                                                    .interpolation(.none)
+                                                    .resizable()
+                                                    .frame(width: 200, height: 200)
                                             }
-                                            Text(shareURL).font(.system(size: 10.5, design: .monospaced)).lineLimit(2)
+                                            Text(shareURL)
+                                                .font(.caption2.monospaced())
+                                                .lineLimit(2)
                                         }
                                         .padding(16)
                                     }
+                                }
                             }
                         }
+                        .padding(14)
+                        .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+                        .background(Color(studioHex: p.bgPanel))
                     }
-                    .padding(14)
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
-                    .background(Color(studioHex: p.bgPanel))
                 }
             }
         }
@@ -426,58 +520,73 @@ struct CameraWorkspaceView: View {
             ZStack {
                 Color(red: 0.07, green: 0.08, blue: 0.09)
                 if let img = state.camera.previewImage {
-                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
                 } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "camera.metering.unknown").font(.system(size: 36)).foregroundColor(.white.opacity(0.3))
-                        Text(state.camera.status.available ? "Camera Ready" : "Camera Unavailable")
-                            .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                    ContentUnavailableView {
+                        Label(
+                            state.camera.status.available ? "Camera Ready" : "Camera Unavailable",
+                            systemImage: "camera.metering.unknown"
+                        )
+                        .foregroundStyle(.white)
+                    } description: {
                         Text(state.camera.status.message)
-                            .font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
-                            .multilineTextAlignment(.center).frame(maxWidth: 400)
+                            .foregroundStyle(.white.opacity(0.7))
                     }
+                    .frame(maxWidth: 440)
                 }
             }
             .frame(minWidth: 420)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Camera Connection").font(.system(size: 15, weight: .semibold))
+            Form {
+                Section("Camera Connection") {
                     ForEach(CameraBackendMode.allCases) { mode in
                         let active = state.cameraBackend == mode
                         Button {
                             state.setCameraBackend(mode)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(mode.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundColor(Color(studioHex: p.text))
-                                Text(mode.explanation)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(Color(studioHex: p.text2))
-                                    .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                                    .symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(active ? Color(studioHex: p.accent) : .secondary)
+                                    .padding(.top, 2)
+                                    .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(mode.title)
+                                        .font(.callout.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(mode.explanation)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            .padding(11)
+                            .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(studioHex: active ? p.selected : p.bgRaised)))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(studioHex: active ? p.accent : p.border), lineWidth: active ? 1.5 : 1))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
-
-                    Button("Retry Connection") {
-                        state.camera.connect(backend: state.cameraBackend)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(Color(studioHex: p.accentForegroundHex))
-                    .frame(maxWidth: .infinity).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(studioHex: p.accent)))
                 }
-                .padding(16)
+
+                Section {
+                    Button {
+                        state.camera.connect(backend: state.cameraBackend)
+                    } label: {
+                        Label("Retry Connection", systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             }
-            .frame(minWidth: 300, idealWidth: 350, maxWidth: 420)
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .background(Color(studioHex: p.bgPanel))
+            .frame(minWidth: 320, idealWidth: 360, maxWidth: 440)
         }
     }
 }

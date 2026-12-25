@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 
 struct FrameEditorView: View {
     @EnvironmentObject var state: StudioAppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @ScaledMetric(relativeTo: .body) private var toolButtonSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .caption) private var handleSize: CGFloat = 8
 
     @State private var zoom: CGFloat = 1.0
     @State private var snapEnabled: Bool = true
@@ -14,264 +18,208 @@ struct FrameEditorView: View {
     @State private var overlayHidden: Bool = false
     @State private var cropMode: Bool = false
     @State private var dragStartPos: CGPoint?
+    @State private var resizeStartRect: CGRect?
+    @State private var toolTrigger: Int = 0
 
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Document context bar
-            HStack(spacing: 10) {
-                Menu {
-                    ForEach(state.templates, id: \.filename) { item in
-                        Button(item.name) { state.loadTemplate(url: item.url) }
-                    }
-                    Divider()
-                    Button("New 2×6 Strip (600×1800)") {
-                        state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled Strip", page: LayoutPage(width: 600, height: 1800)))
-                        _ = state.editor.addPhotoLayer()
-                        state.activeTemplateURL = nil
-                    }
-                    Button("New 4×6 Portrait (1200×1800)") {
-                        state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 4x6", page: LayoutPage(width: 1200, height: 1800)))
-                        _ = state.editor.addPhotoLayer()
-                        state.activeTemplateURL = nil
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(state.editor.document.name + (state.editor.isDirty ? " *" : ""))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color(studioHex: p.text))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(Color(studioHex: p.text3))
-                    }
+            documentContextBar(p)
+            Divider()
+
+            HSplitView {
+                if state.panelsSwapped {
+                    propertiesPane(p).frame(minWidth: 260, idealWidth: 288, maxWidth: 360)
+                    canvasPane(p).frame(minWidth: 460)
+                    layersPane(p).frame(minWidth: 215, idealWidth: 245, maxWidth: 320)
+                } else {
+                    layersPane(p).frame(minWidth: 215, idealWidth: 245, maxWidth: 320)
+                    canvasPane(p).frame(minWidth: 460)
+                    propertiesPane(p).frame(minWidth: 260, idealWidth: 288, maxWidth: 360)
                 }
-                .menuStyle(.borderlessButton)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: toolTrigger)
+    }
 
-                Text("\(state.editor.document.page.dpi) DPI")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(Color(studioHex: p.text2))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(Color(studioHex: p.bgRaised)))
+    // MARK: - Document Context Bar
+    private func documentContextBar(_ p: StudioPalette) -> some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(state.templates, id: \.filename) { item in
+                    Button(item.name) { state.loadTemplate(url: item.url) }
+                }
+                Divider()
+                Button("New 2×6 Strip (600×1800)") {
+                    state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled Strip", page: LayoutPage(width: 600, height: 1800)))
+                    _ = state.editor.addPhotoLayer()
+                    state.activeTemplateURL = nil
+                }
+                Button("New 4×6 Portrait (1200×1800)") {
+                    state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 4x6", page: LayoutPage(width: 1200, height: 1800)))
+                    _ = state.editor.addPhotoLayer()
+                    state.activeTemplateURL = nil
+                }
+            } label: {
+                Label(state.editor.document.name + (state.editor.isDirty ? " *" : ""), systemImage: "doc.richtext")
+                    .font(.subheadline.weight(.semibold))
+                    .symbolRenderingMode(.hierarchical)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
 
-                Spacer()
+            Text("\(state.editor.document.page.dpi) DPI")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color(studioHex: p.bgRaised), in: Capsule())
 
+            Spacer()
+
+            Toggle(isOn: $overlayHidden) {
+                Label(overlayHidden ? "Overlay Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .help("Hide or show full-bleed foreground artwork")
+
+            ControlGroup {
                 Button {
-                    overlayHidden.toggle()
+                    _ = state.editor.undo()
+                    toolTrigger += 1
                 } label: {
-                    Label(overlayHidden ? "Overlay Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
-                        .font(.system(size: 12, weight: overlayHidden ? .semibold : .regular))
-                        .foregroundColor(Color(studioHex: overlayHidden ? p.text : p.text2))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(overlayHidden ? Color(studioHex: p.bgRaised) : .clear))
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-
-                Button { _ = state.editor.undo() } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                }
-                .buttonStyle(.plain)
-                .foregroundColor(Color(studioHex: state.editor.undoStack.isEmpty ? p.text3 : p.text))
                 .disabled(state.editor.undoStack.isEmpty)
                 .help("Undo (⌘Z)")
 
-                Button { _ = state.editor.redo() } label: {
-                    Image(systemName: "arrow.uturn.forward")
+                Button {
+                    _ = state.editor.redo()
+                    toolTrigger += 1
+                } label: {
+                    Label("Redo", systemImage: "arrow.uturn.forward")
+                        .labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .foregroundColor(Color(studioHex: state.editor.redoStack.isEmpty ? p.text3 : p.text))
                 .disabled(state.editor.redoStack.isEmpty)
                 .help("Redo (⇧⌘Z)")
-
-                Divider().frame(height: 16)
-
-                Button("Save") { state.saveCurrentTemplate(asCopy: false) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgPanel)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(studioHex: p.border))))
-
-                Button("Save copy") { state.saveCurrentTemplate(asCopy: true) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgPanel)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(studioHex: p.border))))
-
-                Button("Save & use") {
-                    state.saveCurrentTemplate(asCopy: false)
-                    state.activeTab = .capture
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(Color(studioHex: p.accentForegroundHex))
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.accent)))
             }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(Color(studioHex: p.bgChrome))
+            .controlSize(.small)
 
-            Divider().overlay(Color(studioHex: p.border))
+            Divider().frame(height: 16)
 
-            // Main Workbench: Side Tool Rail + Resizable HSplitView (Layers | Canvas | Properties)
-            HStack(spacing: 0) {
-                sideToolRail(p)
-                Divider().overlay(Color(studioHex: p.border))
+            Button("Save") { state.saveCurrentTemplate(asCopy: false) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
 
-                HSplitView {
-                    if state.panelsSwapped {
-                        propertiesPane(p).frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
-                        canvasPane(p).frame(minWidth: 420)
-                        layersPane(p).frame(minWidth: 210, idealWidth: 240, maxWidth: 320)
-                    } else {
-                        layersPane(p).frame(minWidth: 210, idealWidth: 240, maxWidth: 320)
-                        canvasPane(p).frame(minWidth: 420)
-                        propertiesPane(p).frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
-                    }
-                }
+            Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+            Button("Save & Use") {
+                state.saveCurrentTemplate(asCopy: false)
+                state.activeTab = .capture
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color(studioHex: p.bgChrome))
     }
 
-    private func sideToolRail(_ p: StudioPalette) -> some View {
-        VStack(spacing: 6) {
-            toolButton("photo.badge.plus", help: "Add Photo Slot", active: false, p: p) {
-                _ = state.editor.addPhotoLayer()
-            }
-            toolButton("square.on.square", help: "Import Artwork / Overlay", active: false, p: p) {
-                importArtworkPanel()
-            }
-            toolButton("textformat", help: "Add Text Layer", active: false, p: p) {
-                _ = state.editor.addTextLayer()
-            }
-            Divider().frame(width: 22).padding(.vertical, 4)
-            toolButton("crop", help: "Toggle Crop Mode", active: cropMode, p: p) {
-                cropMode.toggle()
-            }
-            Spacer()
-        }
-        .padding(.vertical, 10)
-        .frame(width: 44)
-        .background(Color(studioHex: p.bgPanel))
-    }
-
-    private func toolButton(_ symbol: String, help: String, active: Bool, p: StudioPalette, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(Color(studioHex: active ? p.text : p.text2))
-                .frame(width: 32, height: 32)
-                .background(RoundedRectangle(cornerRadius: 7).fill(active ? Color(studioHex: p.bgRaised) : .clear))
-        }
-        .buttonStyle(.plain)
-        .help(help)
-    }
-
+    // MARK: - Layers Sidebar
     private func layersPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text("Layers")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("\(state.editor.document.layers.count) layers")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(Color(studioHex: p.text3))
+                Text("\(state.editor.document.layers.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 12)
-            .frame(height: 32)
+            .padding(.vertical, 8)
             .background(Color(studioHex: p.bgChrome))
-            Divider().overlay(Color(studioHex: p.border))
+            Divider()
 
-            List {
-                ForEach(state.editor.document.layers.reversed()) { layer in
-                    let isSel = state.editor.selectedIDs.contains(layer.id)
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(layerDotColor(layer.type, p: p))
-                            .frame(width: 8, height: 8)
-                        Text(layer.name)
-                            .font(.system(size: 12, weight: isSel ? .semibold : .regular))
-                            .foregroundColor(Color(studioHex: isSel ? p.text : p.text2))
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            if let idx = state.editor.document.layers.firstIndex(where: { $0.id == layer.id }) {
-                                state.editor.document.layers[idx].visible.toggle()
-                            }
-                        } label: {
-                            Image(systemName: layer.visible ? "eye" : "eye.slash")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color(studioHex: layer.visible ? p.text3 : p.error))
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            if let idx = state.editor.document.layers.firstIndex(where: { $0.id == layer.id }) {
-                                state.editor.document.layers[idx].locked.toggle()
-                            }
-                        } label: {
-                            Image(systemName: layer.locked ? "lock.fill" : "lock.open")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color(studioHex: layer.locked ? p.accent : p.text3))
-                        }
-                        .buttonStyle(.plain)
+            if state.editor.document.layers.isEmpty {
+                ContentUnavailableView {
+                    Label("No Layers", systemImage: "square.stack.3d.up")
+                } description: {
+                    Text("Use the canvas tool rail to add a photo slot, artwork, or text.")
+                } actions: {
+                    Button("Add Photo Slot") {
+                        _ = state.editor.addPhotoLayer()
                     }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(isSel ? Color(studioHex: p.selected) : .clear))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.editor.selectedIDs = [layer.id]
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(state.editor.document.layers.reversed()) { layer in
+                        layerRow(layer, p: p)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
 
-            Divider().overlay(Color(studioHex: p.border))
+            Divider()
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Button("Front") {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: 1) }
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .frame(maxWidth: .infinity).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(state.editor.selectedIDs.isEmpty)
 
                     Button("Back") {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: -1) }
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .frame(maxWidth: .infinity).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(state.editor.selectedIDs.isEmpty)
 
-                    Button { state.editor.duplicateSelected() } label: {
+                    Button {
+                        state.editor.duplicateSelected()
+                        toolTrigger += 1
+                    } label: {
                         Image(systemName: "plus.square.on.square")
-                            .frame(width: 28, height: 24)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
                     }
-                    .buttonStyle(.plain).help("Duplicate Layer")
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.editor.selectedIDs.isEmpty)
+                    .help("Duplicate Layer (⌘D)")
+                    .accessibilityLabel("Duplicate layer")
 
-                    Button { state.editor.deleteSelected() } label: {
+                    Button(role: .destructive) {
+                        state.editor.deleteSelected()
+                        toolTrigger += 1
+                    } label: {
                         Image(systemName: "trash")
-                            .foregroundColor(Color(studioHex: p.error))
-                            .frame(width: 28, height: 24)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
                     }
-                    .buttonStyle(.plain).help("Delete Layer")
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.editor.selectedIDs.isEmpty)
+                    .help("Delete Layer")
+                    .accessibilityLabel("Delete layer")
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Document")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                     Text("\(state.editor.document.page.width) × \(state.editor.document.page.height) px · \(state.editor.document.placementCount) placements")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundColor(Color(studioHex: p.text3))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(10)
@@ -280,21 +228,82 @@ struct FrameEditorView: View {
         .background(Color(studioHex: p.bgPanel))
     }
 
+    private func layerRow(_ layer: LayoutLayer, p: StudioPalette) -> some View {
+        let isSel = state.editor.selectedIDs.contains(layer.id)
+        return HStack(spacing: 8) {
+            Image(systemName: layerSymbol(layer.type))
+                .font(.caption)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(layerDotColor(layer.type, p: p))
+                .accessibilityHidden(true)
+
+            Text(layer.name)
+                .font(.callout.weight(isSel ? .semibold : .regular))
+                .foregroundStyle(isSel ? Color(studioHex: p.text) : Color(studioHex: p.text2))
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                toggleVisibility(layer.id)
+            } label: {
+                Image(systemName: layer.visible ? "eye" : "eye.slash")
+                    .font(.caption)
+                    .foregroundStyle(layer.visible ? Color(studioHex: p.text3) : Color(studioHex: p.error))
+            }
+            .buttonStyle(.plain)
+            .help(layer.visible ? "Hide layer" : "Show layer")
+            .accessibilityLabel(layer.visible ? "Hide \(layer.name)" : "Show \(layer.name)")
+
+            Button {
+                toggleLock(layer.id)
+            } label: {
+                Image(systemName: layer.locked ? "lock.fill" : "lock.open")
+                    .font(.caption)
+                    .foregroundStyle(layer.locked ? Color(studioHex: p.accent) : Color(studioHex: p.text3))
+            }
+            .buttonStyle(.plain)
+            .help(layer.locked ? "Unlock layer" : "Lock layer")
+            .accessibilityLabel(layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)")
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isSel ? Color(studioHex: p.selected) : .clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            state.editor.selectedIDs = [layer.id]
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: layer.visible ? "Hide Layer" : "Show Layer") {
+            toggleVisibility(layer.id)
+        }
+        .accessibilityAction(named: layer.locked ? "Unlock Layer" : "Lock Layer") {
+            toggleLock(layer.id)
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+    }
+
+    // MARK: - Studio Canvas + Floating Liquid Glass Chrome
     private func canvasPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let doc = state.editor.document
-                let pad: CGFloat = 72
+                let pad: CGFloat = 96
                 let fitScale = min(
-                    max(0.05, (geo.size.width - pad) / CGFloat(doc.page.width)),
-                    max(0.05, (geo.size.height - pad - 44) / CGFloat(doc.page.height))
+                    max(0.05, (geo.size.width - pad - 44) / CGFloat(doc.page.width)),
+                    max(0.05, (geo.size.height - pad - 48) / CGFloat(doc.page.height))
                 )
                 let scale = fitScale * zoom
                 let artW = CGFloat(doc.page.width) * scale
                 let artH = CGFloat(doc.page.height) * scale
 
                 ZStack {
-                    // Tactile studio drafting mat with subtle dot grid
+                    // Tactile drafting mat with subtle dot grid
                     Color(studioHex: p.bgCanvas)
                     Canvas { ctx, size in
                         let step: CGFloat = 18
@@ -309,6 +318,7 @@ struct FrameEditorView: View {
                             x += step
                         }
                     }
+                    .accessibilityHidden(true)
 
                     // Artboard
                     ZStack(alignment: .topLeading) {
@@ -316,109 +326,160 @@ struct FrameEditorView: View {
                             .fill(Color(red: 0.98, green: 0.98, blue: 0.97))
                             .shadow(color: .black.opacity(p.isDark ? 0.55 : 0.18), radius: 22, y: 10)
 
-                        // Render layers live
                         ForEach(doc.layers) { layer in
                             if layer.visible && !(overlayHidden && layer.type == .image && layer.x == 0 && layer.y == 0) {
                                 layerCanvasView(layer, doc: doc, scale: scale, p: p)
                             }
                         }
 
-                        // Pixel grid overlay
                         if gridEnabled {
-                            Canvas { ctx, size in
-                                let step = max(12, 40 * scale)
-                                var x = step
-                                while x < size.width {
-                                    var path = Path()
-                                    path.move(to: CGPoint(x: x, y: 0))
-                                    path.addLine(to: CGPoint(x: x, y: size.height))
-                                    ctx.stroke(path, with: .color(.black.opacity(0.12)), lineWidth: 0.75)
-                                    x += step
-                                }
-                                var y = step
-                                while y < size.height {
-                                    var path = Path()
-                                    path.move(to: CGPoint(x: 0, y: y))
-                                    path.addLine(to: CGPoint(x: size.width, y: y))
-                                    ctx.stroke(path, with: .color(.black.opacity(0.12)), lineWidth: 0.75)
-                                    y += step
-                                }
-                            }
-                            .allowsHitTesting(false)
+                            pixelGridOverlay(scale: scale)
                         }
 
-                        // Center & 5% print-safe guides
                         if guidesEnabled {
-                            Canvas { ctx, size in
-                                var cx = Path()
-                                cx.move(to: CGPoint(x: size.width / 2, y: 0))
-                                cx.addLine(to: CGPoint(x: size.width / 2, y: size.height))
-                                var cy = Path()
-                                cy.move(to: CGPoint(x: 0, y: size.height / 2))
-                                cy.addLine(to: CGPoint(x: size.width, y: size.height / 2))
-                                ctx.stroke(cx, with: .color(Color.blue.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                                ctx.stroke(cy, with: .color(Color.blue.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                                let safe = CGRect(x: size.width * 0.05, y: size.height * 0.05, width: size.width * 0.9, height: size.height * 0.9)
-                                ctx.stroke(Path(safe), with: .color(Color.green.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            }
-                            .allowsHitTesting(false)
+                            centerAndSafeGuidesOverlay()
                         }
 
-                        // Photoshop-style live magenta Smart Measurements
                         if measureEnabled, state.editor.selectedIDs.count == 1,
                            let sel = doc.layers.first(where: { $0.id == state.editor.selectedIDs[0] }) {
                             smartMeasurementsOverlay(layer: sel, doc: doc, scale: scale)
                         }
                     }
                     .frame(width: artW, height: artH)
-                    .offset(y: -16)
+                    .offset(x: 16, y: -14)
 
-                    // Compact icon-driven Apple Liquid Glass floating bottom dock
+                    // Floating Photoshop/Figma Liquid Glass Tool Rail (Leading Edge)
+                    HStack {
+                        floatingToolRail(p)
+                            .padding(.leading, 14)
+                        Spacer()
+                    }
+
+                    // Floating Figma Liquid Glass Bottom Dock
                     VStack {
                         Spacer()
-                        HStack(spacing: 4) {
-                            toolButton("scope", help: "Smart Snap", active: snapEnabled, p: p) { snapEnabled.toggle() }
-                            toolButton("grid", help: "Pixel Grid", active: gridEnabled, p: p) { gridEnabled.toggle() }
-                            toolButton("viewfinder", help: "Center & Print-Safe Guides", active: guidesEnabled, p: p) { guidesEnabled.toggle() }
-                            toolButton("ruler", help: "Live Magenta Measurements", active: measureEnabled, p: p) { measureEnabled.toggle() }
-                            Divider().frame(height: 18).padding(.horizontal, 2)
-                            toolButton("minus.magnifyingglass", help: "Zoom Out", active: false, p: p) { zoom = max(0.35, zoom - 0.15) }
-                            toolButton("plus.magnifyingglass", help: "Zoom In", active: false, p: p) { zoom = min(3.0, zoom + 0.15) }
-                            Button("Fit") { zoom = 1.0 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(Color(studioHex: p.text2))
-                                .padding(.horizontal, 8)
-                                .frame(height: 28)
-                                .help("Reset Zoom to Fit")
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(p.isDark ? 0.15 : 0.75), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
-                        .padding(.bottom, 14)
+                        floatingBottomDock(p)
+                            .padding(.bottom, 14)
                     }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { state.editor.selectedIDs = [] }
             }
 
-            // Single bottom status strip
-            Divider().overlay(Color(studioHex: p.border))
+            Divider()
             HStack {
                 Text("\(state.editor.document.name)  ·  \(state.editor.document.page.width)×\(state.editor.document.page.height) px  ·  \(Int(round(zoom * 100)))%")
+                    .contentTransition(.numericText())
                 Spacer()
                 Text("\(state.editor.document.placementCount) placements  ·  \(state.editor.document.captureCount) photos")
             }
-            .font(.system(size: 10.5, design: .monospaced))
-            .foregroundColor(Color(studioHex: p.text3))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 12)
-            .frame(height: 24)
+            .padding(.vertical, 5)
             .background(Color(studioHex: p.bgPanel))
         }
     }
 
+    private func floatingToolRail(_ p: StudioPalette) -> some View {
+        AdaptiveGlassContainer(spacing: 8) {
+            VStack(spacing: 4) {
+                glassToolButton("photo.badge.plus", label: "Add Photo Slot", active: false, p: p) {
+                    _ = state.editor.addPhotoLayer()
+                    toolTrigger += 1
+                }
+                glassToolButton("square.on.square", label: "Import Artwork or Overlay", active: false, p: p) {
+                    importArtworkPanel()
+                }
+                glassToolButton("textformat", label: "Add Text Layer", active: false, p: p) {
+                    _ = state.editor.addTextLayer()
+                    toolTrigger += 1
+                }
+                Divider().frame(width: 20).padding(.vertical, 2)
+                glassToolButton("crop", label: "Toggle Crop Mode", active: cropMode, p: p) {
+                    cropMode.toggle()
+                    toolTrigger += 1
+                }
+            }
+            .padding(6)
+            .adaptiveGlassRoundedRect(cornerRadius: 14, interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
+        }
+    }
+
+    private func floatingBottomDock(_ p: StudioPalette) -> some View {
+        AdaptiveGlassContainer(spacing: 8) {
+            HStack(spacing: 4) {
+                glassToolButton("scope", label: "Smart Snap", active: snapEnabled, p: p) {
+                    snapEnabled.toggle()
+                    toolTrigger += 1
+                }
+                glassToolButton("grid", label: "Pixel Grid", active: gridEnabled, p: p) {
+                    gridEnabled.toggle()
+                    toolTrigger += 1
+                }
+                glassToolButton("viewfinder", label: "Center & Print-Safe Guides", active: guidesEnabled, p: p) {
+                    guidesEnabled.toggle()
+                    toolTrigger += 1
+                }
+                glassToolButton("ruler", label: "Live Measurements", active: measureEnabled, p: p) {
+                    measureEnabled.toggle()
+                    toolTrigger += 1
+                }
+
+                Divider().frame(height: 18).padding(.horizontal, 3)
+
+                glassToolButton("minus.magnifyingglass", label: "Zoom Out", active: false, p: p) {
+                    setZoom(max(0.35, zoom - 0.15))
+                }
+                Text("\(Int(round(zoom * 100)))%")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 38)
+                    .contentTransition(.numericText())
+                glassToolButton("plus.magnifyingglass", label: "Zoom In", active: false, p: p) {
+                    setZoom(min(3.0, zoom + 0.15))
+                }
+                Button("Fit") {
+                    setZoom(1.0)
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .frame(height: toolButtonSize)
+                .help("Reset Zoom to Fit")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .adaptiveGlassCapsule(interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
+        }
+    }
+
+    private func glassToolButton(
+        _ symbol: String,
+        label: String,
+        active: Bool,
+        p: StudioPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.callout.weight(.medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(active ? Color(studioHex: p.accent) : .primary)
+                .frame(width: toolButtonSize, height: toolButtonSize)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active ? Color(studioHex: p.accent).opacity(0.16) : .clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    // MARK: - Canvas Layers & Interactive Handles
     @ViewBuilder
     private func layerCanvasView(_ layer: LayoutLayer, doc: LayoutDocument, scale: CGFloat, p: StudioPalette) -> some View {
         let isSel = state.editor.selectedIDs.contains(layer.id)
@@ -436,10 +497,11 @@ struct FrameEditorView: View {
                         VStack(spacing: 4) {
                             Image(systemName: "person.2.fill")
                                 .font(.system(size: max(12, min(w, h) * 0.22)))
-                                .foregroundColor(Color(white: 0.42))
+                                .foregroundStyle(Color(white: 0.42))
+                                .accessibilityHidden(true)
                             Text("Slot \((layer.source ?? 0) + 1)")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundColor(Color(white: 0.35))
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(Color(white: 0.35))
                         }
                     )
             case .image:
@@ -453,7 +515,7 @@ struct FrameEditorView: View {
             case .text:
                 Text(layer.text ?? "Text")
                     .font(.system(size: max(8, CGFloat(layer.fontSize ?? 36) * scale), weight: layer.bold == true ? .bold : .regular))
-                    .foregroundColor(Color(studioHex: layer.color ?? "#181B21"))
+                    .foregroundStyle(Color(studioHex: layer.color ?? "#181B21"))
                     .multilineTextAlignment(layer.align == "left" ? .leading : (layer.align == "right" ? .trailing : .center))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -463,8 +525,13 @@ struct FrameEditorView: View {
         .opacity(layer.opacity)
         .overlay(
             Rectangle()
-                .stroke(isSel ? Color(studioHex: p.accent) : Color.clear, lineWidth: 1.5)
+                .stroke(isSel ? Color(studioHex: p.accent) : .clear, lineWidth: 1.5)
         )
+        .overlay {
+            if isSel && !layer.locked {
+                cornerHandlesOverlay(layer: layer, width: w, height: h, scale: scale, p: p)
+            }
+        }
         .rotationEffect(.degrees(layer.rotation))
         .offset(x: x, y: y)
         .onTapGesture {
@@ -504,6 +571,113 @@ struct FrameEditorView: View {
         )
     }
 
+    private func cornerHandlesOverlay(layer: LayoutLayer, width: CGFloat, height: CGFloat, scale: CGFloat, p: StudioPalette) -> some View {
+        ZStack {
+            resizeHandle(layer: layer, corner: .topLeft, pos: CGPoint(x: 0, y: 0), scale: scale, p: p)
+            resizeHandle(layer: layer, corner: .topRight, pos: CGPoint(x: width, y: 0), scale: scale, p: p)
+            resizeHandle(layer: layer, corner: .bottomLeft, pos: CGPoint(x: 0, y: height), scale: scale, p: p)
+            resizeHandle(layer: layer, corner: .bottomRight, pos: CGPoint(x: width, y: height), scale: scale, p: p)
+        }
+    }
+
+    private enum ResizeCorner { case topLeft, topRight, bottomLeft, bottomRight }
+
+    private func resizeHandle(
+        layer: LayoutLayer,
+        corner: ResizeCorner,
+        pos: CGPoint,
+        scale: CGFloat,
+        p: StudioPalette
+    ) -> some View {
+        Rectangle()
+            .fill(Color.white)
+            .frame(width: handleSize, height: handleSize)
+            .overlay(Rectangle().stroke(Color(studioHex: p.accent), lineWidth: 1.5))
+            .position(pos)
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        if resizeStartRect == nil {
+                            resizeStartRect = CGRect(x: layer.x, y: layer.y, width: layer.width, height: layer.height)
+                        }
+                        guard let start = resizeStartRect else { return }
+                        let dx = Double(value.translation.width / scale)
+                        let dy = Double(value.translation.height / scale)
+                        var nx = Double(start.origin.x)
+                        var ny = Double(start.origin.y)
+                        var nw = Double(start.size.width)
+                        var nh = Double(start.size.height)
+
+                        switch corner {
+                        case .topLeft:
+                            nx += dx; nw -= dx
+                            ny += dy; nh -= dy
+                        case .topRight:
+                            nw += dx
+                            ny += dy; nh -= dy
+                        case .bottomLeft:
+                            nx += dx; nw -= dx
+                            nh += dy
+                        case .bottomRight:
+                            nw += dx
+                            nh += dy
+                        }
+                        if nw < 24 { nw = 24 }
+                        if nh < 24 { nh = 24 }
+                        state.editor.updateLayer(id: layer.id, recordUndo: false) {
+                            $0.x = nx
+                            $0.y = ny
+                            $0.width = nw
+                            $0.height = nh
+                        }
+                    }
+                    .onEnded { _ in
+                        resizeStartRect = nil
+                    }
+            )
+    }
+
+    private func pixelGridOverlay(scale: CGFloat) -> some View {
+        Canvas { ctx, size in
+            let step = max(12, 40 * scale)
+            var x = step
+            while x < size.width {
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: size.height))
+                ctx.stroke(path, with: .color(.black.opacity(0.12)), lineWidth: 0.75)
+                x += step
+            }
+            var y = step
+            while y < size.height {
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+                ctx.stroke(path, with: .color(.black.opacity(0.12)), lineWidth: 0.75)
+                y += step
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func centerAndSafeGuidesOverlay() -> some View {
+        Canvas { ctx, size in
+            var cx = Path()
+            cx.move(to: CGPoint(x: size.width / 2, y: 0))
+            cx.addLine(to: CGPoint(x: size.width / 2, y: size.height))
+            var cy = Path()
+            cy.move(to: CGPoint(x: 0, y: size.height / 2))
+            cy.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+            ctx.stroke(cx, with: .color(Color.blue.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            ctx.stroke(cy, with: .color(Color.blue.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            let safe = CGRect(x: size.width * 0.05, y: size.height * 0.05, width: size.width * 0.9, height: size.height * 0.9)
+            ctx.stroke(Path(safe), with: .color(Color.green.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func smartMeasurementsOverlay(layer: LayoutLayer, doc: LayoutDocument, scale: CGFloat) -> some View {
         let magenta = Color(red: 0.95, green: 0.16, blue: 0.56)
         let lx = CGFloat(layer.x) * scale
@@ -524,16 +698,18 @@ struct FrameEditorView: View {
                 }
             }
             Text("\(Int(round(layer.width))) × \(Int(round(layer.height)))")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundColor(.white)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 3).fill(magenta))
-                .position(x: lx + lw / 2, y: ly + lh + 13)
+                .background(magenta, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .position(x: lx + lw / 2, y: ly + lh + 14)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
+    // MARK: - Live Properties Inspector
     private func propertiesPane(_ p: StudioPalette) -> some View {
         let selectedLayer = state.editor.selectedIDs.first.flatMap { id in
             state.editor.document.layers.first(where: { $0.id == id })
@@ -542,27 +718,28 @@ struct FrameEditorView: View {
         return VStack(spacing: 0) {
             HStack {
                 Text("Properties")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let layer = selectedLayer {
                     Text(layer.name)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(Color(studioHex: p.text3))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 32)
+            .padding(.vertical, 8)
             .background(Color(studioHex: p.bgChrome))
-            Divider().overlay(Color(studioHex: p.border))
+            Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let layer = selectedLayer {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Position & Size")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(Color(studioHex: p.text2))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                                 liveNumberField("X", value: layer.x, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.x = v } }
                                 liveNumberField("Y", value: layer.y, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.y = v } }
@@ -570,18 +747,19 @@ struct FrameEditorView: View {
                                 liveNumberField("H", value: layer.height, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.height = max(16, v) } }
                                 liveNumberField("∠", value: layer.rotation, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.rotation = v } }
                             }
+
                             HStack(spacing: 8) {
                                 Text("Opacity")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(Color(studioHex: p.text2))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 Slider(value: Binding(
                                     get: { layer.opacity },
                                     set: { v in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.opacity = v } }
                                 ), in: 0...1)
-                                .tint(Color(studioHex: p.accent))
                                 Text("\(Int(round(layer.opacity * 100)))%")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .frame(width: 34, alignment: .trailing)
+                                    .font(.caption.monospacedDigit())
+                                    .frame(minWidth: 34, alignment: .trailing)
+                                    .contentTransition(.numericText())
                             }
                         }
 
@@ -589,60 +767,62 @@ struct FrameEditorView: View {
                             Divider()
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Text")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundColor(Color(studioHex: p.text2))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
                                 TextField("Text content", text: Binding(
                                     get: { layer.text ?? "" },
                                     set: { val in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.text = val; $0.name = val.isEmpty ? "Text" : val } }
                                 ))
-                                .textFieldStyle(.plain)
-                                .padding(7)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+                                .textFieldStyle(.roundedBorder)
                                 liveNumberField("Size", value: layer.fontSize ?? 36, p: p) { v in
                                     state.editor.updateLayer(id: layer.id) { $0.fontSize = max(8, v) }
                                 }
                             }
                         }
                     } else {
-                        Text("Select a layer on the canvas or in Layers to edit its position, size, rotation, artwork, or text.")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(studioHex: p.text3))
+                        ContentUnavailableView(
+                            "No Layer Selected",
+                            systemImage: "square.dashed",
+                            description: Text("Click a layer on the canvas or in Layers to edit its position, size, rotation, or text.")
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     }
 
                     Divider()
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Align & Space")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(Color(studioHex: p.text2))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
                         Text("Align selected layer to canvas:")
-                            .font(.system(size: 11))
-                            .foregroundColor(Color(studioHex: p.text3))
-                        HStack(spacing: 5) {
-                            alignBtn("Left", .left, p)
-                            alignBtn("Center", .center, p)
-                            alignBtn("Right", .right, p)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            alignBtn("Left", .left)
+                            alignBtn("Center", .center)
+                            alignBtn("Right", .right)
                         }
-                        HStack(spacing: 5) {
-                            alignBtn("Top", .top, p)
-                            alignBtn("Middle", .middle, p)
-                            alignBtn("Bottom", .bottom, p)
+                        HStack(spacing: 6) {
+                            alignBtn("Top", .top)
+                            alignBtn("Middle", .middle)
+                            alignBtn("Bottom", .bottom)
                         }
                         Text("Even spacing (select 3+ layers):")
-                            .font(.system(size: 11))
-                            .foregroundColor(Color(studioHex: p.text3))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                             .padding(.top, 2)
-                        HStack(spacing: 5) {
-                            Button("Space across") { state.editor.distributeSelected(.horizontal) }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
-                            Button("Space down") { state.editor.distributeSelected(.vertical) }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+                        HStack(spacing: 6) {
+                            Button("Space Across") { state.editor.distributeSelected(.horizontal) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                                .disabled(state.editor.selectedIDs.count < 3)
+                            Button("Space Down") { state.editor.distributeSelected(.vertical) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                                .disabled(state.editor.selectedIDs.count < 3)
                         }
                     }
                 }
@@ -652,27 +832,62 @@ struct FrameEditorView: View {
         .background(Color(studioHex: p.bgPanel))
     }
 
-    private func alignBtn(_ title: String, _ edge: AlignEdge, _ p: StudioPalette) -> some View {
-        Button(title) { state.editor.alignSelected(edge) }
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .medium))
-            .frame(maxWidth: .infinity).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+    private func alignBtn(_ title: String, _ edge: AlignEdge) -> some View {
+        Button(title) {
+            state.editor.alignSelected(edge)
+            toolTrigger += 1
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .frame(maxWidth: .infinity)
+        .disabled(state.editor.selectedIDs.isEmpty)
     }
 
     private func liveNumberField(_ label: String, value: Double, p: StudioPalette, onChange: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 6) {
             Text(label)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundColor(Color(studioHex: p.text3))
-                .frame(width: 22, alignment: .leading)
-            TextField("", value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .frame(width: 20, alignment: .leading)
+            TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number)
+                .labelsHidden()
                 .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
+                .font(.callout.monospacedDigit())
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(studioHex: p.bgRaised)))
+        .padding(.vertical, 5)
+        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    // MARK: - Helpers
+    private func setZoom(_ target: CGFloat) {
+        if reduceMotion {
+            zoom = target
+        } else {
+            withAnimation(.snappy(duration: 0.16)) {
+                zoom = target
+            }
+        }
+    }
+
+    private func toggleVisibility(_ id: String) {
+        if let idx = state.editor.document.layers.firstIndex(where: { $0.id == id }) {
+            state.editor.document.layers[idx].visible.toggle()
+        }
+    }
+
+    private func toggleLock(_ id: String) {
+        if let idx = state.editor.document.layers.firstIndex(where: { $0.id == id }) {
+            state.editor.document.layers[idx].locked.toggle()
+        }
+    }
+
+    private func layerSymbol(_ type: LayoutLayerType) -> String {
+        switch type {
+        case .photo: return "photo"
+        case .text: return "textformat"
+        case .image: return "square.on.square"
+        }
     }
 
     private func layerDotColor(_ type: LayoutLayerType, p: StudioPalette) -> Color {
@@ -689,6 +904,7 @@ struct FrameEditorView: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
             _ = state.editor.addArtworkLayer(filename: url.lastPathComponent, imageData: data)
+            toolTrigger += 1
         }
     }
 }
