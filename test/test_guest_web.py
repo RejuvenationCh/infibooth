@@ -260,6 +260,13 @@ def test_share_page_works_offline_without_cdn(tmp_path):
     assert '<link rel="stylesheet" href="http' not in html
 
 
+def test_disabled_snapshot_denies_existing_token(tmp_path):
+    session = make_session(tmp_path)
+    session.event_snapshot['settings']['share_enabled'] = False
+    client = make_booth(tmp_path, sessions=[session])['client']
+    assert client.get(f'/s/{TOKEN}/photo').status_code == 410
+
+
 def test_share_page_does_not_require_admin_login(tmp_path):
     booth = make_booth(tmp_path)
     response = booth['client'].get(f'/s/{TOKEN}')
@@ -714,6 +721,8 @@ def test_real_event_and_session_stores_round_trip(tmp_path):
     output_path.write_bytes(JPEG_A)
     session.add_output('collage', output_path)
 
+    assert client.get(f'/s/{TOKEN}/photo').status_code == 404
+    session.complete()
     page = client.get(f'/s/{TOKEN}')
     assert page.status_code == 200
     html = page.get_data(as_text=True)
@@ -746,6 +755,7 @@ def test_real_guest_access_outbox_and_delivery_worker_round_trip(tmp_path):
     output_path = session.output_path('collage.jpg')
     output_path.write_bytes(JPEG_A)
     session.add_output('collage', output_path)
+    session.complete()
 
     guest_access = GuestAccessStore(tmp_path / 'guest_tokens.json')
     token = guest_access.create(session.id, event['id'], ttl_seconds=3600)

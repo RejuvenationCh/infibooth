@@ -558,6 +558,26 @@ def test_retake_requires_captured_source_and_camera(controller):
 # disconnect / stale / timeout handling
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize('mode', ['manual', 'auto'])
+def test_timeout_blocks_duplicate_and_accepts_late_take_once(controller, mode):
+    app, clock, controller = controller
+    app.CAPTURE_TIMEOUT = 0.1
+    controller.begin(0, mode=mode)
+    resume = controller.capture_next if mode == 'manual' else controller.start_sequence
+    resume()
+    clock.advance(0.3)
+    state = controller.snapshot()
+    assert not state['can_capture'] and not state['can_start']
+    with pytest.raises(OperatorCaptureError):
+        resume()
+    app.complete_capture()
+    clock.advance(0.2)
+    assert controller.session.source_selection == [0]
+    assert app.captures_started == [0]
+    resume()
+    assert app.captures_started == [0, 1]
+
+
 def test_disconnect_during_countdown_preserves_session_and_can_resume(controller):
     app, clock, controller = controller
     app.countdown_values = {0: 2}
@@ -810,6 +830,10 @@ def test_cancel_stuck_native_operation_requires_restart(controller):
     assert state['phase'] == 'cancelling'
     assert 'restart' in (state['error'] or '').lower()
     assert controller.session is not None
+    app.complete_capture()
+    clock.advance(0.2)
+    assert controller.phase == 'idle'
+    assert app.cancel_calls == 1
 
 
 def test_close_cancels_pending_clock_work(controller):

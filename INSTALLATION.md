@@ -1,6 +1,105 @@
-# Installation Guide
+# Install InfiBooth
 
-This guide will help you install and configure the InfiBooth application on your Raspberry Pi or other compatible systems.
+## macOS on Apple Silicon
+
+Use a Mac with an Apple chip, macOS 15 or later, a writable local folder and
+internet access for initial setup. The tested source installation uses Python
+3.12 and the arm64 camera wheel. Intel Macs and older macOS releases need
+separate compatibility checks. For a Raspberry Pi, see the
+[legacy instructions](#legacy-raspberry-pi-installation).
+
+### 1. Prepare the Mac
+
+Extract the supplied source ZIP in Finder. Move the resulting `InfiBooth`
+folder into Documents before setup. If the folder already exists, see
+[Upgrading](#upgrading). To compare the ZIP with the sender's checksum, open
+Terminal and run this from the folder containing both files.
+
+```bash
+shasum -a 256 -c InfiBooth-2.1.2-source-SHA256SUMS.txt
+```
+
+Check `uname -m` and `python3.12 --version` in Terminal. Expect `arm64`
+and Python 3.12.x. If Python is missing, install [Homebrew](https://brew.sh/)
+using its instructions, then run `brew install python@3.12`.
+[Python 3.12 formula](https://formulae.brew.sh/formula/python@3.12)
+
+### 2. Install and verify
+
+Use the commands below for a tethered camera. Substitute the actual folder
+path if you chose another location. For a webcam or HDMI capture card,
+replace the second line with `bash install.sh`.
+
+```bash
+cd "$HOME/Documents/InfiBooth"
+bash install.sh --with-camera
+bash run-photobooth.command --self-test
+```
+
+The installer creates a local `.venv`. The last line of the check begins
+with `SELFTEST_JSON` and should include `"ok": true`. It loads the templates
+and renders a sample without firing the shutter. The first import may take
+a little longer. For optional printing, install Xcode Command Line Tools,
+then run `bash install.sh --with-print` and set the CUPS queue name in
+`[Print] PRINTER`.
+
+### 3. Select a camera
+
+Edit the existing `[Camera]` section of `config.ini` as plain text. Save it
+before starting the booth.
+
+- **Tethered camera** uses `BACKEND = auto` by default. Connect a data-capable
+  cable, set the body to USB tethering and choose JPEG transfer. List detected
+  models with `.venv/bin/python tools/camera_check.py --backend gphoto2`.
+  For multiple cameras set `BACKEND = gphoto2` and `MODEL` to the detected name.
+  See [camera compatibility](docs/CAMERA-COMPATIBILITY.md) for setup by brand.
+- **Webcam or capture card** requires `BACKEND = opencv`. Use `OPENCV_INDEX = -1`
+  for the default input or an explicit index such as `0`. The video input
+  records a frame at its negotiated resolution.
+
+### 4. Start the booth
+
+Run `bash run-photobooth.command` or double-click the launcher in Finder.
+Allow the launching app to access the camera for video input and the local
+network for guest downloads. Keep guest phones on the same trusted Wi-Fi.
+Leave the admin password blank to keep web administration disabled. Use
+a unique password if you enable it.
+
+Create a disposable event and take a test photo before using the booth.
+Verify the original, framed copy and guest link. See [macOS permissions
+and troubleshooting](docs/MACOS.md) and the [production checklist](docs/PRODUCTION-CHECKLIST.md).
+
+### Where the data lives
+
+The source installation uses `config.ini`, `templates/`, `DCIM/events/`,
+`Photos/` and `logs/` inside the installation folder. A custom
+`PHOTOBOOTH_DATA_ROOT` changes those locations. Keep the folder on a local
+filesystem with hard-link support such as APFS. The shipped settings
+require at least 2 GiB free and less than 99% used on the relevant volumes.
+Leave room for originals, working images and exports.
+
+### Upgrading
+
+Quit InfiBooth and back up the current folder. Extract the new version
+separately. Preserve the existing configuration, custom templates, event
+library and exports. For a source upgrade, copy those items into the new
+folder, checking for conflicts before replacing files. Keep the previous
+folder for rollback. Run the installer again in the new folder, then run
+the self-test and confirm the event archive. Create a fresh `.venv` whenever
+the installation path changes.
+
+### Packaged application
+
+For an approved signed and notarized release, open the DMG and drag
+InfiBooth into Applications. The packaged app uses
+`~/Library/Application Support/PhotoBooth` for its writable library and
+`~/Pictures/InfiBooth` for visible photo exports. Moving between source
+and packaged installations requires a deliberate library transfer.
+
+The current 2.1.2 local DMG has an ad-hoc signature and failed Gatekeeper
+assessment. Use the source ZIP for another Mac. [Apple's download checks](https://support.apple.com/en-us/102445)
+
+## Legacy Raspberry Pi installation
 
 ## System Requirements
 
@@ -249,58 +348,3 @@ The photobooth automatically detects USB drives and copies all photos:
 ## Support and Updates
 
 For updates, bug reports, or feature requests, please visit the project repository.
-
-## macOS (Apple Silicon)
-
-Everything above describes the Raspberry Pi/Linux installation. macOS uses the
-same application code but a dedicated, platform-aware entry point; the full
-macOS guide (permissions, camera selection, sharing, printing, troubleshooting)
-is [docs/MACOS.md](docs/MACOS.md).
-
-### Requirements
-
-- Apple Silicon Mac with Homebrew and a native Python 3.12 (`brew install python@3.12`)
-- A camera: built-in/UVC webcam works after the base install; a libgphoto2
-  camera (e.g. Sony ZV-E10 in PC Remote mode) needs the optional tethering
-  dependencies
-- Internet access for the first dependency install
-
-### Install and launch
-
-From the checkout:
-
-```bash
-cd /path/to/py-photobooth-simple-macos
-bash install.sh                  # dispatches to install-macos.sh on macOS
-```
-
-Optional components are opt-in:
-
-```bash
-bash install.sh --with-camera    # tethered-camera support (gphoto2 wheel)
-bash install.sh --with-print     # optional CUPS printing (pycups)
-bash install.sh --gphoto2-cli    # optional Homebrew gphoto2 CLI for diagnostics
-```
-
-The macOS installer creates or updates the project-local `.venv` with Python
-3.12, verifies the interpreter architecture, and installs
-`requirements.txt`. It runs without administrator rights, does not touch
-`config.ini` or stored photos, and never installs system services or changes
-privacy settings. Re-running it is the supported update path. If Python 3.12 is
-missing it stops with the `brew install python@3.12` hint (or use
-`PHOTOBOOTH_PYTHON=/path/to/python3.12`).
-
-Launch by double-clicking `run-photobooth.command` in Finder, or:
-
-```bash
-bash run-photobooth.command
-```
-
-The launcher changes into its own repository directory and runs
-`.venv/bin/python photoboothapp.py`; it never installs anything on launch.
-
-Camera choice is configured in `config.ini` (`[Camera] BACKEND`, `MODEL`,
-`OPENCV_INDEX`); the webcam/OpenCV route needs no optional dependencies, and the
-Sony/tethered setup is covered in [docs/CAMERA.md](docs/CAMERA.md) and
-[docs/MACOS.md](docs/MACOS.md). Printing is disabled by default
-(`[Print] PRINTER = None`) and no printer is required for normal use.

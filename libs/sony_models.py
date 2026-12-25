@@ -1,4 +1,4 @@
-"""Sony camera model matching used by gPhoto2 candidate selection.
+"""Camera model matching used by gPhoto2 candidate selection.
 
 The camera is still opened with the exact model string reported by gPhoto2.
 This module only decides whether a configured model names a detected camera.
@@ -23,6 +23,8 @@ def normalize_model_name(value: str | None) -> str:
     while text and text != previous:
         previous = text
         text = _CONTROL_SUFFIX.sub('', text).strip()
+    if text.startswith('fuji fujifilm '):
+        return text.removeprefix('fuji ')
     return text
 
 
@@ -32,7 +34,7 @@ def is_sony_model(value: str | None) -> bool:
 
 
 def camera_model_matches(configured: str | None, detected: str | None) -> bool:
-    """Whether a configured value names the detected Sony camera.
+    """Whether a configured value names the detected camera.
 
     Empty configuration and generic Sony values match any Sony candidate.
     Otherwise the normalized base names must be equal; this preserves the
@@ -46,6 +48,12 @@ def camera_model_matches(configured: str | None, detected: str | None) -> bool:
         return True
     if configured_text in _GENERIC:
         return is_sony_model(detected_text)
-    if not is_sony_model(detected_text):
-        return False
-    return configured_text == detected_text
+    aliases = {
+        'sony a7c': 'sony ilce-7c',
+        'sony a7 ii': 'sony ilce-7m2',
+        'ilce-7m2': 'sony ilce-7m2',
+        'ilce-7c': 'sony ilce-7c',
+        'nikon d850': 'nikon dsc d850',
+        'om system om-1': 'olympus om-1',
+    }
+    return aliases.get(configured_text, configured_text) == aliases.get(detected_text, detected_text)

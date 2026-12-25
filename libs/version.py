@@ -20,7 +20,7 @@ from pathlib import Path
 APP_NAME = 'InfiBooth'
 DATA_DIR_NAME = 'PhotoBooth'
 BUNDLE_ID = 'local.photobooth.app'
-APP_VERSION = '2.0.1'
+APP_VERSION = '2.1.2'
 
 BUILD_ID_ENV = 'PHOTOBOOTH_BUILD_ID'
 _REPO_ROOT = Path(__file__).resolve().parents[1]

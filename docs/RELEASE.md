@@ -1,5 +1,8 @@
 # macOS InfiBooth — Release 1 (Sony capture + guest sharing) implementation report
 
+> Historical release record. See [Testing](TESTING.md) for the 24 December 2026
+> candidate and [Production checklist](PRODUCTION-CHECKLIST.md) for physical gates.
+
 Branch: `macos-photobooth`, implementation worktree `/Users/rejuvenation/py-photobooth-simple-macos`
 Base: upstream `main` @ `43e696c` (original checkout untouched).
 Product reference: LumaBooth for Windows (inspected read-only; no vendor code/assets copied).

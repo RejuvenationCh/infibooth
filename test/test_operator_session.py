@@ -259,7 +259,8 @@ def test_freeze_embeds_legacy_relative_artwork_and_renders(tmp_path):
     (templates / 'art' / 'frame.png').unlink()
 
     for serial in range(3):
-        capture(session, serial, source=serial)
+        _, working = capture(session, serial, source=serial)
+        assert cv2.imwrite(str(working), np.full((80, 80, 3), serial * 40, np.uint8))
         session.set_source_selection(serial, serial)
     output = session.output_path('collage.jpg')
     rendered = operator_session.render_frozen_collage(session, output, for_print=False)
@@ -298,13 +299,97 @@ def test_freeze_rejects_invalid_template_json(tmp_path):
         operator_session.freeze_layout_for_session(session, templates / 'missing.json')
 
 
+def test_inventory_accepts_legacy_original_without_working_key(tmp_path):
+    store, event, session = make_operator_session(tmp_path)
+    original, _ = capture(session, 0, 0)
+    session.data['captures'][0].pop('working')
+    session.save()
+    assert operator_session.interrupted_sessions(store)[session.id]['status'] == 'incomplete'
+
+
+def test_restart_inventory_preserves_orphans_and_recovers_selected_takes(tmp_path):
+    store, event, session = make_operator_session(tmp_path)
+    template = write_template(tmp_path, 'six.json', v3_layout([0, 1]))
+    operator_session.freeze_layout_for_session(session, template)
+    original, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(working), np.full((80, 80, 3), 77, np.uint8))
+    original.write_bytes(working.read_bytes())
+    session.set_source_selection(0, 0)
+    orphan = session.next_original_path(1)
+    orphan.write_bytes(original.read_bytes())
+    temp = orphan.with_name('.infibooth-interrupted')
+    temp.write_bytes(b'partial')
+    restarted = SessionStore(store.root)
+    record = operator_session.interrupted_sessions(restarted)[session.id]
+    assert record['status'] == 'resumable'
+    assert set(record['unregistered']) == {'originals/01.jpg', 'originals/.infibooth-interrupted'}
+    assert record['serial'] == 2
+    assert record['session'].source_selection == [0]
+    assert orphan.read_bytes() == original.read_bytes()
+    working.unlink()
+    assert operator_session.interrupted_sessions(restarted)[session.id]['status'] == 'incomplete'
+
+
+def test_atomic_registration_preserves_prior_take_on_manifest_failure(tmp_path, monkeypatch):
+    from libs import sessions
+    store, event, session = make_operator_session(tmp_path)
+    original, working = capture(session, 0, 0)
+    session.set_source_selection(0, 0)
+    next_original = session.next_original_path(1)
+    next_working = session.next_working_path(1)
+    next_original.write_bytes(original.read_bytes())
+    next_working.write_bytes(working.read_bytes())
+    writes = []
+    def fail(path, data):
+        writes.append(data['source_selection'])
+        raise OSError('disk full')
+    monkeypatch.setattr(sessions, 'atomic_write_json', fail)
+    with pytest.raises(OSError, match='disk full'):
+        session.add_capture(next_original, next_working, source=0, take=2, select=True)
+    assert writes == [[1]]
+    assert session.source_selection == [0]
+    assert store.get(event['id'], session.id).source_selection == [0]
+    assert next_original.is_file()
+
+
+def test_off_page_photo_cannot_be_published(tmp_path):
+    _, _, session = make_operator_session(tmp_path)
+    data = v3_layout([0])
+    data['layers'][0]['x'] = 900
+    operator_session.freeze_layout_for_session(session, write_template(tmp_path, 'six.json', data))
+    _, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(working), np.full((80, 80, 3), 77, np.uint8))
+    session.set_source_selection(0, 0)
+    with pytest.raises(operator_session.FrozenLayoutError, match='outside'):
+        operator_session.render_frozen_collage(session, session.output_path('collage.jpg'))
+
+
+def test_corrupt_working_jpeg_blocks_publication_until_repaired(tmp_path):
+    _, _, session = make_operator_session(tmp_path)
+    template = write_template(tmp_path, 'six.json', v3_layout([0]))
+    operator_session.freeze_layout_for_session(session, template)
+    original, working = capture(session, 0, 0)
+    assert cv2.imwrite(str(original), np.full((80, 80, 3), 42, np.uint8))
+    digest = sha256(original)
+    session.set_source_selection(0, 0)
+    output = session.output_path('collage.jpg')
+    with pytest.raises(operator_session.FrozenLayoutError, match='capture'):
+        operator_session.render_frozen_collage(session, output)
+    assert not output.exists()
+    working.write_bytes(original.read_bytes())
+    operator_session.render_frozen_collage(session, output)
+    assert cv2.imread(str(output))[5, 5, 0] == 42
+    assert sha256(original) == digest
+
+
 def test_frozen_layout_isolated_from_later_template_edit(tmp_path):
     sessions, event, session = make_operator_session(tmp_path)
     templates = tmp_path / 'templates'
     template = write_template(templates, 'six.json', v3_layout([0, 0, 1, 1, 2, 2]))
     operator_session.freeze_layout_for_session(session, template)
     for serial in range(3):
-        capture(session, serial, source=serial)
+        _, working = capture(session, serial, source=serial)
+        assert cv2.imwrite(str(working), np.full((80, 80, 3), serial * 40, np.uint8))
         session.set_source_selection(serial, serial)
 
     first_output = session.output_path('first.jpg')

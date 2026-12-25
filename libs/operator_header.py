@@ -44,9 +44,12 @@ class OperatorHeader(BoxLayout):
         self.on_navigate = on_navigate
         self.on_photos = on_photos
 
+        from kivy.graphics import Color, Rectangle
+        with self.canvas.before:
+            Color(*ui_v2.PAPER_4)
+            self._background = Rectangle(pos=self.pos, size=self.size)
         with self.canvas.after:
             self._rule_color = ui_v2.RULE
-            from kivy.graphics import Color, Rectangle
             self._rule_color_obj = Color(*self._rule_color)
             self._rule = Rectangle(pos=self.pos, size=(self.width, dp(1)))
         self.bind(pos=self._sync_rule, size=self._sync_rule)
@@ -59,8 +62,8 @@ class OperatorHeader(BoxLayout):
             size=(dp(9), dp(9)), pos_hint={'x': 0, 'center_y': 0.5})
         brand.add_widget(self.brand_mark)
         brand.add_widget(Label(
-            text='INFIBOOTH', size_hint=(None, None), size=(dp(150), dp(34)),
-            pos_hint={'x': 0, 'center_y': 0.5}, color=ui_v2.INK,
+            text='InfiBooth', size_hint=(None, None), size=(dp(110), dp(34)),
+            pos_hint={'x': 0.12, 'center_y': 0.5}, color=ui_v2.INK,
             font_name=ui_v2.FONT_DISPLAY_BOLD, font_size=ui_v2.fs(18),
             halign='left', valign='middle', shorten=True, max_lines=1))
         self.add_widget(brand)
@@ -86,7 +89,7 @@ class OperatorHeader(BoxLayout):
         camera_box.add_widget(self.camera_dot)
         self.camera_badge = Label(
             text='', size_hint=(1, 1), color=ui_v2.INK_2,
-            font_name=ui_v2.FONT_MONO, font_size=ui_v2.fs(11),
+            font_name=ui_v2.FONT_BODY, font_size=ui_v2.fs(13),
             halign='left', valign='middle', shorten=True,
             shorten_from='right', max_lines=1)
         self.camera_badge.bind(
@@ -109,6 +112,7 @@ class OperatorHeader(BoxLayout):
             pos_hint={'center_y': 0.5}, color=ui_v2.INK_2,
             font_name=ui_v2.FONT_MONO, font_size=ui_v2.fs(11.5),
             halign='right', valign='middle')
+        self.clock_label.opacity = 0
         self.add_widget(self.clock_label)
 
         self.photos_button = ui_v2.PaperButton(
@@ -127,11 +131,14 @@ class OperatorHeader(BoxLayout):
         self._resize(None, self.size)
 
     def _sync_rule(self, *_args):
+        self._background.pos = self.pos
+        self._background.size = self.size
         self._rule.pos = (self.x, self.y)
         self._rule.size = (self.width, dp(1))
 
     def _tick(self, *_args):
         self.clock_label.text = time.strftime('%H:%M:%S')
+        self.refresh_camera()
 
     def _navigate(self, key):
         if callable(self.on_navigate):
@@ -150,11 +157,20 @@ class OperatorHeader(BoxLayout):
         for name, button in self.nav_buttons.items():
             button.active = (name == key)
 
-    def refresh_camera(self):
-        try:
-            camera = self.app.get_camera_status() or {}
-        except Exception:
-            camera = {}
+    def on_parent(self, _instance, parent):
+        if parent is None:
+            if getattr(self, '_clock', None) is not None:
+                self._clock.cancel()
+                self._clock = None
+        elif getattr(self, '_clock', None) is None:
+            self._clock = Clock.schedule_interval(self._tick, 1.0)
+
+    def refresh_camera(self, camera=None):
+        if camera is None:
+            try:
+                camera = self.app.get_camera_status() or {}
+            except Exception:
+                camera = {}
         model = camera.get('model') or camera.get('name') or 'Camera'
         backend = camera.get('backend') or ''
         if camera.get('available'):
@@ -162,15 +178,14 @@ class OperatorHeader(BoxLayout):
         elif camera.get('connecting'):
             colour, state = ui_v2.AMBER, 'connecting…'
         else:
-            colour, state = ui_v2.RED, 'unavailable'
+            colour, state = ui_v2.ERROR, 'unavailable'
         try:
             self.camera_dot._fill_color.rgba = colour
             self.camera_dot._line_color.rgba = colour
         except Exception:
             pass
-        self.camera_badge.color = colour
-        self.camera_badge.text = f'{model} · {state}' + (
-            f' · {backend}' if backend and state == 'connected' else '')
+        self.camera_badge.color = ui_v2.INK_2 if state == 'connected' else colour
+        self.camera_badge.text = model if state == 'connected' else f'{model} · {state}'
 
     def _resize(self, _window, size):
         if not self.width:
@@ -180,13 +195,13 @@ class OperatorHeader(BoxLayout):
         self.padding = (dp(12 if compact else 16), 0,
                         dp(12 if compact else 16), 0)
         self.spacing = dp(8 if compact else 12)
-        self.brand_box.width = dp(150 if compact else 168)
-        self.nav.width = dp(400 if compact else 430)
+        self.brand_box.width = dp(116 if compact else 130)
+        self.nav.width = dp(360 if compact else 410)
         for button in self.nav_buttons.values():
             button.font_size = ui_v2.fs(12 if compact else 13)
-        self.camera_box.width = dp(150 if compact else 250)
-        self.camera_badge.font_size = ui_v2.fs(11.5 if compact else 12)
-        self.clock_label.width = dp(76 if compact else 84)
+        self.camera_box.width = dp(180 if compact else 220)
+        self.camera_badge.font_size = ui_v2.fs(12 if compact else 13)
+        self.clock_label.width = 0
         self.clock_label.font_size = ui_v2.fs(11.5 if compact else 12)
         self.version_label.width = dp(48 if compact else 56)
         self.version_label.font_size = ui_v2.fs(9.5 if compact else 10.5)

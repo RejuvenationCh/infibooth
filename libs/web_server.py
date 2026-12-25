@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import zipfile
@@ -13,11 +14,19 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from flask import Flask, Response, jsonify, request, send_file, render_template, redirect, session
-from werkzeug.serving import make_server
+from werkzeug.serving import WSGIRequestHandler, make_server
 from kivy.logger import Logger
 from libs import app_paths
 from libs.config import DEFAULT_STARTSCREEN_BACKGROUND_IMAGE, Config
 from libs.i18n import I18n
+
+class GuestSafeRequestHandler(WSGIRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if self.path.startswith('/s/'):
+            self.log('info', '"%s /s/[redacted]" %s %s', self.command, code, size)
+        else:
+            super().log_request(code, size)
+
 
 class WebServer:
     """Flask web server for photo gallery with captive portal."""
@@ -232,6 +241,14 @@ class WebServer:
             static_url_path='/web-assets',
         )
         self.app.secret_key = os.urandom(32)
+
+        @self.app.after_request
+        def protect_guest_links(response):
+            if request.path.startswith('/s/'):
+                response.headers['Referrer-Policy'] = 'no-referrer'
+                response.headers['Cache-Control'] = 'no-store, private'
+            return response
+
         self.app.config.update(
             SESSION_COOKIE_HTTPONLY=True,
             SESSION_COOKIE_SAMESITE='Lax',
@@ -261,10 +278,11 @@ class WebServer:
 
     def _watchdog_loop(self):
         while not self._watchdog_stop.wait(timeout=5):
-            if self.server_thread is None:
-                continue
-            if self.server_thread.is_alive():
-                continue
+            with self._server_lock:
+                if self._watchdog_stop.is_set():
+                    return
+                if self.server_thread is None or self.server_thread.is_alive():
+                    continue
 
             Logger.error('WebServer: watchdog detected stopped server thread, attempting restart')
             try:
@@ -542,28 +560,6 @@ class WebServer:
 
         return photos
 
-    def _delete_all_sessions(self):
-        """Delete all valid session directories and reset photo-related stats."""
-        deleted_sessions = 0
-
-        try:
-            if os.path.isdir(self.save_directory):
-                for session_dir in os.listdir(self.save_directory):
-                    session_path = os.path.join(self.save_directory, session_dir)
-                    if not os.path.isdir(session_path) or not self._is_valid_session(session_dir):
-                        continue
-
-                    shutil.rmtree(session_path)
-                    deleted_sessions += 1
-
-            if self.stats_store is not None:
-                self.stats_store.reset()
-        except Exception as e:
-            Logger.error(f'WebServer: Error deleting sessions: {e}')
-            raise
-
-        return deleted_sessions
-
     def _load_config_text(self):
         """Return config.ini content as text."""
         try:
@@ -574,11 +570,24 @@ class WebServer:
             raise
 
     def _save_config_text(self, content):
-        """Persist config.ini content to disk."""
+        """Atomically persist config.ini content to disk."""
+        tmp_path = None
         try:
-            with open(self.config_file, 'w', encoding='utf-8') as handle:
+            config_dir = os.path.dirname(os.path.abspath(self.config_file))
+            os.makedirs(config_dir, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=config_dir, prefix='.config-', suffix='.tmp')
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                 handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self.config_file)
+            tmp_path = None
         except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             Logger.error(f'WebServer: Error saving config file: {e}')
             raise
 
@@ -641,7 +650,13 @@ class WebServer:
         raw_path = (configured_path or '').strip() or self.START_SCREEN_BACKGROUND_DEFAULT
         background_path = Path(raw_path).expanduser()
         if background_path.is_absolute():
-            return str(background_path.resolve()) if background_path.is_file() else str(default_path)
+            resolved = background_path.resolve()
+            if resolved.is_file() and any(
+                resolved.is_relative_to(Path(root).resolve())
+                for root in (self.data_root, self.project_root)
+            ):
+                return str(resolved)
+            return str(default_path)
 
         # Writable user data first (uploaded artwork), then bundled resources.
         for root in (self.data_root, self.project_root):
@@ -677,6 +692,7 @@ class WebServer:
         show_title = bool(get_value('StartScreen', 'SHOW_TITLE'))
         show_instructions = bool(get_value('StartScreen', 'SHOW_INSTRUCTIONS'))
 
+        from libs.version import APP_VERSION
         return {
             'image_url': '/api/admin/startscreen-preview-image',
             'default_image_url': '/api/admin/startscreen-preview-image?default=1',
@@ -687,7 +703,7 @@ class WebServer:
             'text_color': text_color,
             'show_title': show_title,
             'show_instructions': show_instructions,
-            'version_text': 'Version 1.2',
+            'version_text': f'Version {APP_VERSION}',
         }
 
     def _get_config_form_sections(self, form_values=None):
@@ -796,7 +812,21 @@ class WebServer:
 
         saved_filename = f'{self.START_SCREEN_BACKGROUND_BASENAME}{extension}'
         saved_path = os.path.join(backgrounds_directory, saved_filename)
-        uploaded_file.save(saved_path)
+        fd, tmp_path = tempfile.mkstemp(dir=backgrounds_directory, prefix='.bg-', suffix=extension)
+        os.close(fd)
+        try:
+            uploaded_file.save(tmp_path)
+            from PIL import Image as PILImage
+            with PILImage.open(tmp_path) as img:
+                img.verify()
+            os.replace(tmp_path, saved_path)
+        except Exception as exc:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise ValueError('Start screen background must be a valid JPG or PNG image.') from exc
 
         for extra_extension in self.START_SCREEN_BACKGROUND_EXTENSIONS:
             if extra_extension == extension:
@@ -914,7 +944,7 @@ class WebServer:
 
     def _is_admin_authenticated(self):
         """Return True when current session is authenticated."""
-        return bool(session.get('is_admin_authenticated'))
+        return self.admin_password is not None and bool(session.get('is_admin_authenticated'))
 
     def _require_admin_auth(self):
         """Redirect unauthenticated users to admin login page."""
@@ -925,14 +955,13 @@ class WebServer:
 
     def _refresh_admin_password_from_config(self, content):
         """Refresh in-memory admin password from config text."""
-        self.admin_password = None
-        password_match = re.search(r'^\s*ADMIN_PASSWORD\s*=\s*(.*?)\s*$', content, re.MULTILINE)
-        if not password_match:
-            return
-
-        configured_password = password_match.group(1).strip()
-        if configured_password and configured_password.upper() != 'NONE':
-            self.admin_password = configured_password
+        match = re.search(r'^[ \t]*ADMIN_PASSWORD[ \t]*=([^\r\n]*)', content, re.MULTILINE)
+        password = match.group(1).strip() if match else ''
+        if not password or password.upper() == 'NONE':
+            password = None
+        if self.admin_password != password:
+            self.admin_password = password
+            self.app.secret_key = os.urandom(32)
 
     def _render_admin_login_page(self, error_message=None, success_message=None):
         """Render admin login page."""
@@ -1275,9 +1304,13 @@ class WebServer:
         data = getattr(session, 'data', None)
         share = data.get('share') if isinstance(data, dict) else None
         share_revoked = isinstance(share, dict) and share.get('revoked') is True
-        abandoned = self._session_status(session) == 'abandoned' or share_revoked
+        from libs.guest_access import sharing_allowed
+        abandoned = (self._session_status(session) == 'abandoned' or share_revoked
+                     or not sharing_allowed(session))
         try:
-            output = None if abandoned else self._session_rendered_output(session)
+            output = None
+            if not abandoned and self._session_status(session) == 'completed':
+                output = self._session_rendered_output(session)
         except ValueError:
             # A manifest path that escapes the session directory is a 404.
             return self._unknown_guest_resolution()
@@ -1624,7 +1657,7 @@ class WebServer:
         try:
             from libs.layout_schema import validate_layout
         except Exception:
-            return []
+            return self._fallback_template_validation(template_data)
         return list(validate_layout(template_data) or [])
 
     def _fallback_template_validation(self, template_data):
@@ -1890,6 +1923,9 @@ class WebServer:
             auth_redirect = self._require_admin_auth()
             if auth_redirect is not None:
                 return auth_redirect
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             try:
                 deleted_files = self._delete_all_log_files()
@@ -1954,9 +1990,23 @@ class WebServer:
                     filename = self._get_unique_template_filename(filename)
 
                 template_path = os.path.join(self.templates_directory, filename)
-                with open(template_path, 'w', encoding='utf-8') as handle:
-                    json.dump(template_data, handle, indent=2, ensure_ascii=False)
-                    handle.write('\n')
+                fd, tmp_path = tempfile.mkstemp(
+                    dir=self.templates_directory, prefix='.tpl-', suffix='.tmp'
+                )
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                        json.dump(template_data, handle, indent=2, ensure_ascii=False)
+                        handle.write('\n')
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(tmp_path, template_path)
+                except Exception:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
+                    raise
             except Exception as e:
                 Logger.error(f'WebServer: Error saving template {filename}: {e}')
                 return jsonify({'error': 'Unable to save template'}), 500
@@ -2206,13 +2256,14 @@ class WebServer:
             if not photos:
                 return 'No photos found', 404
 
-            archive_buffer = io.BytesIO()
+            archive_buffer = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
 
             try:
-                with zipfile.ZipFile(archive_buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+                with zipfile.ZipFile(archive_buffer, 'w', zipfile.ZIP_STORED) as archive:
                     for photo in photos:
                         archive.write(photo['path'], arcname=photo['archive_name'])
             except Exception as e:
+                archive_buffer.close()
                 Logger.error(f'WebServer: Error creating photo archive: {e}')
                 return 'Unable to create archive', 500
 
@@ -2236,20 +2287,13 @@ class WebServer:
 
             restart_flag = request.args.get('restart') == '1'
             delete_all_status = request.args.get('delete_all')
-            deleted_sessions_count = request.args.get('deleted_sessions')
             success_message = 'Application restart requested. Page may become unavailable for a few seconds.' if restart_flag else None
             error_message = None
 
             if delete_all_status == 'invalid-password':
                 error_message = 'Admin password confirmation is invalid.'
             elif delete_all_status == 'error':
-                error_message = 'Error while deleting files.'
-            elif delete_all_status == 'success':
-                try:
-                    deleted_sessions = int(deleted_sessions_count or '0')
-                except ValueError:
-                    deleted_sessions = 0
-                success_message = f'{deleted_sessions} session(s) deleted.'
+                error_message = 'Bulk deletion is disabled. Event sessions and exported copies require separate review.'
 
             return self._render_admin_page(error_message=error_message, success_message=success_message)
 
@@ -2268,11 +2312,19 @@ class WebServer:
             if self.admin_password is None:
                 return self._render_admin_login_page(error_message='Admin access is disabled. Configure ADMIN_PASSWORD in config.ini.'), 403
 
+            retry_after = self._admin_login_retry_after(request.remote_addr or 'unknown')
+            if retry_after > 0:
+                return self._render_admin_login_page(
+                    error_message=f'Too many failed attempts. Try again in {retry_after}s.'
+                ), 429
+
             provided_password = request.form.get('password') or ''
             if not self._is_admin_password_valid(provided_password):
+                self._record_failed_admin_login(request.remote_addr or 'unknown')
                 session.clear()
                 return self._render_admin_login_page(error_message='Invalid password.'), 403
 
+            self._clear_failed_admin_logins(request.remote_addr or 'unknown')
             session.clear()
             session['is_admin_authenticated'] = True
             return redirect('/admin')
@@ -2289,6 +2341,9 @@ class WebServer:
             auth_redirect = self._require_admin_auth()
             if auth_redirect is not None:
                 return auth_redirect
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             if self.admin_password is None:
                 session.clear()
@@ -2298,12 +2353,8 @@ class WebServer:
             if not self._is_admin_password_valid(confirmation_password):
                 return redirect('/admin?delete_all=invalid-password'), 303
 
-            try:
-                deleted_sessions = self._delete_all_sessions()
-            except Exception:
-                return redirect('/admin?delete_all=error'), 303
-
-            return redirect(f'/admin?delete_all=success&deleted_sessions={deleted_sessions}'), 303
+            # The legacy endpoint cannot account for event sessions or external copies.
+            return redirect('/admin?delete_all=error'), 303
 
         @self.app.route('/admin/config', methods=['POST'])
         def save_admin_config():
@@ -2311,6 +2362,9 @@ class WebServer:
             auth_redirect = self._require_admin_auth()
             if auth_redirect is not None:
                 return auth_redirect
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             if self.admin_password is None:
                 session.clear()
@@ -2362,6 +2416,9 @@ class WebServer:
             auth_redirect = self._require_admin_auth()
             if auth_redirect is not None:
                 return auth_redirect
+            cross_origin = self._reject_cross_origin()
+            if cross_origin is not None:
+                return cross_origin
 
             if self.admin_password is None:
                 session.clear()
@@ -2387,6 +2444,9 @@ class WebServer:
         @self.app.route('/stats')
         def statistics():
             """Hidden statistics page - shows usage analytics."""
+            auth_redirect = self._require_admin_auth()
+            if auth_redirect is not None:
+                return auth_redirect
             stats = self._get_usage_stats()
             collages = self._get_all_collages()
             downloadable_photos = self._get_all_downloadable_photos()
@@ -2911,7 +2971,8 @@ class WebServer:
             def run_server():
                 try:
                     Logger.info(f'WebServer: Starting on {self.host}:{self.port}')
-                    self.server = make_server(self.host, self.port, self.app, threaded=True)
+                    self.server = make_server(self.host, self.port, self.app, threaded=True,
+                                              request_handler=GuestSafeRequestHandler)
                     startup_event.set()
                     self.server.serve_forever()
                 except BaseException as e:
@@ -2947,18 +3008,48 @@ class WebServer:
             Logger.info('WebServer: Server started successfully')
             return True
     
+    def _admin_login_retry_after(self, client_key):
+        now = time.monotonic()
+        attempts = getattr(self, '_admin_login_failures', None)
+        if attempts is None:
+            return 0
+        window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
+        attempts[client_key] = window
+        if len(window) >= 8:
+            return max(1, int(60.0 - (now - window[0])))
+        return 0
+
+    def _record_failed_admin_login(self, client_key):
+        attempts = getattr(self, '_admin_login_failures', None)
+        if attempts is None:
+            attempts = {}
+            self._admin_login_failures = attempts
+        now = time.monotonic()
+        window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
+        window.append(now)
+        attempts[client_key] = window
+
+    def _clear_failed_admin_logins(self, client_key):
+        attempts = getattr(self, '_admin_login_failures', None)
+        if attempts is not None:
+            attempts.pop(client_key, None)
+
     def stop(self):
         """Stop the web server."""
         self._watchdog_stop.set()
-        if self.server is not None:
-            self.server.shutdown()
+        with self._server_lock:
+            server = self.server
+            server_thread = self.server_thread
+            self.server = None
+            self.server_thread = None
+        if server is not None:
+            server.shutdown()
             Logger.info('WebServer: Server stopped')
         else:
             Logger.info('WebServer: Stop requested but server is not running')
 
-        if self.server_thread and self.server_thread.is_alive():
-            self.server_thread.join(timeout=5)
-        self.server_thread = None
+        if server_thread and server_thread.is_alive():
+            server_thread.join(timeout=5)
 
         if self._watchdog_thread and self._watchdog_thread.is_alive():
             self._watchdog_thread.join(timeout=5)

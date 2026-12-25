@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>InfiBooth render probe — 1024x700 / 1280x800</title>
+<!-- Probe lives in tools/; fonts live in ../assets/fonts/ -->
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>
+  :root {
+    --paper: #EFEBE3;
+    --ink: #171512;
+    --muted: #7D7469;
+    --accent: #C6532E;
+    --line: rgba(23, 21, 18, .22);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .stage {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    padding: 20px 26px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Exact-edge markers: visible only if the capture is the true viewport. */
+  .edge {
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--accent);
+    pointer-events: none;
+  }
+  .corner {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    background: var(--ink);
+  }
+  .corner.tl { top: 0; left: 0; }
+  .corner.tr { top: 0; right: 0; }
+  .corner.bl { bottom: 0; left: 0; }
+  .corner.br { bottom: 0; right: 0; }
+
+  /* Header */
+  .top {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 9px;
+  }
+  .kicker {
+    font-family: "IBM Plex Mono", monospace;
+    font-weight: 500;
+    font-size: 10.5px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 2px;
+  }
+  h1 {
+    margin: 0;
+    font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+    font-weight: 700;
+    font-size: 44px;
+    line-height: .92;
+    letter-spacing: .01em;
+    text-transform: uppercase;
+  }
+  .live {
+    text-align: right;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+  .live b { font-weight: 600; }
+  .live .dim { color: var(--muted); }
+
+  /* Size banner */
+  .sizes {
+    display: flex;
+    gap: 26px;
+    align-items: baseline;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .sizes b {
+    font-family: "Barlow Condensed", sans-serif;
+    font-weight: 600;
+    font-size: 23px;
+    color: var(--ink);
+    letter-spacing: .01em;
+    margin-right: 4px;
+  }
+  .sizes .query { margin-left: auto; }
+
+  /* Type specimens */
+  .specimens {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr 1fr;
+    gap: 18px;
+    flex: 0 0 auto;
+  }
+  .col {
+    border-top: 2px solid var(--ink);
+    padding-top: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .col h2 {
+    margin: 0;
+    font-family: "IBM Plex Mono", monospace;
+    font-weight: 600;
+    font-size: 10px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .wrow {
+    display: flex;
+    flex-direction: column;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 6px;
+  }
+  .wrow:last-child { border-bottom: 0; }
+  .tag {
+    font-family: "IBM Plex Mono", monospace;
+    font-weight: 400;
+    font-size: 9px;
+    letter-spacing: .12em;
+    color: var(--accent);
+  }
+  .sample { overflow: hidden; }
+
+  .bc-400, .bc-500, .bc-600, .bc-700 {
+    font-family: "Barlow Condensed", sans-serif;
+    font-size: 29px;
+    line-height: 1.04;
+    white-space: nowrap;
+  }
+  .bc-400 { font-weight: 400; }
+  .bc-500 { font-weight: 500; }
+  .bc-600 { font-weight: 600; }
+  .bc-700 { font-weight: 700; }
+
+  .b-400, .b-500, .b-600 {
+    font-family: "Barlow", sans-serif;
+    font-size: 15px;
+    line-height: 1.24;
+  }
+  .b-400 { font-weight: 400; }
+  .b-500 { font-weight: 500; }
+  .b-600 { font-weight: 600; }
+
+  .m-400, .m-500, .m-600 {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11.5px;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .m-400 { font-weight: 400; }
+  .m-500 { font-weight: 500; }
+  .m-600 { font-weight: 600; }
+
+  /* Self-check panel — the screenshot documents its own correctness. */
+  .checks {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-content: center;
+    gap: 10px 28px;
+    border-top: 1px solid var(--ink);
+    padding-top: 12px;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .check .mark {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .check b {
+    font-family: "Barlow", sans-serif;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .check .dim { color: var(--muted); }
+
+  /* Footer: ruler + palette */
+  .foot {
+    display: flex;
+    align-items: flex-end;
+    gap: 20px;
+    border-top: 1px solid var(--ink);
+    padding-top: 9px;
+  }
+  .ruler {
+    display: flex;
+    height: 28px;
+    width: 300px;
+    border: 1px solid var(--ink);
+  }
+  .ruler i {
+    flex: 1;
+    border-right: 1px solid var(--ink);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 7px;
+    font-style: normal;
+    color: var(--muted);
+    padding-bottom: 2px;
+  }
+  .ruler i:last-child { border-right: 0; }
+  .ruler i:nth-child(odd) { background: rgba(23, 21, 18, .07); }
+  .square {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    border: 1px solid var(--ink);
+    background: linear-gradient(90deg, var(--accent) 50%, var(--ink) 50%);
+  }
+  .palette { display: flex; gap: 4px; }
+  .palette span {
+    width: 17px;
+    height: 28px;
+    border: 1px solid var(--line);
+  }
+  .status {
+    margin-left: auto;
+    text-align: right;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+  .status b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="edge"></div>
+  <div class="corner tl"></div>
+  <div class="corner tr"></div>
+  <div class="corner bl"></div>
+  <div class="corner br"></div>
+
+  <div class="top">
+    <div>
+      <div class="kicker">InfiBooth · render harness probe</div>
+      <h1>Ten weights, two viewports</h1>
+    </div>
+    <div class="live">
+      <div>LIVE VIEWPORT&nbsp; <b id="live">…</b></div>
+      <div class="dim">requested via&nbsp; <span id="query">…</span></div>
+      <div class="dim">document.fonts&nbsp; <span id="fontstatus">…</span></div>
+    </div>
+  </div>
+
+  <div class="sizes">
+    <span><b>1024 × 700</b>@2x = 2048 × 1400</span>
+    <span><b>1280 × 800</b>@2x = 2560 × 1600</span>
+    <span class="query" id="target">target …</span>
+  </div>
+
+  <div class="specimens">
+    <div class="col">
+      <h2>Barlow Condensed · 400 / 500 / 600 / 700</h2>
+      <div class="wrow">
+        <span class="tag">400 REGULAR</span>
+        <span class="sample bc-400">MAKE A MOMENT 0123456789</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">500 MEDIUM</span>
+        <span class="sample bc-500">MAKE A MOMENT 0123456789</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">600 SEMIBOLD</span>
+        <span class="sample bc-600">MAKE A MOMENT 0123456789</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">700 BOLD</span>
+        <span class="sample bc-700">MAKE A MOMENT 0123456789</span>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>Barlow · 400 / 500 / 600</h2>
+      <div class="wrow">
+        <span class="tag">400 REGULAR</span>
+        <span class="sample b-400">Four frames, one strip. Step in, settle, and let the booth count you down.</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">500 MEDIUM</span>
+        <span class="sample b-500">Four frames, one strip. Step in, settle, and let the booth count you down.</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">600 SEMIBOLD</span>
+        <span class="sample b-600">Four frames, one strip. Step in, settle, and let the booth count you down.</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">FLUID</span>
+        <span class="sample b-400">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz</span>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>IBM Plex Mono · 400 / 500 / 600</h2>
+      <div class="wrow">
+        <span class="tag">400 REGULAR</span>
+        <span class="sample m-400">SELECT 03 · 00:12:47 · ISO 800</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">500 MEDIUM</span>
+        <span class="sample m-500">SELECT 03 · 00:12:47 · ISO 800</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">600 SEMIBOLD</span>
+        <span class="sample m-600">SELECT 03 · 00:12:47 · ISO 800</span>
+      </div>
+      <div class="wrow">
+        <span class="tag">GLYPHS</span>
+        <span class="sample m-400">0123456789 &amp; → ← ↑ ↓ · × @ #</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="checks">
+    <div class="check"><span class="mark">✓</span><span><b>CAPTURE</b> <span id="check-px">…</span> device px <span class="dim">(<span id="check-css">…</span> CSS @ DPR <span id="check-dpr">…</span>)</span></span></div>
+    <div class="check"><span class="mark">✓</span><span><b>QUERY</b> preserved: <span id="check-query">…</span></span></div>
+    <div class="check"><span class="mark">✓</span><span><b>TYPE</b> <span id="check-fonts">…</span></span></div>
+    <div class="check"><span class="mark">✓</span><span><b>EDGES</b> all four corner markers touch the frame — nothing cropped</span></div>
+  </div>
+
+  <div class="foot">
+    <div class="ruler" aria-hidden="true">
+      <i>0</i><i>50</i><i>100</i><i>150</i><i>200</i><i>250</i>
+    </div>
+    <div class="square" aria-hidden="true"></div>
+    <div class="palette" aria-hidden="true">
+      <span style="background:#EFEBE3"></span>
+      <span style="background:#D9D2C5"></span>
+      <span style="background:#C6532E"></span>
+      <span style="background:#171512"></span>
+    </div>
+    <div class="status">
+      <div>PROBE · <b id="px">…</b> css px</div>
+      <div>ruler segments are 50 css px each</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var params = new URLSearchParams(location.search);
+    var wantW = params.get('w');
+    var wantH = params.get('h');
+    var q = location.search ? location.search : '(no query)';
+
+    function paint() {
+      var w = window.innerWidth;
+      var h = window.innerHeight;
+      var dpr = window.devicePixelRatio;
+      document.getElementById('live').textContent = w + ' × ' + h + ' · DPR ' + dpr;
+      document.getElementById('query').textContent = q;
+      document.getElementById('target').textContent = wantW && wantH
+        ? 'requested ' + wantW + ' × ' + wantH
+        : 'no ?w= / ?h= query';
+      document.getElementById('px').textContent = w + ' × ' + h;
+      document.getElementById('check-px').textContent = (w * dpr) + ' × ' + (h * dpr);
+      document.getElementById('check-css').textContent = w + ' × ' + h;
+      document.getElementById('check-dpr').textContent = dpr;
+      document.getElementById('check-query').textContent = location.search || '(none)';
+      document.documentElement.dataset.viewport = w + 'x' + h + '@' + dpr + 'x';
+    }
+
+    window.addEventListener('resize', paint);
+    paint();
+
+    function fontReport() {
+      var faces = document.fonts ? document.fonts.size : 0;
+      var status = document.fonts ? document.fonts.status : 'unsupported';
+      document.getElementById('fontstatus').textContent = status + ' · ' + faces + ' faces';
+      document.getElementById('check-fonts').textContent = status + ' · ' + faces + ' faces';
+    }
+    fontReport();
+    if (document.fonts) {
+      document.fonts.addEventListener('loadingdone', fontReport);
+      document.fonts.ready.then(fontReport);
+    }
+  })();
+</script>
+</body>
+</html>

@@ -661,11 +661,27 @@ class LayoutEditorModel:
 
     # -- history / mutation plumbing ---------------------------------------
 
+    @staticmethod
+    def _clone_document(doc):
+        """Clone a LayoutDocument while sharing immutable asset payload dicts by reference."""
+        return layout_document.LayoutDocument(
+            id=doc.id,
+            name=doc.name,
+            description=doc.description,
+            page=copy.deepcopy(doc.page),
+            print_options=copy.deepcopy(doc.print_options),
+            assets=dict(doc.assets),
+            layers=copy.deepcopy(doc.layers),
+            source_version=doc.source_version,
+            converted_from_legacy=doc.converted_from_legacy,
+            source_filename=doc.source_filename,
+        )
+
     def begin_gesture(self):
         """Start a continuous drag/resize/rotate/crop gesture (one undo entry)."""
         if self._gesture_snapshot is not None:
             return False
-        self._gesture_snapshot = copy.deepcopy(self.document)
+        self._gesture_snapshot = self._clone_document(self.document)
         self._gesture_signature = _content_signature(self.document)
         return True
 
@@ -704,7 +720,7 @@ class LayoutEditorModel:
         no revision bump, no preview invalidation. Invalid mutations that raise
         mid-way restore the previous document.
         """
-        before = copy.deepcopy(self.document)
+        before = self._clone_document(self.document)
         before_signature = _content_signature(self.document)
         try:
             mutator(self.document)
@@ -1724,8 +1740,8 @@ class LayoutEditorModel:
         return (self.revision, self.foreground_visible, self.content_hash())
 
     def snapshot_document(self):
-        """Deep copy of the document, safe to hand to a render worker thread."""
-        return copy.deepcopy(self.document)
+        """Clone of the document safe for a render worker thread (shares immutable assets)."""
+        return self._clone_document(self.document)
 
     def render_document_snapshot(self, document, image_paths, include_foreground=True,
                                  preview_guard=False):
@@ -1734,7 +1750,7 @@ class LayoutEditorModel:
             document = layout_document.load_document(document)
         elif not isinstance(document, layout_document.LayoutDocument):
             raise LayoutEditorError('render_document_snapshot expects a LayoutDocument')
-        render_document = copy.deepcopy(document)
+        render_document = document if include_foreground else copy.deepcopy(document)
         page = render_document.page
         if preview_guard and int(page.width) * int(page.height) > PREVIEW_MAX_PIXELS:
             raise LayoutEditorError(

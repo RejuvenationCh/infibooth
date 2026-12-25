@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kivy.core.text import LabelBase
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, Rectangle
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.metrics import dp, sp
 from kivy.properties import BooleanProperty, ListProperty, NumericProperty
 from kivy.uix.behaviors import ButtonBehavior
@@ -33,20 +33,20 @@ IS_DARK = THEME == 'dark'
 
 if IS_DARK:
     # InfiBooth 2.0 required dark baseline (design.md section 3.2).
-    BG_APP = hex_rgba('#17191c')
-    BG_CHROME = hex_rgba('#202226')
-    BG_PANEL = hex_rgba('#25282d')
-    BG_RAISED = hex_rgba('#2f3339')
-    BG_CANVAS = hex_rgba('#111316')
-    BORDER = hex_rgba('#3c4148')
-    BORDER_STRONG = hex_rgba('#585f69')
-    TEXT = hex_rgba('#f2f3f5')
-    TEXT_2 = hex_rgba('#bec3cb')
-    TEXT_3 = hex_rgba('#939ba6')
-    ACCENT = hex_rgba('#ef6448')
-    ACCENT_HOVER = hex_rgba('#f47a61')
-    SELECTED = hex_rgba('#39333a')
-    SUCCESS = hex_rgba('#51ad83')
+    BG_APP = hex_rgba('#242529')
+    BG_CHROME = hex_rgba('#1d1e20')
+    BG_PANEL = hex_rgba('#2a2b30')
+    BG_RAISED = hex_rgba('#32343a')
+    BG_CANVAS = hex_rgba('#191a1d')
+    BORDER = hex_rgba('#3b3d43')
+    BORDER_STRONG = hex_rgba('#626670')
+    TEXT = hex_rgba('#f3f4f6')
+    TEXT_2 = hex_rgba('#aeb2bc')
+    TEXT_3 = hex_rgba('#a0a5b0')
+    ACCENT = hex_rgba('#92a4ff')
+    ACCENT_HOVER = hex_rgba('#b0bdff')
+    SELECTED = hex_rgba('#3e4667')
+    SUCCESS = hex_rgba('#7dc49c')
     WARNING = hex_rgba('#e7b35f')
     ERROR = hex_rgba('#e36b65')
     FOCUS = hex_rgba('#91b7ff')
@@ -73,32 +73,25 @@ else:
     MONITOR = hex_rgba('#0b0c0b')
     MONITOR_INK = hex_rgba('#ece5d6')
     MONITOR_MUTED = hex_rgba('#9b9487')
+    BG_APP, BG_CHROME, BG_PANEL, BG_RAISED, BG_CANVAS = PAPER, PAPER_4, PAPER_2, PAPER_3, MONITOR
+    BORDER, BORDER_STRONG = RULE, RULE_STRONG
+    TEXT, TEXT_2, TEXT_3 = INK, INK_2, INK_3
+    ACCENT, ACCENT_HOVER = RED, RED_DEEP
+    SELECTED = hex_rgba('#e0e3f0')
+    SUCCESS, WARNING, ERROR, FOCUS = GREEN, AMBER, RED_DEEP, RED
 WHITE = (1, 1, 1, 1)
 TRANSPARENT = (0, 0, 0, 0)
 
 
 def _display_font_scale():
-    """Type grows with the physical display, not with window chrome.
-
-    The approved mockup was drawn for 1280x800.  A 1512x982 MacBook panel or a
-    1920x1080 booth screen needs noticeably larger type; 1024x700 keeps 1.0.
-    """
+    """Use logical UI sizes; retain the explicit accessibility scale override."""
     override = os.environ.get('INFIBOOTH_FONT_SCALE', '').strip()
     if override:
         try:
             return max(1.0, min(2.0, float(override)))
         except ValueError:
             pass
-    try:
-        _w, h = Window.system_size
-    except Exception:
-        h = 0
-    if not h:
-        try:
-            h = Window.height
-        except Exception:
-            h = 700
-    return max(1.25, min(1.6, float(h) / 700.0))
+    return 1.0
 
 
 FONT_SCALE = _display_font_scale()
@@ -147,8 +140,8 @@ FONT_MONO_STRONG = 'V2PlexMonoSemiBold'
 
 def _register():
     fonts = {
-        'V2UI': 'Montserrat-Regular.ttf',
-        'V2UISemiBold': 'Montserrat-SemiBold.ttf',
+        'V2UI': 'Barlow-Regular.ttf',
+        'V2UISemiBold': 'Barlow-SemiBold.ttf',
         FONT_MONO: 'IBMPlexMono-Regular.ttf',
         FONT_MONO_MEDIUM: 'IBMPlexMono-Medium.ttf',
         FONT_MONO_STRONG: 'IBMPlexMono-SemiBold.ttf',
@@ -206,7 +199,7 @@ class Rule(Widget):
 
 
 class PaperButton(ButtonBehavior, Label):
-    """Flat printed button: solid fill or hairline outline, no rounded corners."""
+    """Compact studio control with a quiet outline and visible selection."""
 
     fill_color = ListProperty(list(TRANSPARENT))
     line_color = ListProperty(list(RULE))
@@ -216,6 +209,8 @@ class PaperButton(ButtonBehavior, Label):
 
     def __init__(self, text='', *, fill=TRANSPARENT, line=TRANSPARENT, color=INK,
                  font=FONT_DISPLAY_STRONG, font_size=13.5, active=False, **kwargs):
+        if IS_DARK and tuple(fill) == tuple(RED) and tuple(color) == tuple(INK):
+            color = MONITOR
         kwargs.setdefault('halign', 'center')
         kwargs.setdefault('valign', 'middle')
         kwargs.setdefault('font_name', font)
@@ -227,9 +222,9 @@ class PaperButton(ButtonBehavior, Label):
         self.active = active
         with self.canvas.before:
             self._fill_color = Color(*self.fill_color)
-            self._fill = Rectangle(pos=self.pos, size=self.size)
+            self._fill = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(6)])
             self._line_color = Color(*self.line_color)
-            self._line = Line(rectangle=(self.x, self.y, self.width, self.height),
+            self._line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(6)),
                               width=1)
         with self.canvas.after:
             self._active_color = Color(*(self.active_color if self.active
@@ -245,9 +240,11 @@ class PaperButton(ButtonBehavior, Label):
     def _sync(self, *args):
         self._fill.pos = self.pos
         self._fill.size = self.size
-        self._fill_color.rgba = self.fill_color if not self.disabled else (
+        fill = (PAPER_3 if self.active and self.fill_color[3] == 0
+                else self.fill_color)
+        self._fill_color.rgba = fill if not self.disabled else (
             *self.fill_color[:3], self.fill_color[3] * 0.75)
-        self._line.rectangle = (self.x, self.y, self.width, self.height)
+        self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(6))
         self._line_color.rgba = self.line_color if not self.disabled else (
             *self.line_color[:3], self.line_color[3] * 0.75)
         self.color = self.text_color if not self.disabled else (
@@ -309,25 +306,33 @@ def style_spinner(spinner, *, height=30, font_size=13):
     spinner.background_disabled_down = ''
     spinner.color = INK
     spinner.disabled_color = INK_2
-    spinner.font_name = FONT_STRONG
+    spinner.font_name = FONT_BODY
     spinner.font_size = fs(font_size)
     spinner.height = dp(height)
     spinner.size_hint_y = None
+    spinner.halign = 'left'
+    spinner.valign = 'middle'
+    spinner.padding = (dp(10), 0)
+    spinner.shorten = True
+    spinner.shorten_from = 'right'
+    spinner.max_lines = 1
+    spinner.text_size = spinner.size
 
     if not getattr(spinner, '_v2_spinner_bg', None):
+        spinner.bind(size=spinner.setter('text_size'))
         spinner.canvas.before.clear()
         with spinner.canvas.before:
             fill_color = Color(*(PAPER_3 if not spinner.disabled else PAPER_4))
-            rect = Rectangle(pos=spinner.pos, size=spinner.size)
+            rect = RoundedRectangle(pos=spinner.pos, size=spinner.size, radius=[dp(5)])
             edge_color = Color(*RULE)
-            edge = Line(rectangle=(spinner.x, spinner.y, spinner.width, spinner.height),
+            edge = Line(rounded_rectangle=(spinner.x, spinner.y, spinner.width, spinner.height, dp(5)),
                         width=1)
         spinner._v2_spinner_bg = (fill_color, rect, edge_color, edge)
 
         def sync(*_args):
             rect.pos = spinner.pos
             rect.size = spinner.size
-            edge.rectangle = (spinner.x, spinner.y, spinner.width, spinner.height)
+            edge.rounded_rectangle = (spinner.x, spinner.y, spinner.width, spinner.height, dp(5))
             fill_color.rgba = PAPER_4 if spinner.disabled else PAPER_3
             edge_color.rgba = RULE
         spinner.bind(pos=sync, size=sync, disabled=sync)

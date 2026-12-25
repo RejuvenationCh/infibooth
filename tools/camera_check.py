@@ -13,6 +13,7 @@ from pathlib import Path
 # The camera stack imports Kivy's logger; keep this CLI quiet and unparsed.
 os.environ.setdefault('KIVY_NO_ARGS', '1')
 os.environ.setdefault('KIVY_NO_CONSOLELOG', '1')
+os.environ.setdefault('KIVY_NO_FILELOG', '1')
 
 # Importing the camera stack lets Kivy replace sys.stderr with its logger
 # stream, which would swallow operator-facing errors. Keep the original.
@@ -54,6 +55,8 @@ def build_parser():
     parser.add_argument('--port', default=None, help='libgphoto2 USB port (optional)')
     parser.add_argument('--index', type=int, default=None,
                         help='OpenCV/AVFoundation device index (-1 = automatic)')
+    parser.add_argument('--capture-only', action='store_true', help='Allow stills without live preview')
+    parser.add_argument('--serial', help='Match the camera serial number when reported')
     parser.add_argument('--capture-output', default=None,
                         help='New file path for exactly one still; never overwrites')
     return parser
@@ -171,6 +174,8 @@ def main(argv=None):
             backend=args.backend,
             model=args.model,
             port=args.port,
+            capture_only=args.capture_only,
+            serial=args.serial,
             opencv_index=args.index if args.index is not None else -1,
         ))
     except CameraBackendError as exc:

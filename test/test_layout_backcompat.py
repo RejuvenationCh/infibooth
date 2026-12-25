@@ -391,6 +391,7 @@ def test_load_templates_explicit_directory_unchanged():
     ]
 
 
-def test_app_paths_templates_dir_matches_repo_templates_in_development():
+def test_app_paths_templates_dir_matches_repo_templates_in_development(monkeypatch):
+    monkeypatch.delenv('PHOTOBOOTH_DATA_ROOT', raising=False)
     assert os.path.realpath(app_paths.templates_dir()) == os.path.realpath(TEMPLATES_DIR)
     assert app_paths.is_frozen() is False

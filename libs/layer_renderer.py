@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import math
 import os
 import threading
@@ -57,7 +58,10 @@ except Exception:  # pragma: no cover - Python 3 always has it
 MAX_PAGE_DIMENSION = 10000
 MAX_TEXT_LENGTH = 4000
 MAX_LAYER_DIMENSION = 20000
-MAX_LAYER_PIXELS = 64_000_000  # defensive cap before allocating a layer tile
+MAX_PAGE_PIXELS = 32_000_000
+MAX_LAYER_PIXELS = 24_000_000
+MAX_IMAGE_PIXELS = 64_000_000
+MAX_CACHE_BYTES = 512 * 1024**2
 
 DEFAULT_FONT = 'Montserrat'
 DEFAULT_FONT_SIZE = 48.0
@@ -164,6 +168,8 @@ def _page_size(document):
             f'layout page {width}x{height} exceeds the supported maximum '
             f'{MAX_PAGE_DIMENSION} px'
         )
+    if width * height > MAX_PAGE_PIXELS:
+        raise ValueError(f'Layout exceeds the {MAX_PAGE_PIXELS} pixel page limit')
     return width, height
 
 
@@ -292,9 +298,20 @@ def _resolve_asset_bytes(document, asset_id, warnings, label):
         return None
 
 
-def _decode_bgra(data):
+def check_image_size(image, cache=None, channels=3):
+    pixels = image.width * image.height
+    if pixels > MAX_IMAGE_PIXELS:
+        raise ValueError(f'Image exceeds the {MAX_IMAGE_PIXELS} pixel limit')
+    used = sum(item.nbytes for item in (cache or {}).values() if item is not None)
+    if used + pixels * channels > MAX_CACHE_BYTES:
+        raise ValueError('Decoded images exceed the render cache budget')
+
+
+def _decode_bgra(data, cache=None):
     if not isinstance(data, (bytes, bytearray)) or not data:
         return None
+    with Image.open(io.BytesIO(data)) as header:
+        check_image_size(header, cache, channels=8)
     buffer = np.frombuffer(bytes(data), np.uint8)
     image = cv2.imdecode(buffer, cv2.IMREAD_UNCHANGED)
     if image is None:
@@ -324,6 +341,12 @@ def _load_capture(path, cache, warnings, label):
         return None
     if key in cache:
         return cache[key]
+    try:
+        with Image.open(key) as header:
+            check_image_size(header, cache)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        _warn(warnings, f'Photo layer {label}: capture file could not be read: {exc}')
+        return None
     image = cv2.imread(key, cv2.IMREAD_COLOR)
     cache[key] = image
     if image is None:
@@ -393,17 +416,26 @@ def _fit_bgra(image, width, height, fit):
     return tile
 
 
-def _image_tile(layer, document, box, warnings, label):
+def _image_tile(layer, document, box, warnings, label, asset_cache=None):
     _, _, width, height = box
     asset_id = _attr(layer, 'asset')
     if not isinstance(asset_id, str) or not asset_id:
         _warn(warnings, f'Image layer {label}: no asset id; layer skipped')
         return None
-    data = _resolve_asset_bytes(document, asset_id, warnings, label)
-    if data is None:
-        _warn(warnings, f'Image layer {label}: asset {asset_id!r} is missing or unreadable; layer skipped')
-        return None
-    bgra = _decode_bgra(data)
+    if asset_cache is not None and asset_id in asset_cache:
+        bgra = asset_cache[asset_id]
+    else:
+        data = _resolve_asset_bytes(document, asset_id, warnings, label)
+        if data is None:
+            _warn(warnings, f'Image layer {label}: asset {asset_id!r} is missing or unreadable; layer skipped')
+            return None
+        try:
+            bgra = _decode_bgra(data, asset_cache)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            _warn(warnings, f'Image layer {label}: asset is not a decodable image: {exc}')
+            return None
+        if asset_cache is not None:
+            asset_cache[asset_id] = bgra
     if bgra is None:
         _warn(warnings, f'Image layer {label}: asset {asset_id!r} is not a decodable image; layer skipped')
         return None
@@ -468,6 +500,14 @@ def _wrap_line(line, font, max_width):
     return wrapped
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=64)
+def _load_truetype_font(path, pixel_size):
+    return ImageFont.truetype(path, pixel_size)
+
+
 def _text_tile(layer, box, warnings, label):
     _, _, width, height = box
 
@@ -499,7 +539,7 @@ def _text_tile(layer, box, warnings, label):
         font_size = DEFAULT_FONT_SIZE
     pixel_size = max(1, int(round(font_size * resolution.size_scaler)))
     try:
-        font = ImageFont.truetype(resolution.path, pixel_size)
+        font = _load_truetype_font(resolution.path, pixel_size)
     except Exception as exc:
         raise RuntimeError(
             f'Text layer {label}: font {font_name!r} could not be loaded from '
@@ -530,6 +570,7 @@ def _text_tile(layer, box, warnings, label):
 
     canvas = Image.new('RGBA', (width, height), (0, 0, 0, 0))
     fill = (colour[0], colour[1], colour[2], 255)
+    direct_draw = None if resolution.synthetic_italic else ImageDraw.Draw(canvas)
     for row_index, line in enumerate(lines):
         top = row_index * advance
         if top >= height:
@@ -545,16 +586,17 @@ def _text_tile(layer, box, warnings, label):
             x = 0.0
         x = int(round(x))
 
-        line_height_px = line_height + 2 * margin
-        line_image = Image.new('RGBA', (width, line_height_px), (0, 0, 0, 0))
-        drawing = ImageDraw.Draw(line_image)
         draw_kwargs = {'font': font, 'fill': fill, 'anchor': 'la'}
         if stroke:
             draw_kwargs['stroke_width'] = stroke
             draw_kwargs['stroke_fill'] = fill
-        drawing.text((x, margin), line, **draw_kwargs)
 
-        if resolution.synthetic_italic:
+        if direct_draw is not None:
+            direct_draw.text((x, top), line, **draw_kwargs)
+        else:
+            line_height_px = line_height + 2 * margin
+            line_image = Image.new('RGBA', (width, line_height_px), (0, 0, 0, 0))
+            ImageDraw.Draw(line_image).text((x, margin), line, **draw_kwargs)
             # Shear each line about its baseline: top leans right, baseline fixed.
             shear = 0.2
             baseline = margin + ascent
@@ -565,7 +607,7 @@ def _text_tile(layer, box, warnings, label):
                 matrix,
                 resample=Image.Resampling.BICUBIC,
             )
-        canvas.alpha_composite(line_image, dest=(0, top - margin))
+            canvas.alpha_composite(line_image, dest=(0, top - margin))
 
     arr = np.asarray(canvas)
     alpha = arr[:, :, 3].astype(np.float32) / 255.0
@@ -579,6 +621,13 @@ def _text_tile(layer, box, warnings, label):
 
 def _rotate_tile(premultiplied, alpha, angle_degrees):
     """Rotate a premultiplied tile clockwise with Pillow, expanding the bounds."""
+    height, width = alpha.shape
+    angle = math.radians(angle_degrees)
+    sine, cosine = abs(math.sin(angle)), abs(math.cos(angle))
+    rotated_width = math.ceil(width * cosine + height * sine)
+    rotated_height = math.ceil(height * cosine + width * sine)
+    if rotated_width * rotated_height > MAX_LAYER_PIXELS:
+        raise ValueError('Rotated tile exceeds the pixel limit')
     rgb_u8 = np.clip(np.rint(premultiplied), 0.0, 255.0).astype(np.uint8)
     alpha_u8 = np.clip(np.rint(alpha * 255.0), 0.0, 255.0).astype(np.uint8)
     packed = np.dstack([rgb_u8[:, :, 0], rgb_u8[:, :, 1], rgb_u8[:, :, 2], alpha_u8])
@@ -656,6 +705,7 @@ def render_document(document, capture_paths, *, proof=True):
     canvas = np.full((page_height, page_width, 3), 255, dtype=np.uint8)
     capture_paths = list(capture_paths or [])
     capture_cache = {}
+    asset_cache = {}
 
     for index, layer in enumerate(_iter_layers(document)):
         label = _layer_label(layer, index)
@@ -675,7 +725,8 @@ def render_document(document, capture_paths, *, proof=True):
                 tile = _photo_tile(layer, capture_paths, capture_cache, geometry,
                                    warnings, label)
             elif layer_type == 'image':
-                tile = _image_tile(layer, document, geometry, warnings, label)
+                tile = _image_tile(layer, document, geometry, warnings, label,
+                                   asset_cache=asset_cache)
             elif layer_type == 'text':
                 tile = _text_tile(layer, geometry, warnings, label)
             else:
@@ -700,6 +751,10 @@ def render_document(document, capture_paths, *, proof=True):
             else:
                 left, top = x, y
 
+            if layer_type == 'photo' and (left >= page_width or top >= page_height
+                    or left + alpha.shape[1] <= 0 or top + alpha.shape[0] <= 0):
+                _warn(warnings, f'Photo layer {label} is outside the page')
+                continue
             _composite(canvas, premultiplied, alpha, left, top)
         except RuntimeError:
             raise

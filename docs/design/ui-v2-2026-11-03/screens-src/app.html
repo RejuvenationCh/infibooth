@@ -1,0 +1,1269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InfiBooth — UI v2 mockup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-page="capture" data-state="ready">
+<svg class="icon-defs" aria-hidden="true" width="0" height="0" focusable="false">
+  <defs>
+    <symbol id="i-eye" viewBox="0 0 16 16">
+      <path d="M1.4 8S3.9 3.8 8 3.8 14.6 8 14.6 8 12.1 12.2 8 12.2 1.4 8 1.4 8Z" fill="none" stroke="currentColor" stroke-width="1.1"/>
+      <circle cx="8" cy="8" r="1.9" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16">
+      <rect x="3.2" y="7" width="9.6" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/>
+      <path d="M5.2 7V5.1a2.8 2.8 0 0 1 5.6 0V7" fill="none" stroke="currentColor" stroke-width="1.1"/>
+    </symbol>
+    <symbol id="i-grip" viewBox="0 0 16 16">
+      <circle cx="6" cy="3" r="0.9" fill="currentColor"/><circle cx="10" cy="3" r="0.9" fill="currentColor"/>
+      <circle cx="6" cy="8" r="0.9" fill="currentColor"/><circle cx="10" cy="8" r="0.9" fill="currentColor"/>
+      <circle cx="6" cy="13" r="0.9" fill="currentColor"/><circle cx="10" cy="13" r="0.9" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-image" viewBox="0 0 16 16">
+      <rect x="1.8" y="2.8" width="12.4" height="10.4" fill="none" stroke="currentColor" stroke-width="1.1"/>
+      <path d="M1.8 10.4 6 6.6l3.2 2.7 2.3-1.8 2.7 2.4" fill="none" stroke="currentColor" stroke-width="1.1"/>
+      <circle cx="10.9" cy="5.8" r="1" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-photo" viewBox="0 0 16 16">
+      <rect x="2.2" y="3.2" width="11.6" height="9.6" fill="none" stroke="currentColor" stroke-width="1.1"/>
+      <path d="M2.2 10.2 6 7.1l2.8 2.4 2.1-1.6 3 2.3" fill="none" stroke="currentColor" stroke-width="1.1"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="app">
+
+  <header class="workbench">
+    <a class="brand" href="?page=capture">
+      <span class="brand-mark"></span>
+      <span class="brand-word">INFIBOOTH</span>
+      <span class="brand-ver">v1.4.1</span>
+    </a>
+    <nav class="nav">
+      <a href="?page=capture" data-nav="capture">Capture</a>
+      <a href="?page=editor" data-nav="editor">Frames</a>
+      <a href="?page=events" data-nav="events">Events</a>
+      <a href="?page=sessions" data-nav="sessions">Sessions</a>
+      <a href="?page=camera" data-nav="camera">Camera</a>
+    </nav>
+    <div class="topmeta">
+      <span class="cam-state"><span class="dot"></span> <b>Sony ZV-E10</b> <span class="cam-ok">· connected <span class="live-backend">· gphoto2</span></span><span class="cam-bad">· unavailable</span></span>
+      <span class="topclock">14:32<span class="sec">:08</span></span>
+      <a class="btn btn-outline btn-xs" href="?page=sessions">Open photos</a>
+    </div>
+  </header>
+
+  <main class="pages">
+
+    <!-- ============================================================ CAPTURE -->
+    <section class="page page-capture">
+      <div class="jobstrip">
+        <div class="jt-field jt-event">
+          <span class="jt-k">Event</span>
+          <button class="jt-v">Halloween 2026 - Twisted Grin <span class="jt-chev"></span></button>
+        </div>
+        <div class="jt-field">
+          <span class="jt-k">Frame</span>
+          <button class="jt-v">Twisted Grin <span class="dim">1080 × 1920</span> <span class="jt-chev"></span></button>
+        </div>
+        <div class="jt-field">
+          <span class="jt-k">Capture mode</span>
+          <button class="jt-v">Automatic sequence <span class="jt-chev"></span></button>
+        </div>
+        <div class="jt-session">
+          <span class="jt-k">Session</span>
+          <span class="jt-v">
+            <span class="sess-ready">No session <span class="small">· 3 windows</span></span>
+            <span class="sess-live"><b>014</b> <span class="small">· locked</span></span>
+          </span>
+        </div>
+      </div>
+
+      <div class="capture">
+        <div class="monitor-col">
+          <div class="monitor">
+            <img class="feed" src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still of the empty Halloween backdrop — not a live camera">
+            <img class="feed-review" src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder review still — not a live camera">
+
+            <div class="mon-top">
+              <span class="live">
+                <span class="dot"></span>
+                <b class="ms ms-live">LIVE</b>
+                <b class="ms ms-count">CAPTURING</b>
+                <b class="ms ms-review">REVIEW</b>
+                <b class="ms ms-error">SAVE FAILED</b>
+                <span class="live-model">Sony ZV-E10 (Control)</span>
+              </span>
+              <span class="mon-right">
+                <span class="mr-live">AUTO · 5s</span>
+                <span class="mr-review">3 / 3</span>
+              </span>
+            </div>
+
+            <div class="countdown">
+              <div class="cd-kicker">Photo 2 of 3</div>
+              <div class="cd-number">3</div>
+              <div class="cd-ticks"><i class="on"></i><i class="on"></i><i></i></div>
+              <div class="cd-hint">Hold still</div>
+            </div>
+
+            <div class="review-tag"><b>2</b><span>Photo 2 of 3</span></div>
+
+            <div class="save-error">
+              <div class="se-k">SAVE FAILED</div>
+              <div class="se-msg">The framed collage could not be written. Your three photos are intact.</div>
+            </div>
+
+            <div class="mon-bottom">
+              <span class="mon-caption">
+                <span class="mc-live">Live camera preview</span>
+                <span class="mc-count">Capturing · Photo 2</span>
+                <span class="mc-review">Review · Photo 2</span>
+                <span class="mc-error">Review · Photo 2</span>
+              </span>
+              <span class="mon-caption alt">Placeholder still</span>
+              <span class="space"></span>
+              <button class="mon-link setup">Camera setup</button>
+              <button class="mon-link show-live">Show live preview</button>
+            </div>
+          </div>
+
+          <div class="takes">
+            <div class="takes-head">
+              <span class="takes-title">Takes <b>
+                <span class="tc-ready">0 / 3</span>
+                <span class="tc-count">1 / 3</span>
+                <span class="tc-done">3 / 3</span>
+              </b></span>
+              <span class="takes-hint">Click a take to review · R retake</span>
+              <span class="takes-note">Originals are kept for every take.</span>
+            </div>
+            <div class="take-row">
+              <button class="take" data-take="1">
+                <img class="take-img" src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder take 1">
+                <span class="take-empty"><span class="take-num">01</span></span>
+                <span class="take-num on-img">01</span>
+                <span class="take-label">Take 1 <span class="tl-state"><span class="st-ready">Ready</span><span class="st-taken">Shot</span><span class="st-empty">Empty</span></span></span>
+              </button>
+              <button class="take" data-take="2">
+                <img class="take-img" src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder take 2">
+                <span class="take-empty"><span class="take-num">02</span></span>
+                <span class="take-num on-img">02</span>
+                <span class="take-label">Take 2 <span class="tl-state"><span class="st-ready">Ready</span><span class="st-taken">Shot</span><span class="st-capturing">Capturing</span><span class="st-selected">Selected</span><span class="st-empty">Empty</span></span></span>
+              </button>
+              <button class="take" data-take="3">
+                <img class="take-img" src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder take 3">
+                <span class="take-empty"><span class="take-num">03</span></span>
+                <span class="take-num on-img">03</span>
+                <span class="take-label">Take 3 <span class="tl-state"><span class="st-ready">Ready</span><span class="st-taken">Shot</span><span class="st-empty">Waiting</span></span></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <div class="rail-head">
+            <div>
+              <span class="rail-k">Session</span>
+              <span class="rail-id"><span class="rid-live">014</span><span class="rid-ready">NEW</span></span>
+            </div>
+            <div class="rail-count">
+              <span class="cnt-ready">0</span><span class="cnt-live">1</span><span class="cnt-done">3</span><span class="req">/ 3</span>
+              <span class="count-label">taken</span>
+            </div>
+          </div>
+
+          <div class="proof-wrap">
+            <div class="proof">
+              <img class="proof-art" src="../assets/frame/twisted-grin-frame.png" alt="Frame proof — Twisted Grin">
+              <div class="slot s1">
+                <img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder take 1 in frame">
+                <span class="slot-empty">01</span>
+              </div>
+              <div class="slot s2">
+                <img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder take 2 in frame">
+                <span class="slot-empty">02</span>
+                <span class="slot-tag">2</span>
+              </div>
+              <div class="slot s3">
+                <img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder take 3 in frame">
+                <span class="slot-empty">03</span>
+              </div>
+            </div>
+            <div class="proof-caption"><span class="pc-name">Twisted Grin</span><span>1080 × 1920</span></div>
+          </div>
+
+          <div class="rail-actions">
+            <button class="primary">
+              <span class="aperture"></span>
+              <span class="pl pl-ready">Start sequence</span>
+              <span class="pl pl-countdown">Capturing…</span>
+              <span class="pl pl-review">Finish &amp; next</span>
+              <span class="pl pl-error">Retry save</span>
+              <kbd class="kb-ready">Space</kbd>
+            </button>
+            <button class="retake" disabled>Retake selected photo <kbd>R</kbd></button>
+            <p class="note">
+              <span class="only n-ready">One press takes <b>3 photos</b> with countdowns. Review afterwards.</span>
+              <span class="only n-countdown">Settings are locked while capturing.</span>
+              <span class="only n-review">Select a photo to retake, or finish and prepare the next session.</span>
+              <span class="only n-error">Your captured photos are intact. Retry save; no recapture needed.</span>
+            </p>
+            <div class="cancel-row">
+              <button class="cancel" disabled>Cancel session</button>
+              <kbd>Esc</kbd>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="statusline">
+        <span class="sl-state" data-sl>Ready</span>
+        <span class="sl-center">Event + frame are locked for this session</span>
+        <span class="sl-spacer"></span>
+        <span>Autosave on</span>
+        <span>14:32:08</span>
+      </footer>
+    </section>
+
+    <!-- ============================================================= EDITOR -->
+    <section class="page page-editor">
+      <div class="editorbar">
+        <a class="ed-back" href="?page=capture">BACK</a>
+        <button class="ed-frames">FRAMES</button>
+        <span class="ed-divider"></span>
+        <div class="ed-title">
+          <b>Halloween_Twisted_Grin.json</b>
+          <span>FRAME v3 · 1080 × 1920 · 300 DPI · <i class="saved-dot"></i> saved 14:29</span>
+        </div>
+        <span class="spacer"></span>
+        <div class="ed-cluster">
+          <button class="ed-tool">Import frame...</button>
+          <button class="ed-tool">Add photo area</button>
+          <button class="ed-tool">Add text</button>
+        </div>
+        <span class="ed-divider"></span>
+        <div class="ed-cluster">
+          <button class="ed-tool ed-undo" title="Undo (⌘Z)">UNDO</button>
+          <button class="ed-tool ed-redo" title="Redo (⇧⌘Z)" disabled>REDO</button>
+        </div>
+        <span class="ed-divider"></span>
+        <div class="ed-cluster">
+          <button class="ed-tool ed-save-plain">SAVE</button>
+          <button class="ed-tool">SAVE COPY</button>
+          <button class="ed-save">SAVE &amp; USE</button>
+        </div>
+      </div>
+
+      <div class="editor">
+        <!-- ------------------------------------------------------ left pane -->
+        <aside class="ed-left">
+          <div class="pane-head"><span class="pane-kicker">Page</span><span class="pane-badge">FRAME 3</span></div>
+
+          <div class="ed-field">
+            <label>Name</label>
+            <div class="field-line"><input class="txt" value="Halloween_Twisted_Grin"><button class="mini">SET</button></div>
+          </div>
+          <div class="ed-field">
+            <label>Size <span class="dim">px</span></label>
+            <div class="field-line size-line">
+              <input class="num" value="1080"><span class="times">×</span><input class="num" value="1920">
+              <span class="dim dpi">300 dpi</span><button class="mini">SET</button>
+            </div>
+          </div>
+          <div class="preset-row">
+            <button class="chip">STRIP 2×6</button>
+            <button class="chip">FULL PAGE</button>
+          </div>
+          <div class="dup-row">
+            <label class="check"><i></i>DUP H</label>
+            <label class="check"><i></i>DUP V</label>
+            <span class="spacer"></span>
+          </div>
+          <div class="use-row">
+            <span class="tiny-k">USE</span>
+            <span class="use-val">Halloween 2026 - Twisted Grin</span>
+            <button class="mini">CHANGE</button>
+          </div>
+
+          <div class="pane-head layers-head">
+            <span class="pane-kicker">Layers <b class="layer-count-photo">4</b><b class="layer-count-text">5</b></span>
+            <span class="pane-hint">TOP = FRONT</span>
+          </div>
+          <div class="layer-hint">Drag <b>::</b> or use UP/DN · Shift-click to multi-select</div>
+
+          <div class="layer-list">
+            <div class="layer layer-text">
+              <span class="grip"><svg class="ic"><use href="#i-grip"/></svg></span>
+              <span class="layer-thumb text-thumb">T</span>
+              <span class="layer-name"><b>HALLOWEEN 2026</b><span>text · layer 5</span></span>
+              <button class="layer-ic on" title="Visible"><svg class="ic"><use href="#i-eye"/></svg></button>
+              <button class="layer-ic" title="Unlocked"><svg class="ic"><use href="#i-lock"/></svg></button>
+            </div>
+            <div class="layer">
+              <span class="grip"><svg class="ic"><use href="#i-grip"/></svg></span>
+              <img class="layer-thumb" src="../assets/stills/backdrop-take-3.jpg" alt="">
+              <span class="layer-name"><b>Photo 3</b><span>photo area</span></span>
+              <button class="layer-ic on" title="Visible"><svg class="ic"><use href="#i-eye"/></svg></button>
+              <button class="layer-ic" title="Unlocked"><svg class="ic"><use href="#i-lock"/></svg></button>
+            </div>
+            <div class="layer selected sel-photo">
+              <span class="grip"><svg class="ic"><use href="#i-grip"/></svg></span>
+              <img class="layer-thumb" src="../assets/stills/backdrop-take-2.jpg" alt="">
+              <span class="layer-name"><b>Photo 2</b><span>photo area</span></span>
+              <button class="layer-ic on" title="Visible"><svg class="ic"><use href="#i-eye"/></svg></button>
+              <button class="layer-ic" title="Unlocked"><svg class="ic"><use href="#i-lock"/></svg></button>
+            </div>
+            <div class="layer">
+              <span class="grip"><svg class="ic"><use href="#i-grip"/></svg></span>
+              <img class="layer-thumb" src="../assets/stills/backdrop-take-1.jpg" alt="">
+              <span class="layer-name"><b>Photo 1</b><span>photo area</span></span>
+              <button class="layer-ic on" title="Visible"><svg class="ic"><use href="#i-eye"/></svg></button>
+              <button class="layer-ic" title="Unlocked"><svg class="ic"><use href="#i-lock"/></svg></button>
+            </div>
+            <div class="layer sel-art">
+              <span class="grip"><svg class="ic"><use href="#i-grip"/></svg></span>
+              <img class="layer-thumb art" src="../assets/frame/twisted-grin-frame.png" alt="">
+              <span class="layer-name"><b>Original Halloween artwork</b><span>image · locked</span></span>
+              <button class="layer-ic on" title="Visible"><svg class="ic"><use href="#i-eye"/></svg></button>
+              <button class="layer-ic on" title="Locked"><svg class="ic"><use href="#i-lock"/></svg></button>
+            </div>
+          </div>
+
+          <div class="layer-actions">
+            <button>RENAME</button>
+            <button>UP</button>
+            <button>DN</button>
+            <button>SHOW / HIDE</button>
+            <button>LOCK / UNLOCK</button>
+            <button>DUPLICATE</button>
+            <button class="danger">DELETE</button>
+          </div>
+
+          <div class="pane-head file-head"><span class="pane-kicker">File</span></div>
+          <div class="file-row">
+            <button>NEW</button><button>OPEN</button><button>DUPLICATE</button><button>RECOVERY</button>
+          </div>
+          <button class="add-art">Add decoration image...</button>
+
+          <div class="pane-head info-head"><span class="pane-kicker">Page info</span><span class="pane-badge">V3</span></div>
+          <dl class="page-facts">
+            <div><dt>Format</dt><dd>Strip 2×6</dd></div>
+            <div><dt>Page</dt><dd>1080 × 1920 px</dd></div>
+            <div><dt>Resolution</dt><dd>300 dpi</dd></div>
+            <div><dt>Photo areas</dt><dd>3</dd></div>
+            <div><dt>Layers</dt><dd><span class="facts-photo">1 image · 0 text</span><span class="facts-text">1 image · 1 text</span></dd></div>
+            <div><dt>Assigned to</dt><dd>Halloween 2026</dd></div>
+          </dl>
+        </aside>
+
+        <!-- ---------------------------------------------------- centre pane -->
+        <div class="ed-centre">
+          <div class="canvas-tools">
+            <button class="tool on">FIT</button>
+            <button class="tool">−</button><span class="zoom-val">25%</span><button class="tool">+</button>
+            <span class="ct-divider"></span>
+            <button class="tool on">SNAP ON</button>
+            <button class="tool">GRID OFF</button>
+            <button class="tool">LOCK RATIO</button>
+            <button class="tool">FG PEEK</button>
+            <button class="tool">CROP</button>
+            <span class="spacer"></span>
+            <span class="canvas-dims">1080 × 1920 px · 300 dpi</span>
+          </div>
+
+          <div class="stage">
+            <div class="ruler ruler-x"></div>
+            <div class="ruler ruler-y"></div>
+
+            <div class="page-frame">
+              <img class="page-art" src="../assets/frame/twisted-grin-frame.png" alt="Twisted Grin frame artwork">
+              <div class="page-slot p1"><img src="../assets/stills/backdrop-take-1.jpg" alt=""></div>
+              <div class="page-slot p2"><img src="../assets/stills/backdrop-take-2.jpg" alt=""></div>
+              <div class="page-slot p3"><img src="../assets/stills/backdrop-take-3.jpg" alt=""></div>
+
+              <div class="canvas-text">HALLOWEEN 2026</div>
+              <div class="sel-artwork"><span class="sel-label">ARTWORK · 1080 × 1920 PX</span><i class="h nw"></i><i class="h ne"></i><i class="h sw"></i><i class="h se"></i></div>
+
+              <div class="selection sel-photo2">
+                <span class="sel-label">PHOTO 2 · 860 × 486 PX</span>
+                <i class="h nw"></i><i class="h n"></i><i class="h ne"></i>
+                <i class="h w"></i><i class="h e"></i>
+                <i class="h sw"></i><i class="h s"></i><i class="h se"></i>
+                <span class="rot-stem"></span><i class="rot-handle"></i>
+              </div>
+            </div>
+
+            <div class="dim-x">1080 PX</div>
+            <div class="dim-y">1920 PX</div>
+            <div class="stage-note">PAGE 1 / 1 · bleed 0 · safety 0</div>
+          </div>
+
+          <div class="canvas-foot">
+            <span class="cf-layers cf-layers-photo"><b>FRAME v3</b> · 3 photo areas · 1 image · 0 text</span>
+            <span class="cf-layers cf-layers-text"><b>FRAME v3</b> · 3 photo areas · 1 image · 1 text</span>
+            <span class="spacer"></span>
+            <span class="cf-sel cf-photo">Selection: <b>Photo 2</b> · unlocked</span>
+            <span class="cf-sel cf-text">Selection: <b>HALLOWEEN 2026</b> · text</span>
+            <span class="cf-sel cf-art">Selection: <b>Artwork</b> · locked</span>
+            <span>Zoom to fit</span>
+          </div>
+        </div>
+
+        <!-- ----------------------------------------------------- right pane -->
+        <aside class="ed-right">
+          <div class="insp-head">
+            <span class="pane-kicker">Selected</span>
+            <div class="insp-title">
+              <b class="ed-title-photo">Photo 2</b>
+              <b class="ed-title-text">HALLOWEEN 2026</b>
+              <b class="ed-title-art">Original Halloween artwork</b>
+              <span class="ed-title-photo">PHOTO AREA · LAYER 3 OF 4</span>
+              <span class="ed-title-text">TEXT · LAYER 5 OF 5</span>
+              <span class="ed-title-art">IMAGE · LAYER 1 OF 4</span>
+            </div>
+          </div>
+
+          <div class="insp-body">
+            <div class="ins-photo">
+            <section class="igroup">
+              <h4>Placement <span>px</span></h4>
+              <div class="four">
+                <label>Left<input class="num" value="52"></label>
+                <label>Top<input class="num" value="797"></label>
+                <label>Width<input class="num" value="860"></label>
+                <label>Height<input class="num" value="486"></label>
+              </div>
+              <button class="wide-btn">Apply position &amp; size</button>
+              <div class="ig-row end"><button class="link">RESET</button><span class="ig-note">ratio unlocked</span></div>
+            </section>
+
+            <section class="igroup">
+              <h4>Rotation &amp; opacity</h4>
+              <div class="two">
+                <label>Rotation °<input class="num" value="0"></label>
+                <label>Opacity %<input class="num" value="100"></label>
+              </div>
+              <div class="btn-row">
+                <button>APPLY</button><button>−90</button><button>+90</button>
+                <span class="spacer"></span>
+                <button>APPLY</button>
+              </div>
+              <div class="btn-row">
+                <button class="toggle on">VISIBLE</button><button class="toggle">HIDDEN</button>
+                <span class="spacer"></span>
+                <button class="toggle">LOCKED</button><button class="toggle on">EDITABLE</button>
+              </div>
+            </section>
+
+            <section class="igroup">
+              <h4>Photo source <span>window 2</span></h4>
+              <div class="photo-src">
+                <label>Photo<input class="num" value="Photo 2"></label>
+                <button class="mini">NEW</button>
+              </div>
+              <div class="three">
+                <label>Crop X<input class="num" value="0"></label>
+                <label>Crop Y<input class="num" value="0"></label>
+                <label>Zoom<input class="num" value="1.00"></label>
+              </div>
+              <div class="btn-row">
+                <button class="wide-btn">APPLY CROP</button>
+                <button class="mini">RESET</button>
+              </div>
+              <div class="btn-row">
+                <button class="mini">ZOOM −</button><button class="mini">ZOOM +</button>
+                <span class="spacer"></span>
+                <span class="ig-note">fit is image-only</span>
+              </div>
+              <div class="crop-mode">CROP MODE · drag to pan, wheel to zoom</div>
+            </section>
+
+            <section class="igroup">
+              <h4>Arrange</h4>
+              <div class="arrange">
+                <button>L</button><button>C</button><button>R</button>
+                <button>T</button><button>M</button><button>B</button>
+              </div>
+              <div class="btn-row"><button>DIST H</button><button>DIST V</button><span class="spacer"></span><span class="ig-note">within page</span></div>
+            </section>
+            </div><!-- /photo inspector -->
+
+            <div class="ins-text">
+              <section class="igroup">
+                <h4>Text <span>layer 5</span></h4>
+                <label class="text-content">Content<textarea rows="2">HALLOWEEN 2026</textarea></label>
+                <div class="two">
+                  <label>Font<select><option>Barlow Condensed</option><option>Barlow</option><option>IBM Plex Mono</option></select></label>
+                  <label>Size<input class="num" value="64"></label>
+                </div>
+                <div class="two">
+                  <label>Colour<input class="num" value="#EAE4D7"></label>
+                  <label>Line spacing<input class="num" value="1.00"></label>
+                </div>
+                <div class="btn-row">
+                  <button class="toggle on">LEFT</button><button class="toggle">CENTER</button><button class="toggle">RIGHT</button>
+                  <span class="spacer"></span>
+                  <button class="toggle on">B</button><button class="toggle">I</button>
+                </div>
+                <button class="wide-btn">APPLY TEXT</button>
+              </section>
+              <section class="igroup">
+                <h4>Placement <span>px</span></h4>
+                <div class="four">
+                  <label>Left<input class="num" value="86"></label>
+                  <label>Top<input class="num" value="1710"></label>
+                  <label>Width<input class="num" value="908"></label>
+                  <label>Height<input class="num" value="86"></label>
+                </div>
+                <button class="wide-btn">Apply position &amp; size</button>
+                <div class="ig-row end"><button class="link">RESET</button><span class="ig-note">ratio unlocked</span></div>
+              </section>
+              <section class="igroup">
+                <h4>Rotation &amp; opacity</h4>
+                <div class="two">
+                  <label>Rotation °<input class="num" value="0"></label>
+                  <label>Opacity %<input class="num" value="100"></label>
+                </div>
+                <div class="btn-row"><button>APPLY</button><button>−90</button><button>+90</button><span class="spacer"></span><button class="toggle on">VISIBLE</button><button class="toggle">HIDDEN</button></div>
+              </section>
+            </div><!-- /text inspector -->
+
+            <div class="ins-art">
+              <section class="igroup">
+                <h4>Artwork <span>locked</span></h4>
+                <div class="art-file"><b>Original Halloween artwork</b><span>PNG · 1080 × 1920 · embedded</span></div>
+                <div class="two">
+                  <label>Fit<select><option>contain</option><option>cover</option><option>stretch</option></select></label>
+                  <label>Opacity %<input class="num" value="100"></label>
+                </div>
+                <button class="wide-btn">REPLACE ARTWORK</button>
+              </section>
+              <section class="igroup">
+                <h4>Placement <span>px</span></h4>
+                <div class="four">
+                  <label>Left<input class="num" value="0" disabled></label>
+                  <label>Top<input class="num" value="0" disabled></label>
+                  <label>Width<input class="num" value="1080" disabled></label>
+                  <label>Height<input class="num" value="1920" disabled></label>
+                </div>
+                <div class="ig-row end"><span class="ig-note">full-page background · locked</span></div>
+              </section>
+              <section class="igroup">
+                <h4>Arrange</h4>
+                <div class="arrange">
+                  <button>L</button><button>C</button><button>R</button>
+                  <button>T</button><button>M</button><button>B</button>
+                </div>
+                <div class="btn-row"><button>DIST H</button><button>DIST V</button><span class="spacer"></span><span class="ig-note">single background layer</span></div>
+              </section>
+            </div><!-- /artwork inspector -->
+
+            <div class="insp-context">
+              <b>TEXT / IMAGE LAYERS</b>
+              Selecting a text layer swaps in copy, font, size, colour, line spacing, alignment and B/I. Selecting the artwork swaps in Fit contain/cover/stretch and Replace artwork.
+            </div>
+          </div>
+
+          <div class="insp-foot">Scroll for all controls · ⌘Z undo · ⌘S save</div>
+        </aside>
+      </div>
+
+      <footer class="statusline">
+        <span class="sl-state">Editing</span>
+        <span class="sl-center sl-center-photo">Halloween_Twisted_Grin.json · validation clear · no unsaved changes</span>
+        <span class="sl-center sl-center-text">Halloween_Twisted_Grin.json · 1 unsaved text layer</span>
+        <span class="sl-center sl-center-art">Halloween_Twisted_Grin.json · validation clear · no unsaved changes</span>
+        <span class="sl-spacer"></span>
+        <span><span class="facts-photo">4</span><span class="facts-text">5</span> layers</span>
+        <span>3 photo areas</span>
+        <span>300 dpi</span>
+      </footer>
+    </section>
+
+    <!-- ============================================================= EVENTS -->
+    <section class="page page-events">
+      <div class="pagebar">
+        <a class="ed-back" href="?page=capture">BACK</a>
+        <button class="ed-frames">EVENTS</button>
+        <span class="ed-divider"></span>
+        <div class="ed-title">
+          <b>Halloween 2026 - Twisted Grin</b>
+          <span>EVENT · ACTIVE · 2 FRAMES · 101 SESSIONS</span>
+        </div>
+        <span class="spacer"></span>
+        <button class="ed-tool">SAVE</button>
+        <button class="ed-tool">ACTIVATE</button>
+        <button class="ed-save">LAUNCH BOOTH</button>
+      </div>
+
+      <div class="event-editor">
+        <aside class="ev-list">
+          <div class="pane-head"><span class="pane-kicker">Events <b>2</b></span><button class="mini">NEW</button></div>
+
+          <button class="ev-card">
+            <span class="ev-num">01</span>
+            <span class="ev-body">
+              <b>Photo Booth</b>
+              <span>2 frames · full page + strip</span>
+              <span>Updated 30 Oct 2026</span>
+            </span>
+            <span class="ev-state">IDLE</span>
+          </button>
+
+          <button class="ev-card on">
+            <span class="ev-num">02</span>
+            <span class="ev-body">
+              <b>Halloween 2026 - Twisted Grin</b>
+              <span>2 frames · strip 2×6 · 101 sessions</span>
+              <span>Updated 31 Oct 2026 · 08:31</span>
+            </span>
+            <span class="ev-state active">ACTIVE</span>
+          </button>
+
+          <div class="ev-list-foot">
+            <button>DUPLICATE</button>
+            <button>RENAME</button>
+          </div>
+          <p class="ev-note">The active event is used for every new session. Frames listed on the right are available in the Capture frame picker.</p>
+
+          <div class="ev-stats">
+            <div class="evs-head">At a glance</div>
+            <div class="evs-row"><span>Sessions</span><b>101</b></div>
+            <div class="evs-row"><span>Completed</span><b>93</b></div>
+            <div class="evs-row"><span>Abandoned</span><b>8</b></div>
+            <div class="evs-row"><span>Last session</span><b>31 Oct · 08:31</b></div>
+          </div>
+
+          <div class="ev-usage">
+            <div class="evs-head">Frame usage</div>
+            <div class="use-bar"><span>Twisted Grin</span><i style="width:100%"></i><b>55</b></div>
+            <div class="use-bar"><span>Mantai strip</span><i style="width:84%"></i><b>46</b></div>
+          </div>
+        </aside>
+
+        <div class="ev-main">
+          <div class="ev-main-head">
+            <span class="k">Event docket</span>
+            <span class="m">schema v1 · saved 14:28</span>
+            <span class="spacer"></span>
+            <span class="m">ID a61798149c33428d96b5d9041b94ba9f</span>
+          </div>
+
+          <div class="ev-scroll">
+            <section class="ev-sec">
+              <h3>01 / Event identity <span>Shown on the start screen</span></h3>
+              <div class="ev-grid2">
+                <div class="ev-field">
+                  <label>Name</label>
+                  <input value="Halloween 2026 - Twisted Grin">
+                </div>
+                <div class="ev-field">
+                  <label>Event ID</label>
+                  <input value="a61798149c33428d…" readonly>
+                </div>
+              </div>
+              <div class="ev-meta">Created 31 Oct 2026 01:51 · updated 31 Oct 2026 08:31 · 101 sessions archived for this event.</div>
+            </section>
+
+            <section class="ev-sec">
+              <h3>02 / Timing <span>Seconds</span></h3>
+              <div class="ev-grid2">
+                <div class="ev-field">
+                  <label>First countdown</label>
+                  <span class="sfx"><input value="5" inputmode="numeric"><em>s</em></span>
+                </div>
+                <div class="ev-field">
+                  <label>Next countdown</label>
+                  <span class="sfx"><input value="5" inputmode="numeric"><em>s</em></span>
+                </div>
+                <div class="ev-field">
+                  <label>Confirm timeout</label>
+                  <span class="sfx"><input value="15" inputmode="numeric"><em>s</em></span>
+                </div>
+                <div class="ev-field">
+                  <label>Review timeout</label>
+                  <span class="sfx"><input value="30" inputmode="numeric"><em>s</em></span>
+                </div>
+              </div>
+              <div class="time-map" aria-label="Timing sequence">
+                <div class="tm-item"><b>5s</b><span>First countdown</span></div>
+                <div class="tm-item"><b>5s</b><span>Next countdown</span></div>
+                <div class="tm-item"><b>15s</b><span>Confirm timeout</span></div>
+                <div class="tm-item"><b>30s</b><span>Review timeout</span></div>
+              </div>
+              <div class="ev-meta">Countdown is applied before each frame. Timeouts recover a stuck confirm or review step without losing captured originals.</div>
+            </section>
+
+            <section class="ev-sec">
+              <h3>03 / Booth filters <span>Guest-facing</span></h3>
+              <div class="ev-toggle-row">
+                <div class="ev-toggle-copy">
+                  <b>Filters</b>
+                  <span>When on, guests choose a look on the confirm screen. Off for this event.</span>
+                </div>
+                <span class="switch" aria-label="Filters off"></span>
+              </div>
+            </section>
+
+            <section class="ev-sec">
+              <h3>04 / Branding <span>Start and share screens</span></h3>
+              <div class="ev-grid2">
+                <div class="ev-field">
+                  <label>Title</label>
+                  <input value="Halloween 2026 - Twisted Grin">
+                </div>
+                <div class="ev-field">
+                  <label>Subtitle</label>
+                  <input placeholder="No subtitle">
+                </div>
+              </div>
+              <div class="brand-row">
+                <div class="ev-field" style="flex:0 0 96px">
+                  <label>Accent colour</label>
+                  <div class="field-line"><span class="swatch"></span><input value="#007BFF" style="width:100%"></div>
+                </div>
+                <div class="ev-field" style="flex:1">
+                  <label>Logo asset</label>
+                  <div class="logo-none">None · choose PNG or JPG</div>
+                </div>
+              </div>
+              <div class="ev-meta">The accent is kept from the existing event data. Booth chrome stays neutral so the artwork leads.</div>
+            </section>
+
+            <section class="ev-sec ev-flow-sec">
+              <h3>05 / Run sheet <span>Automatic sequence · 3 photos</span></h3>
+              <div class="run-flow">
+                <div class="rf-step"><span class="rf-num">01</span><b>Start screen</b><em>Event title and tap prompt</em></div>
+                <span class="rf-arrow">→</span>
+                <div class="rf-step"><span class="rf-num">02</span><b>Frame check</b><em>Pick from 2 assigned frames</em></div>
+                <span class="rf-arrow">→</span>
+                <div class="rf-step"><span class="rf-num">03</span><b>Three takes</b><em>5s countdown before each</em></div>
+                <span class="rf-arrow">→</span>
+                <div class="rf-step"><span class="rf-num">04</span><b>Review + save</b><em>Retake or finish session</em></div>
+              </div>
+              <div class="ev-meta">Run sheet is generated from the current timing and frame assignments. It is informational; the booth follows the frozen session settings.</div>
+            </section>
+
+            <section class="ev-sec ev-output">
+              <h3>06 / Output preview <span>What the booth saves</span></h3>
+              <div class="output-row">
+                <div class="out-strip">
+                  <img src="../assets/frame/twisted-grin-frame.png" alt="Twisted Grin frame artwork">
+                  <img class="out-photo p1" src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still for photo 1">
+                  <img class="out-photo p2" src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still for photo 2">
+                  <img class="out-photo p3" src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still for photo 3">
+                </div>
+                <div class="output-copy">
+                  <div class="oc-row"><span>Format</span><b>Strip 2×6 · 1080 × 1920</b></div>
+                  <div class="oc-row"><span>Output</span><b>collage.png · 300 dpi</b></div>
+                  <div class="oc-row"><span>Share</span><b class="green">On · QR after save</b></div>
+                  <div class="oc-row"><span>Print</span><b>Off</b></div>
+                  <p class="oc-note">Preview uses the real frame artwork and placeholder stills — no session photos are copied into this mockup.</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <aside class="ev-side">
+          <div class="ev-side-head"><h3>Assigned layouts</h3><span>2 / 2 checked</span></div>
+
+          <div class="layout-row">
+            <span class="layout-check"></span>
+            <img class="layout-thumb" src="../assets/frame/twisted-grin-frame.png" alt="Twisted Grin frame thumbnail">
+            <div class="layout-body">
+              <b>Halloween_Twisted_Grin.json</b>
+              <span class="ready">Ready · 3 photos · 1080 × 1920</span>
+              <span>Used by 55 sessions</span>
+              <button class="layout-edit">Edit layout</button>
+            </div>
+          </div>
+
+          <div class="layout-row">
+            <span class="layout-check"></span>
+            <img class="layout-thumb" src="../assets/frame/mantai-strip-frame.png" alt="Mantai Halloween strip thumbnail">
+            <div class="layout-body">
+              <b>Mantai_Haloween_Strip_Photobooth_Fixed.json</b>
+              <span class="ready">Ready · 3 photos · 1080 × 1920</span>
+              <span>Used by 46 sessions</span>
+              <button class="layout-edit">Edit layout</button>
+            </div>
+          </div>
+
+          <div class="preflight">
+            <h4>Preflight <span>3 / 4 clear</span></h4>
+            <div class="pf-row"><span class="pf-mark">✓</span><div><b>Event name</b> <span>· set</span></div></div>
+            <div class="pf-row"><span class="pf-mark">✓</span><div><b>Active event</b> <span>· used for new sessions</span></div></div>
+            <div class="pf-row"><span class="pf-mark">✓</span><div><b>Two layouts assigned</b> <span>· 3 windows each</span></div></div>
+            <div class="pf-row warn"><span class="pf-mark">!</span><div><b>Camera</b> <span>· verify on launch; not checked in this mockup</span></div></div>
+          </div>
+
+          <div class="start-preview">
+            <div class="sp-head"><span>Start screen</span><em>Branding preview</em></div>
+            <div class="sp-screen">
+              <span class="sp-kicker">Halloween 2026</span>
+              <b>Twisted Grin</b>
+              <span class="sp-sub">The last laugh</span>
+              <span class="sp-rule"></span>
+              <span class="sp-tap">Tap to start</span>
+            </div>
+            <p class="sp-note">Uses the event title, subtitle and accent. The frame is chosen on the next screen.</p>
+          </div>
+
+          <div class="delivery">
+            <div class="evs-head">Delivery <span>Read-only · event data</span></div>
+            <div class="del-row"><span>Share link</span><b class="green">Enabled</b></div>
+            <div class="del-row"><span>QR after save</span><b class="green">Shown</b></div>
+            <div class="del-row"><span>Public gallery</span><b>Off</b></div>
+            <div class="del-row"><span>Print</span><b>Off</b></div>
+            <p class="oc-note">Delivery options are stored with the event and frozen into each session.</p>
+          </div>
+
+          <p class="ev-save-note">Saving keeps the current layout assignments. Activating changes the event used for the next session; in-progress sessions keep their frozen event and frame.</p>
+        </aside>
+      </div>
+
+      <footer class="statusline">
+        <span class="sl-state">Active</span>
+        <span class="sl-center">Halloween 2026 - Twisted Grin · 2 frames · share on · filters off</span>
+        <span class="sl-spacer"></span>
+        <span>101 sessions</span>
+        <span>Saved 14:28</span>
+      </footer>
+    </section>
+
+    <!-- ============================================================ SESSIONS -->
+    <section class="page page-sessions">
+      <div class="pagebar">
+        <span class="pane-kicker">Archive</span>
+        <b class="pagebar-title">Sessions</b>
+        <span class="pagebar-meta">Halloween 2026 - Twisted Grin · 101 sessions · read-only</span>
+        <span class="spacer"></span>
+        <span class="pagebar-meta">Last save 31 Oct · 08:31</span>
+      </div>
+
+      <div class="sess-body">
+        <div class="sess-main">
+          <div class="sess-toolbar">
+            <span class="k">Event</span>
+            <select class="filter-select" aria-label="Filter sessions by event">
+              <option>Halloween 2026 - Twisted Grin</option>
+              <option>Photo Booth</option>
+            </select>
+            <span class="m">101 sessions · 93 completed · 8 abandoned</span>
+            <span class="spacer"></span>
+            <span class="m ph-note">Placeholder proofs · session photos not copied</span>
+            <button class="mini">Refresh</button>
+          </div>
+
+          <div class="sess-grid-wrap">
+            <div class="sess-grid">
+
+              <button class="sess-card on" aria-label="Session 014, completed">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#014</b><span>3 / 3</span></span>
+                  <span>31 Oct · 08:31 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#013</b><span>3 / 3</span></span>
+                  <span>31 Oct · 08:24 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#012</b><span>3 / 3</span></span>
+                  <span>31 Oct · 08:18 · 5 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b empty"></span>
+                  <span class="sess-slot c empty"></span>
+                  <span class="sess-stamp abandoned">Abandoned</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#011</b><span>1 / 3</span></span>
+                  <span>31 Oct · 08:12 · 1 original</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#010</b><span>3 / 3</span></span>
+                  <span>31 Oct · 08:06 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#009</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:58 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#008</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:49 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a empty"></span>
+                  <span class="sess-slot b empty"></span>
+                  <span class="sess-slot c empty"></span>
+                  <span class="sess-stamp abandoned">Abandoned</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#007</b><span>0 / 3</span></span>
+                  <span>31 Oct · 07:41 · no captures</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#006</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:33 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#005</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:26 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#004</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:18 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c empty"></span>
+                  <span class="sess-stamp abandoned">Abandoned</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#003</b><span>2 / 3</span></span>
+                  <span>31 Oct · 07:10 · 2 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#002</b><span>3 / 3</span></span>
+                  <span>31 Oct · 07:02 · 3 originals</span>
+                </span>
+              </button>
+
+              <button class="sess-card">
+                <span class="sess-proof">
+                  <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                  <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                  <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+                  <span class="sess-stamp">Completed</span>
+                </span>
+                <span class="sess-meta">
+                  <span class="row"><b>#001</b><span>3 / 3</span></span>
+                  <span>31 Oct · 06:55 · 3 originals</span>
+                </span>
+              </button>
+
+            </div>
+          </div>
+        </div>
+
+        <aside class="sess-inspector">
+          <div class="sess-insp-head">
+            <div class="row">
+              <span class="pane-kicker">Session <b>014</b></span>
+              <span class="readonly">Read-only</span>
+            </div>
+            <div class="sess-insp-top">
+              <div class="sess-insp-proof">
+                <img class="sa" src="../assets/frame/twisted-grin-frame.png" alt="">
+                <span class="sess-slot a"><img src="../assets/stills/backdrop-take-1.jpg" alt="Placeholder still"></span>
+                <span class="sess-slot b"><img src="../assets/stills/backdrop-take-2.jpg" alt="Placeholder still"></span>
+                <span class="sess-slot c"><img src="../assets/stills/backdrop-take-3.jpg" alt="Placeholder still"></span>
+              </div>
+              <div class="sess-insp-id">
+                <h3>31 Oct · 08:31</h3>
+                <span class="sess-state-inline completed">Completed</span>
+                <span class="sess-frame-name">Halloween_Twisted_Grin.json</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sess-detail"><dt>Event</dt><dd>Halloween 2026 - Twisted Grin</dd></div>
+          <div class="sess-detail"><dt>Started</dt><dd>31 Oct 2026 · 08:28:41</dd></div>
+          <div class="sess-detail"><dt>Finished</dt><dd>31 Oct 2026 · 08:31:02</dd></div>
+          <div class="sess-detail"><dt>Takes</dt><dd>3 / 3 · automatic sequence</dd></div>
+          <div class="sess-detail"><dt>Originals</dt><dd class="ok">3 files preserved</dd></div>
+          <div class="sess-detail"><dt>Output</dt><dd>collage.png</dd></div>
+          <div class="sess-detail"><dt>Layout</dt><dd>layout.json · 1080 × 1920</dd></div>
+          <div class="sess-detail"><dt>Share token</dt><dd class="ok">Issued</dd></div>
+
+          <div class="sess-actions">
+            <button>Open in Finder</button>
+            <button>Show QR / Sharing</button>
+          </div>
+
+          <p class="sess-share-note">Read-only inspection. Opening the folder reveals the camera originals and the saved collage; this screen never edits either. QR is generated from this session's share token.</p>
+        </aside>
+      </div>
+
+      <footer class="statusline">
+        <span class="sl-state">Read-only</span>
+        <span>Halloween 2026 - Twisted Grin · contact sheet</span>
+        <span class="sl-spacer"></span>
+        <span>101 sessions</span>
+        <span>93 completed · 8 abandoned</span>
+      </footer>
+    </section>
+
+    <!-- ============================================================ CAMERA -->
+    <section class="page page-camera">
+      <div class="pagebar">
+        <span class="pane-kicker">Setup</span>
+        <b class="pagebar-title">Camera</b>
+        <span class="pagebar-meta">Sony ZV-E10 (Control) · gphoto2 · not connected</span>
+        <span class="spacer"></span>
+        <span class="cam-badge">Unplugged</span>
+        <span class="pagebar-meta">Last check 14:31</span>
+      </div>
+
+      <div class="cam-body">
+        <div class="cam-stage">
+          <div class="cam-top">
+            <span class="dot"></span>
+            <span class="bad">No signal</span>
+            <span>·</span>
+            <span>gphoto2</span>
+            <span>·</span>
+            <span>USB</span>
+            <span class="spacer"></span>
+            <span>Last check 14:31:58</span>
+          </div>
+
+          <div class="cam-device">
+            <div class="cam-rig" aria-hidden="true">
+              <span class="cam-bodyshape"></span>
+              <span class="cam-hump"></span>
+              <span class="cam-lens"></span>
+              <span class="cam-grip"></span>
+              <span class="cam-tally"></span>
+              <span class="cam-rig-label">Sony ZV-E10 · not detected</span>
+            </div>
+            <div class="cam-state-copy">
+              <span class="k">Tethered capture</span>
+              <h2>No camera detected</h2>
+              <p>Connect the Sony ZV-E10 by USB and power it on. The booth uses the same camera for preview and stills; there is no webcam fallback.</p>
+            </div>
+          </div>
+
+          <div class="cam-log">
+            <div><time>14:31:58</time><span>Scanning USB for a tethered camera…</span></div>
+            <div><time>14:31:59</time><b>gphoto2</b><span>no matching device found</span></div>
+            <div><time>14:32:00</time><span>Preview idle · capture disabled</span></div>
+          </div>
+        </div>
+
+        <aside class="cam-form">
+          <div class="cam-form-head">
+            <h3>Connection</h3>
+            <span>config.ini</span>
+          </div>
+
+          <div class="cam-status-line">
+            <span class="dot"></span>
+            <div>
+              <b>Camera unavailable</b>
+              <span>Sony ZV-E10 (Control) is configured but not detected. Preview and capture stay disabled until a camera is connected.</span>
+            </div>
+          </div>
+
+          <div class="cam-field">
+            <label>Backend</label>
+            <select aria-label="Camera backend">
+              <option>gphoto2</option>
+            </select>
+          </div>
+          <div class="cam-field">
+            <label>Model</label>
+            <input value="Sony ZV-E10 (Control)" aria-label="Camera model">
+          </div>
+          <div class="cam-field">
+            <label>USB port</label>
+            <input placeholder="Auto-detect" aria-label="USB port">
+          </div>
+
+          <div class="cam-actions">
+            <button class="primary-cam">Retry connection</button>
+          </div>
+
+          <div class="cam-adv">
+            <h4>Diagnostics</h4>
+            <div class="cam-field">
+              <label>Webcam index</label>
+              <input value="—" disabled aria-label="Webcam index, not used">
+            </div>
+            <div class="cam-adv-row"><span>Last error</span><b>No camera matched</b></div>
+            <div class="cam-adv-row"><span>Port scan</span><b>All USB ports</b></div>
+            <p class="cam-field-note">No webcam fallback. Preview and stills come from the same tethered camera.</p>
+          </div>
+
+          <div class="cam-actions">
+            <button>Advanced −</button>
+            <button>Save + reconnect</button>
+          </div>
+
+          <div class="cam-policy">
+            <b>One camera, one source</b>
+            Capture uses the same Sony camera for the live preview and the saved still. If it disconnects, capture pauses rather than switching devices.
+          </div>
+        </aside>
+      </div>
+
+      <footer class="statusline">
+        <span class="sl-state">Camera unavailable</span>
+        <span>Sony ZV-E10 (Control) · no tethered device matched</span>
+        <span class="sl-spacer"></span>
+        <span>Backend gphoto2</span>
+        <span>Config saved 14:31</span>
+      </footer>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var page = params.get('page') || 'capture';
+  var state = params.get('state') || 'ready';
+  document.body.dataset.page = page;
+  document.body.dataset.state = state;
+  document.querySelectorAll('.nav a').forEach(function (a) {
+    a.classList.toggle('active', a.dataset.nav === page);
+  });
+  // static per-state copy that is easier to express in JS than in CSS
+  var status = {
+    'ready': ['Ready', 'Camera ready · start when the group is set'],
+    'countdown': ['Capturing', 'Settings locked · Esc cancels the session'],
+    'review': ['Review', 'All three takes in · originals preserved'],
+    'save-error': ['Save failed', 'Photos intact · retry save without recapturing']
+  }[state] || ['Ready', ''];
+  var sl = document.querySelector('[data-sl]');
+  if (sl) sl.textContent = status[0];
+  var center = document.querySelector('.sl-center');
+  if (center) center.textContent = status[1];
+  var primary = document.querySelector('.primary');
+  var retake = document.querySelector('.retake');
+  var cancel = document.querySelector('.cancel');
+  if (primary) primary.disabled = state === 'countdown';
+  if (retake) retake.disabled = state !== 'review';
+  if (cancel) cancel.disabled = state === 'ready';
+
+  // the zoom readout follows the fitted page instead of claiming a false ratio
+  var frame = document.querySelector('.page-frame');
+  function readZoom() {
+    if (!frame) return;
+    var pct = Math.round(frame.getBoundingClientRect().height / 1920 * 100);
+    document.querySelectorAll('.zoom-val').forEach(function (el) { el.textContent = pct + '%'; });
+  }
+  readZoom();
+  addEventListener('resize', readZoom);
+})();
+</script>
+</body>
+</html>

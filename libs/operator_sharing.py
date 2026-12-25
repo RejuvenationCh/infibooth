@@ -1,6 +1,19 @@
 """Read-only sharing bridge for a selected, already completed session."""
 
+from libs.guest_access import sharing_allowed
 from libs.sharing import classify_share_url, session_share_url
+
+
+def framedays_delivery(app, session_id, event_id):
+    outbox = getattr(app, 'delivery_outbox', None)
+    url = getattr(app, 'FRAMEDAYS_SHARE_URL', None)
+    if outbox and url:
+        for job in reversed(outbox.jobs()):
+            if (job['channel'] == 'public_link' and job['session_id'] == session_id
+                    and job.get('event_id') == event_id and job.get('link') == url
+                    and job['output_path'].endswith('/collage_web.jpg')):
+                return job['state']
+    return 'unavailable'
 
 
 def selected_session_share_status(app, session):
@@ -17,9 +30,18 @@ def selected_session_share_status(app, session):
         return unavailable('Select a completed session to view sharing.')
     if getattr(session, 'status', None) != 'completed':
         return unavailable('Sharing is available only for completed sessions.')
-    if not getattr(app, 'SHARE', False):
+    if not getattr(app, 'SHARE', False) or not sharing_allowed(session):
         return unavailable('Sharing is disabled on this booth.')
     share = session.data.get('share')
+    if share and share.get('revoked'):
+        return unavailable('This session guest link is revoked.')
+    if getattr(app, 'FRAMEDAYS_SHARE_URL', None):
+        state = framedays_delivery(app, session.id, session.event_id)
+        if state != 'delivered':
+            return unavailable(f'FrameDays upload {state}.')
+        return {'available': True, 'kind': 'public', 'url': app.FRAMEDAYS_SHARE_URL,
+                'label': 'FrameDays event gallery', 'session_id': session.id,
+                'event_id': session.event_id, 'token': None}
     token = share.get('token') if isinstance(share, dict) else None
     if not token:
         return unavailable('This session has no saved guest link.')

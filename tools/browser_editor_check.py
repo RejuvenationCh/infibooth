@@ -1,7 +1,7 @@
 """Real-browser check for the PhotoBooth/InfiBooth template editor.
 
-Runs the production editor JavaScript in installed Google Chrome (Playwright
-``channel='chrome'`` headless) against a disposable real ``WebServer`` on
+Runs the production editor JavaScript in headless Google Chrome or Playwright's
+Chromium shell against a disposable real ``WebServer`` on
 127.0.0.1 with temporary templates/save directories and an admin session.
 
 This exists to prove audit findings 3 and 4 (source coherence after normal slot
@@ -20,9 +20,9 @@ exits 2 instead of pretending the flows were verified.
 import base64
 import json
 import os
-import socket
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -35,12 +35,6 @@ import cv2
 import numpy as np
 
 ADMIN_PASSWORD = 'browser-editor-check'
-
-
-def _free_loopback_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
 
 
 def _slot(x, y, width, height, source, crop=None):
@@ -132,8 +126,7 @@ class EditorBrowserCheck:
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.seeds = seed_templates(self.templates_directory)
         self.server = None
-        self.port = _free_loopback_port()
-        self.base_url = f'http://127.0.0.1:{self.port}'
+        self.server_thread = None
         self.playwright = None
         self.browser = None
         self.context = None
@@ -142,27 +135,29 @@ class EditorBrowserCheck:
     # -- lifecycle -----------------------------------------------------
 
     def start(self):
-        from libs.web_server import WebServer
+        from libs.web_server import GuestSafeRequestHandler, WebServer
+        from werkzeug.serving import make_server
 
-        self.server = WebServer(
+        booth = WebServer(
             save_directory=str(self.save_directory),
             host='127.0.0.1',
-            port=self.port,
+            port=0,
             admin_password=ADMIN_PASSWORD,
         )
-        self.server.templates_directory = str(self.templates_directory)
-        if not self.server.start():
-            raise RuntimeError('disposable WebServer failed to start on loopback')
+        booth.templates_directory = str(self.templates_directory)
+        # Bind once and keep the socket open. A separate port probe can race
+        # another process, and the production watchdog is unnecessary here.
+        self.server = make_server(booth.host, booth.port, booth.app, threaded=True,
+                                  request_handler=GuestSafeRequestHandler)
+        self.base_url = f'http://127.0.0.1:{self.server.server_port}'
+        self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server_thread.start()
 
         from playwright.sync_api import sync_playwright
 
         self.playwright = sync_playwright().start()
-        try:
-            self.browser = self.playwright.chromium.launch(channel='chrome', headless=True)
-        except Exception:
-            self.playwright.stop()
-            self.server.stop()
-            raise
+        channel = None if os.environ.get('PHOTOBOOTH_USE_BUNDLED_CHROMIUM') == '1' else 'chrome'
+        self.browser = self.playwright.chromium.launch(channel=channel, headless=True)
         self.context = self.browser.new_context()
         self.page = self.context.new_page()
         self.page.on('dialog', lambda dialog: dialog.accept())
@@ -172,7 +167,8 @@ class EditorBrowserCheck:
         for closer in (
             lambda: self.browser.close() if self.browser else None,
             lambda: self.playwright.stop() if self.playwright else None,
-            lambda: self.server.stop() if self.server else None,
+            lambda: self.server.shutdown() if self.server_thread and self.server_thread.is_alive() else None,
+            lambda: self.server.server_close() if self.server else None,
         ):
             try:
                 closer()
@@ -439,8 +435,8 @@ class EditorBrowserCheck:
     # -- runner --------------------------------------------------------
 
     def run(self):
-        self.start()
         try:
+            self.start()
             self.login_and_open_editor()
             self.check_anonymous_template_apis_rejected()
             self.check_delete_sole_source()
@@ -461,13 +457,13 @@ def main():
         check = EditorBrowserCheck()
     except Exception:
         print('BROWSER CHECK UNAVAILABLE: could not prepare the disposable server/browser')
-        traceback.print_exc()
+        traceback.print_exc(file=sys.__stderr__)
         return 2
     try:
         return check.run()
     except Exception:
-        print('BROWSER CHECK UNAVAILABLE: Chrome/Playwright could not drive the editor')
-        traceback.print_exc()
+        print('BROWSER CHECK UNAVAILABLE: Playwright could not drive the editor')
+        traceback.print_exc(file=sys.__stderr__)
         return 2
 
 

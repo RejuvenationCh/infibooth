@@ -1,5 +1,48 @@
 # InfiBooth release / installation notes
 
+## 2026-12-24 local reliability candidate
+
+InfiBooth 2.1.2 arm64, build `v2.0.1-14-g6ba2717`, source
+`6ba27176fe7130734cdce9ceec5d09fd265e0bc3`. The combined automated,
+Kivy, browser and package suite passed 1,518 tests with one skip.
+The mounted DMG self-test passed. Local ad-hoc signing verified.
+Gatekeeper rejected the build. Developer ID signing, notarization and
+physical acceptance remain pending. See [Testing](TESTING.md) and [Audit](AUDIT.md).
+
+## 2.1.2: dropdown text layout
+
+- Keep Capture divider rules one pixel high instead of painting over the full panels.
+- Vertically center dropdown text with consistent inner spacing.
+- Shared sizing and single-line shortening prevent Capture, Sessions, Camera
+  and editor dropdowns from drawing text along their bottom edges.
+- Regression checks inspect rendered text positions after resize and title changes.
+
+## 2.1.1: direct frame editing
+
+- Cached layer artwork follows move, resize and rotation gestures immediately;
+  the original full-resolution renderer refreshes exact results after release.
+- Fixed snapping drift by measuring movement from the gesture's initial bounds.
+- Layer names and grips drag to reorder, with insertion feedback and one undo.
+- Space + drag pans; Command + 0 fits, Command + 1 shows actual size,
+  Command + +/- zooms. Text fields retain normal typing.
+- Panned artwork stays clipped inside the workspace. Middle/right mouse clicks
+  no longer create Kivy simulated-touch red dots.
+- Saving, document formats, camera and export rendering stay unchanged.
+
+## 2.1.0: operator studio overhaul
+
+- Implements the approved graphite/periwinkle direction across Capture, Frames,
+  Events, Sessions and Camera using the existing Python/Kivy runtime.
+- Compact shared navigation and logical typography, dominant live preview,
+  horizontal photo filmstrip and clearer session actions.
+- Compact layer rows, larger artboard, contextual properties and discoverable
+  document settings with existing file/recovery controls retained.
+- Searchable Events with persistent sections and explicit save/use actions.
+- Sessions contact sheet uses real saved outputs and remains read-only.
+- Camera has a real selected-device preview and collapsible connection settings.
+- Existing camera, capture, rendering, storage and loss-prevention systems remain.
+  Physical Sony operation and Developer ID notarization are not claimed.
+
 ## 2.0.1 — consistent operator header
 
 - One global operator header (brand, Capture/Frames/Events/Sessions/Camera,

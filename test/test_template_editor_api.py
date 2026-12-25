@@ -374,7 +374,7 @@ def test_start_screen_background_upload_uses_writable_data_root(tmp_path, monkey
         filename = 'bg.png'
 
         def save(self, path):
-            Path(path).write_bytes(b'synthetic-png')
+            write_solid_png(Path(path))
 
     stored = server._save_start_screen_background_upload(FakeUpload())
 

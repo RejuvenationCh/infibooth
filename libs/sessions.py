@@ -504,7 +504,7 @@ class Session:
 
     # -- capture / output registration ---------------------------------
 
-    def add_capture(self, original, working=None, source=None, take=None):
+    def add_capture(self, original, working=None, source=None, take=None, *, select=False):
         """Record one append-only physical capture; paths may be absolute.
 
         ``source``/``take`` are optional operator-workspace metadata. They are
@@ -518,7 +518,20 @@ class Session:
                 capture['source'] = _validate_capture_source(source)
             if take is not None:
                 capture['take'] = _validate_take(take)
-            self._mutate_and_save(lambda data: data['captures'].append(capture))
+            if any(item['original'] == original_reference for item in self._data['captures']):
+                raise ValueError('Original capture is already registered')
+            selection = self.source_selection
+            if select:
+                if source is None or source > len(selection):
+                    raise ValueError('source selections must be assigned in order')
+                selection[source:source + 1] = [len(self._data['captures'])]
+
+            def register(data):
+                data['captures'].append(capture)
+                if select:
+                    data['source_selection'] = selection
+
+            self._mutate_and_save(register)
 
     def set_source_selection(self, source, capture_index):
         """Point one logical source at an existing physical capture.

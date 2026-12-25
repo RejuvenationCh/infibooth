@@ -338,6 +338,18 @@ def test_binding_available_reports_library_version(binding):
     assert gphoto2_adapter.library_version() == '2.5.34'
 
 
+def test_driver_ability_flags_are_copied_while_handle_is_live(binding, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(binding, 'GP_OPERATION_CAPTURE_IMAGE', 1, raising=False)
+    monkeypatch.setattr(binding, 'GP_OPERATION_CAPTURE_PREVIEW', 8, raising=False)
+    monkeypatch.setattr(binding, 'GP_OPERATION_CONFIG', 16, raising=False)
+    camera = gphoto2_adapter.camera()
+    monkeypatch.setattr(binding.last_camera, 'get_abilities',
+                        lambda: SimpleNamespace(operations=17), raising=False)
+    assert camera.capabilities == {'still': True, 'preview': False, 'config': True}
+    camera.close()
+
+
 def test_auto_camera_initializes_without_explicit_abilities(binding):
     gphoto2_adapter.camera().close()
 

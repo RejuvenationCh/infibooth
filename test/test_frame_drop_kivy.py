@@ -76,11 +76,11 @@ def test_empty_layout_frame_can_save_add_photo_and_replace(window_editor, tmp_pa
 def test_frame_import_button_and_guidance_are_reachable(window_editor):
     screen, _ = window_editor
     buttons = {getattr(widget, 'text', ''): widget for widget in screen.toolbar.children}
-    assert {'Import frame...', 'Add photo area', 'Add text'} <= buttons.keys()
-    buttons['Import frame...'].dispatch('on_release')
+    assert {'Artwork', 'Add photo', 'Text'} <= buttons.keys()
+    buttons['Artwork'].dispatch('on_release')
     picker = screen._overlays[-1]
     assert picker.target == 'frame'
-    assert 'PNG' in screen.import_hint_label.text
+    assert any('PNG' in getattr(widget, 'text', '') for widget in picker.walk())
     picker.close()
 
 

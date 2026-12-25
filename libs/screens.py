@@ -2,7 +2,7 @@ import threading
 import time
 import io
 from xml.sax.saxutils import escape as xml_escape
-import cv2
+from libs.file_utils import FileUtils, cv2
 import numpy as np
 from kivy.clock import Clock
 from kivy.logger import Logger
@@ -152,35 +152,64 @@ class ScreenMgr(ScreenManager):
     EVENT_EDITOR = 'event_editor'
     OPERATOR_WORKSPACE = 'operator_workspace'
 
-    def __init__(self, app, **kwargs):
+    def __init__(self, app, initial_screen=None, **kwargs):
         Logger.info('ScreenMgr: __init__().')
         super(ScreenMgr, self).__init__(**kwargs)
         self.app = app
-        from libs.layout_editor import LayoutEditorScreen
-        from libs.event_editor import EventEditorScreen
-        from libs.operator_workspace import OperatorWorkspaceScreen
-        self.pb_screens = {
-            self.START              : StartScreen(app, name=self.START),
-            self.SELECT_FORMAT      : SelectFormatScreen(app, name=self.SELECT_FORMAT),
-            self.ERROR              : ErrorScreen(app, name=self.ERROR),
-            self.COUNTDOWN          : CountdownScreen(app, name=self.COUNTDOWN),
-            self.CONFIRM_CAPTURE    : ConfirmCaptureScreen(app, name=self.CONFIRM_CAPTURE),
-            self.PROCESSING         : ProcessingScreen(app, name=self.PROCESSING),
-            self.REVIEW             : ReviewScreen(app, name=self.REVIEW),
-            self.SUCCESS            : SuccessScreen(app, name=self.SUCCESS),
-            self.COPYING            : CopyingScreen(app, name=self.COPYING),
-            self.DIAGNOSTIC         : DiagnosticScreen(app, name=self.DIAGNOSTIC),
-            self.LAYOUT_EDITOR      : LayoutEditorScreen(app, name=self.LAYOUT_EDITOR),
-            self.EVENT_EDITOR       : EventEditorScreen(app, name=self.EVENT_EDITOR),
-            self.OPERATOR_WORKSPACE : OperatorWorkspaceScreen(app, name=self.OPERATOR_WORKSPACE),
+        self._screen_factories = {
+            self.START              : lambda: StartScreen(app, name=self.START),
+            self.SELECT_FORMAT      : lambda: SelectFormatScreen(app, name=self.SELECT_FORMAT),
+            self.ERROR              : lambda: ErrorScreen(app, name=self.ERROR),
+            self.COUNTDOWN          : lambda: CountdownScreen(app, name=self.COUNTDOWN),
+            self.CONFIRM_CAPTURE    : lambda: ConfirmCaptureScreen(app, name=self.CONFIRM_CAPTURE),
+            self.PROCESSING         : lambda: ProcessingScreen(app, name=self.PROCESSING),
+            self.REVIEW             : lambda: ReviewScreen(app, name=self.REVIEW),
+            self.SUCCESS            : lambda: SuccessScreen(app, name=self.SUCCESS),
+            self.COPYING            : lambda: CopyingScreen(app, name=self.COPYING),
+            self.DIAGNOSTIC         : lambda: DiagnosticScreen(app, name=self.DIAGNOSTIC),
+            self.LAYOUT_EDITOR      : self._make_layout_editor,
+            self.EVENT_EDITOR       : self._make_event_editor,
+            self.OPERATOR_WORKSPACE : self._make_operator_workspace,
         }
-        for screen in self.pb_screens.values(): self.add_widget(screen)
-
-        self.current = self.START
+        self.pb_screens = {}
+        start_name = initial_screen or self.START
+        self._ensure_screen(start_name)
+        self.current = start_name
         if self.app.FULLSCREEN: Window.fullscreen = True
         Window.bind(on_key_down=self._on_key_down)
         Window.bind(on_key_up=self._on_key_up)
         self._operator_keys_down = set()
+
+    def _make_layout_editor(self):
+        from libs.layout_editor import LayoutEditorScreen
+        return LayoutEditorScreen(self.app, name=self.LAYOUT_EDITOR)
+
+    def _make_event_editor(self):
+        from libs.event_editor import EventEditorScreen
+        screen = EventEditorScreen(self.app, name=self.EVENT_EDITOR)
+        if hasattr(self.app, 'open_layout_from_event_setup'):
+            screen.edit_layout_callback = self.app.open_layout_from_event_setup
+        if hasattr(self.app, 'launch_booth_from_event_setup'):
+            screen.launch_callback = self.app.launch_booth_from_event_setup
+        return screen
+
+    def _make_operator_workspace(self):
+        from libs.operator_workspace import OperatorWorkspaceScreen
+        return OperatorWorkspaceScreen(self.app, name=self.OPERATOR_WORKSPACE)
+
+    def _ensure_screen(self, name):
+        if name not in self.pb_screens and name in self._screen_factories:
+            screen = self._screen_factories[name]()
+            self.pb_screens[name] = screen
+            self.add_widget(screen)
+        return self.pb_screens.get(name)
+
+    def has_screen(self, name):
+        return super(ScreenMgr, self).has_screen(name) or name in self._screen_factories
+
+    def get_screen(self, name):
+        self._ensure_screen(name)
+        return super(ScreenMgr, self).get_screen(name)
 
     def _on_key_up(self, window, keycode, *_args):
         self._operator_keys_down.discard(keycode)

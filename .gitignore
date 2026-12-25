@@ -10,3 +10,23 @@ logs/
 dist/
 packaging/build/
 
+# Generated workstation state and local-only data
+Photos/
+graphify-out/
+.superpowers/
+.env
+.env.*
+!.env.example
+*.dmg
+*.app/
+*.psd
+*.log
+*.tmp
+*.bak
+*.swp
+*.p12
+*.pem
+*.key
+
+# Historical release binaries kept in the canonical project directory
+/Releases/

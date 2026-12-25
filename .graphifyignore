@@ -1,0 +1,8 @@
+DCIM/
+logs/
+dist/
+packaging/build/
+.venv/
+.team/
+.superpowers/
+AGENTS.md

@@ -1,8 +1,23 @@
 import math
 import os
 import tempfile
-import cv2
 import numpy as np
+
+
+class _LazyCV2:
+    """Defer importing OpenCV (~1.3s native load) until first attribute access."""
+
+    _mod = None
+
+    def __getattr__(self, name):
+        mod = self._mod
+        if mod is None:
+            import cv2 as mod
+            self._mod = mod
+        return getattr(mod, name)
+
+
+cv2 = _LazyCV2()
 
 class FileUtils:
     @staticmethod

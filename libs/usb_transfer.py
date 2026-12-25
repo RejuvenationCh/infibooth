@@ -53,8 +53,8 @@ class UsbTransfer:
                 self._process_pending_mounts()
             _previous_devices = current_devices
 
-            # poll every 1 seconds
-            time.sleep(1)
+            # poll every 1 second (interruptible on shutdown)
+            self._stop_event.wait(1)
 
     def handle_mount(self, device: psutil._common.sdiskpart):
         Logger.info("UsbTransfer: handle_mount({})".format(device.device))

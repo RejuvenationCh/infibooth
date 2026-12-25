@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "mode": "operate",
+  "platform": "macos",
+  "source": "User-approved operator mockups, 2026-11-05",
+  "colors": {
+    "chrome": "#1D1E20",
+    "workspace": "#242529",
+    "panel": "#2A2B30",
+    "input": "#32343A",
+    "divider": "#3B3D43",
+    "text": "#F3F4F6",
+    "secondary": "#AEB2BC",
+    "accent": "#92A4FF",
+    "success": "#7DC49C"
+  },
+  "typography": {
+    "body": "Barlow",
+    "strong": "Barlow SemiBold",
+    "bodyPoints": 13
+  },
+  "controls": {
+    "heightPoints": 34,
+    "radiusPoints": 6
+  },
+  "viewports": [
+    [
+      1280,
+      800
+    ],
+    [
+      1024,
+      700
+    ]
+  ]
+}
+

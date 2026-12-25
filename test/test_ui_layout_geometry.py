@@ -77,7 +77,8 @@ def test_sessions_filter_and_inspector_labels_share_baselines(panel_app):
     view = layout(SessionsView(panel_app), (1280, 800))
     Clock.tick()
     assert abs(view.event_label.center_y - view.event_filter.center_y) <= 1
-    assert abs(view.sessions_header.center_y - view.collage_header.center_y) <= 1
+    assert view.preview.header_row.height == 0
+    assert view.preview.top <= view.inspector_date.y
     assert abs(view.inspector_id_label.center_y - view.inspector_id_value.center_y) <= 1
 
 
@@ -96,7 +97,7 @@ def test_editor_has_one_document_title_and_one_action_row(editor_screen):
     labels = [w.text for w in editor_screen.walk()
               if getattr(w, 'text', '').lower() == 'frames']
     assert len(labels) == 1
-    assert editor_screen.pagebar.height == pytest.approx(dp(56))
+    assert editor_screen.pagebar.height == pytest.approx(dp(48))
     assert editor_screen.toolbar.height == pytest.approx(dp(40))
     assert editor_screen.save_use_button.parent is editor_screen.pagebar
     assert editor_screen.global_header.active == 'frames'
@@ -120,7 +121,7 @@ def test_event_toolbar_and_project_cards_share_control_heights(event_screen):
         Clock.tick()
     assert screen.event_pagebar.height == pytest.approx(dp(56))
     assert screen.project_cards
-    assert all(card.height == pytest.approx(dp(96))
+    assert all(card.height == pytest.approx(dp(76))
                for card in screen.project_cards)
     assert abs(screen.save_button.center_y
                - screen.launch_button.center_y) <= 1

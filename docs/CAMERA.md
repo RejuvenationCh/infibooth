@@ -1,9 +1,6 @@
-# Camera support (macOS InfiBooth, branch `macos-photobooth`)
+# Camera support on macOS
 
-Implementation status for the camera foundation described in
-`docs/contracts/IMPLEMENTATION.md` and the camera-foundation plan. Read the
-status matrix at the bottom before claiming camera support: **mock-tested** and
-**physically verified on the Sony ZV-E10** are different things.
+For the current model matrix and setup instructions see [Camera compatibility](CAMERA-COMPATIBILITY.md).
 
 ## Chosen route
 
@@ -44,15 +41,14 @@ status matrix at the bottom before claiming camera support: **mock-tested** and
 6. USB Streaming is a separate ~720p UVC webcam mode; it does not provide
    full-resolution tethered stills and cannot run at the same time as PC Remote.
 
-If macOS's Image Capture/PTP service holds the camera (`Could not claim the USB
-device`), 1.3.8 automatically releases that service, waits through USB
-re-enumeration and retries the configured camera. Disable with
-`[Camera] RECLAIM_PTP_DAEMON = False` only if another app must keep the camera.
+For a busy USB camera, close competing apps and reconnect. The default
+`RECLAIM_PTP_DAEMON = False` leaves macOS services running. Opting in sends
+a termination request to ptpcamerad once and can interrupt other imports.
 
 USB ports are not stable identities on macOS. Leave `[Camera] PORT` blank so the
 configured model is matched automatically; `PORT = 0`, `auto`, `none`, `default`
 and `null` are treated as automatic. If a saved port disappears after a replug,
-restart or PTP reset, 1.3.7 resolves the configured model against the detected
+restart or PTP reset, the booth resolves the configured model against the detected
 camera(s) and never substitutes a different camera or the built-in webcam.
 
 If the camera is not detected, run `tools/camera_check.py` first (below) and
@@ -72,7 +68,7 @@ passes one `CameraSettings` object through startup, reconnect and
 
 | Configured | Behaviour (Darwin) |
 |---|---|
-| `auto`, no model/port/index | Prefer the one tethered gPhoto2 camera for preview **and** capture. If none is detected (or `python-gphoto2` is not installed) use the default AVFoundation webcam. Multiple tethered cameras require `MODEL`/`PORT`; a present-but-busy/failing tethered camera raises an actionable error and never falls back. |
+| `auto`, no model/port/index | Discover a tethered camera. Ambiguous candidates require a selection. If none is usable, choose `opencv` explicitly for a video input. |
 | `auto` + `MODEL`/`PORT` | Select that camera; failures never fall back to the webcam. A blank `PORT` follows the camera when macOS assigns a new USB port after replug. |
 | `gphoto2` (+ optional model/port) | Tethered camera only; no webcam fallback. |
 | `opencv` (+ `OPENCV_INDEX`) | Only this video input. `-1` selects the default input; `OPENCV_INDEX >= 0` is passed to AVFoundation as-is (including `> 2`). |
@@ -164,28 +160,7 @@ preview/capture identity, no webcam fallback, ambiguity/busy errors and
 AVFoundation opening; lifecycle tests use barriers/events (not sleeps) for
 serialization, in-flight close and stale-result rejection.
 
-## Status matrix (honest)
-
-| Item | Status |
-|---|---|
-| python-gphoto2 adapter (discovery/model/port/preview/still/config/close, owned bytes, UTF-8) | Implemented, mock-tested |
-| explicit same-camera selection + no silent webcam fallback + reconnect retention | Implemented, mock-tested |
-| AVFoundation explicit index (incl. > 2), negotiated dims/FPS read-back | Implemented, mock-tested |
-| Sony/Canon/Nikon capability-safe settings; RAW-only JPEG error | Implemented, mock-tested |
-| preview/capture serialization, close safety, stale-result rejection | Implemented, mock-tested |
-| `DeviceUtils.released` / `restart_required` accounting + `CameraReleaseError` (no second owner after a failed close) | Implemented, mock-tested |
-| gPhoto preview-failure health detection (idle unplug surfaced to diagnostics) | Implemented, mock-tested |
-| `tools/camera_check.py` listing/capture/refusal/release | Implemented, mock-tested; gPhoto2 version/candidate discovery smoke-run on this Mac with no camera attached |
-| **Sony ZV-E10 PC Remote preview + camera-produced still from the same camera** | **Unverified — no camera attached** |
-| Actual preview/still dimensions, exposure/focus setting values on the ZV-E10 | **Unverified — no camera attached** |
-| Unplug/replug during preview and during capture on real hardware | **Unverified — no camera attached** |
-| Real AVFoundation built-in/UVC capture and Camera permission prompts | **Unverified — no hardware opened in the test environment** |
-| Linux/Pi hybrid path, Picamera2, SPI LED, hotspot | Code retained; mock/legacy tests only (no Pi hardware) |
-
-Until the physical checks are performed, describe this as "implemented and
-mock-tested; hardware acceptance gate pending", not as verified camera support.
-
-## Physical verification on this Mac (2026-10-30)
+## Historical physical verification on this Mac (2026-10-30)
 
 Sony ZV-E10 (Control), firmware 2.02, PC Remote, macOS 27 arm64: autodetect, explicit open,
 read-only config, live preview (steady-state ~18.6 fps raw 1024x680; app reduced-decode
@@ -194,9 +169,5 @@ close, and a full in-app strip session (3 shots -> 600x1800 render -> session sa
 page/photo/download all HTTP 200, QR shown on review). Two hardware-only defects were found and
 fixed: a SIGSEGV from SWIG selection proxies outliving their parent lists (commit `64c29fe`) and
 an upside-down preview caused by the legacy 180-degree gPhoto rotation (Sony frames are upright;
-rotation now auto-detected per manufacturer). Details, dimensions and remaining checks:
+the current default is upright with optional per-camera rotation). Details, dimensions and remaining checks:
 `docs/reviews/hardware-zve10.md`.
-
-macOS claim note: if opening fails with `Could not claim the USB device (-53)`, quit
-Image Capture/Photos/Sony Imaging Edge and run `killall PTPCamera ptpcamerad` (sudo if needed),
-then reconnect. The booth itself never kills camera processes automatically.

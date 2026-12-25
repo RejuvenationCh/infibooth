@@ -12,17 +12,25 @@ DATA_ROOT = app_paths.data_root()
 # Legacy name kept for importers; resources are the read-only side.
 PROJECT_ROOT = RESOURCE_ROOT
 CONFIG_PATH = app_paths.config_path()
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
 DEFAULT_STARTSCREEN_BACKGROUND_IMAGE = Path('./assets/backgrounds/bg_start.jpeg')
 DEFAULT_STARTSCREEN_TEXT_COLOR = '#FFFFFF'
 DEFAULT_STARTSCREEN_SHOW_TITLE = True
 DEFAULT_STARTSCREEN_SHOW_INSTRUCTIONS = True
 
 class Config:
-    def __init__(self):
+    def __init__(self, config_path=None):
         self.config = configparser.ConfigParser()
-        loaded_files = self.config.read(CONFIG_PATH)
+        if config_path is not None:
+            resolved_path = Path(config_path)
+        elif CONFIG_PATH != _DEFAULT_CONFIG_PATH:
+            resolved_path = Path(CONFIG_PATH)
+        else:
+            dynamic_path = app_paths.config_path()
+            resolved_path = dynamic_path if dynamic_path.is_file() else Path(CONFIG_PATH)
+        loaded_files = self.config.read(resolved_path)
         if not loaded_files:
-            raise FileNotFoundError(f'Cannot load configuration file: {CONFIG_PATH}')
+            raise FileNotFoundError(f'Cannot load configuration file: {resolved_path}')
 
     def _get_value(self, getter_name, sections, option, fallback=None):
         getter = getattr(self.config, getter_name)
@@ -110,7 +118,7 @@ class Config:
 
     def get_reclaim_ptp_daemon(self):
         """Whether the app may release macOS's PTP daemon if it blocks a gPhoto2 camera."""
-        return self._get_boolean(('Camera',), 'RECLAIM_PTP_DAEMON', fallback=True)
+        return self._get_boolean(('Camera',), 'RECLAIM_PTP_DAEMON', fallback=False)
 
     def get_camera_settings(self):
         """Explicit camera selection passed to DeviceUtils on every construction path."""
@@ -129,7 +137,10 @@ class Config:
         if opencv_index < -1:
             raise ValueError('[Camera] OPENCV_INDEX must be -1 or greater')
         return validate_camera_settings(CameraSettings(
-            backend=backend, model=model, port=port, opencv_index=opencv_index))
+            backend=backend, model=model, port=port, opencv_index=opencv_index,
+            capture_only=self._get_boolean(('Camera',), 'CAPTURE_ONLY', fallback=False),
+            preview_rotation=int(self._get_string(('Camera',), 'PREVIEW_ROTATION', fallback='0')),
+            serial=self._get_string(('Camera',), 'SERIAL', fallback='')))
 
     def get_sharing_mode(self):
         mode = self._get_string(('Sharing',), 'MODE', fallback='auto').strip().lower() or 'auto'
@@ -166,12 +177,28 @@ class Config:
             'from_address': self._get_string(('Sharing',), 'EMAIL_FROM', fallback='').strip(),
         }
 
+    def get_framedays_share_url(self):
+        return self._get_string(('Sharing',), 'FRAMEDAYS_SHARE_URL', fallback='').strip() or None
+
+    def get_framed_sync_directory(self):
+        raw = self._get_string(('Sharing',), 'FRAMED_SYNC_DIRECTORY', fallback='').strip()
+        if not raw:
+            return None
+        return str(Path(raw).expanduser().resolve())
+
     def get_public_upload_settings(self):
+        from libs.photo_exports import parse_framedays_share_url
+
+        parsed = parse_framedays_share_url(self.get_framedays_share_url())
+        explicit_url = self._get_string(('Sharing',), 'PUBLIC_UPLOAD_URL', fallback='').strip() or None
         return {
-            'upload_url': self._get_string(('Sharing',), 'PUBLIC_UPLOAD_URL', fallback='').strip() or None,
+            'upload_url': explicit_url or (parsed['upload_url'] if parsed else None),
             'token_env': self._get_string(
                 ('Sharing',), 'PUBLIC_UPLOAD_TOKEN_ENV', fallback='PHOTOBOOTH_UPLOAD_TOKEN'
             ).strip(),
+            'max_edge': max(0, self._get_int(('Sharing',), 'PUBLIC_UPLOAD_MAX_EDGE', fallback=1800)),
+            'share_token': parsed['share_token'] if parsed else None,
+            'folder': parsed['folder'] if parsed else None,
         }
 
     def get_events_directory(self):

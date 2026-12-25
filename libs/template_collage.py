@@ -1,5 +1,4 @@
 import os
-import cv2
 import json
 import base64
 import tempfile
@@ -8,7 +7,7 @@ from kivy.logger import Logger
 
 from libs import layout_document
 from libs import layout_schema
-from libs.file_utils import FileUtils
+from libs.file_utils import FileUtils, cv2
 
 
 class TemplateCollage:
@@ -224,7 +223,7 @@ class TemplateCollage:
         """Return True when printing needs the generated _print collage."""
         return self._duplicate_horizontal or self._duplicate_vertical
     
-    def _load_image(self, image_data, imread_flags=cv2.IMREAD_UNCHANGED, cache_key=None):
+    def _load_image(self, image_data, imread_flags=None, cache_key=None):
         """
         Load an image from either base64 data or file path with caching.
         
@@ -236,6 +235,8 @@ class TemplateCollage:
         Returns:
             Loaded image as numpy array, or None if loading failed
         """
+        if imread_flags is None:
+            imread_flags = cv2.IMREAD_UNCHANGED
         if not image_data:
             return None
         
@@ -305,15 +306,16 @@ class TemplateCollage:
         collage = self.assemble(image_paths)
         collage = FileUtils.resize(collage)
         
-        # Dump to temp file
-        _, tmp_output = tempfile.mkstemp(suffix='.jpg')
+        # Dump to temp file (close the OS fd immediately to avoid leaking descriptors)
+        fd, tmp_output = tempfile.mkstemp(suffix='.jpg')
+        os.close(fd)
         FileUtils.write_image(tmp_output, collage)
         
         # Cache the result
         self._preview_cache = tmp_output
         return tmp_output
     
-    def assemble(self, image_paths, output_path=None, for_print=False):
+    def assemble(self, image_paths, output_path=None, for_print=False, *, strict=False):
         """
         Assemble photos into a collage based on the template.
         Simple approach: create canvas, apply background, paste photos (clipping if needed), apply foreground.
@@ -331,15 +333,31 @@ class TemplateCollage:
         Logger.info(f'TemplateCollage: assemble({len(image_paths)} images)')
         image_paths = list(image_paths or [])
 
+        if for_print:
+            from libs.layer_renderer import MAX_PAGE_PIXELS
+            copies = (1 + int(self._duplicate_horizontal)) * (1 + int(self._duplicate_vertical))
+            if self._page_width * self._page_height * copies > MAX_PAGE_PIXELS:
+                raise ValueError('Print duplication exceeds the page pixel budget')
         if self._is_v3:
-            return self._assemble_v3(image_paths, output_path=output_path, for_print=for_print)
+            return self._assemble_v3(image_paths, output_path=output_path, for_print=for_print, strict=strict)
 
+        if strict:
+            from libs.layer_renderer import MAX_PAGE_PIXELS, check_image_size
+            from PIL import Image
+            if not self._photos or self._page_width * self._page_height > MAX_PAGE_PIXELS:
+                raise ValueError('Missing photo slots or page exceeds the pixel budget')
+            for path in image_paths:
+                with Image.open(path) as image:
+                    check_image_size(image)
+                    image.load()
         # Step 1: Create canvas with white background
         canvas = np.full((self._page_height, self._page_width, 3), 255, dtype=np.uint8)
         
         # Step 2: Apply background image if specified (resize to exact canvas size)
         if self._background:
             bg = self._load_image(self._background, cv2.IMREAD_COLOR, cache_key='background')
+            if strict and bg is None:
+                raise ValueError('Background artwork is unreadable')
             if bg is not None:
                 bg = cv2.resize(bg, (self._page_width, self._page_height), interpolation=cv2.INTER_AREA)
                 canvas = bg
@@ -353,6 +371,8 @@ class TemplateCollage:
             if not isinstance(source, int) or isinstance(source, bool) or source < 0:
                 source = index
             if source >= len(image_paths):
+                if strict:
+                    raise ValueError(f'Missing capture {source}')
                 Logger.warning(
                     f'TemplateCollage: slot {index} references capture {source} but only '
                     f'{len(image_paths)} image(s) were provided'
@@ -364,6 +384,8 @@ class TemplateCollage:
                 loaded_images[image_path] = cv2.imread(image_path, cv2.IMREAD_COLOR)
             img = loaded_images[image_path]
             if img is None:
+                if strict:
+                    raise ValueError(f'Cannot decode capture {source}')
                 Logger.warning(f'Could not load image: {image_path}')
                 continue
             
@@ -372,6 +394,9 @@ class TemplateCollage:
             y = int(photo_spec['y'])
             width = int(photo_spec['width'])
             height = int(photo_spec['height'])
+            if strict and (x >= self._page_width or y >= self._page_height or width <= 0
+                           or height <= 0 or x < 0 or y < 0 or width * height > MAX_PAGE_PIXELS):
+                raise ValueError(f'Invalid photo geometry for slot {index}')
             if width <= 0 or height <= 0 or x < 0 or y < 0:
                 Logger.warning(f'TemplateCollage: slot {index} has invalid geometry: {photo_spec}')
                 continue
@@ -397,6 +422,8 @@ class TemplateCollage:
         # Step 4: Apply foreground overlay if specified (resize to exact canvas size)
         if self._foreground:
             overlay, alpha = self._get_foreground_overlay()
+            if strict and overlay is None:
+                raise ValueError('Foreground artwork is unreadable')
             if overlay is not None:
                 canvas = self._apply_overlay(canvas, overlay, alpha)
         
@@ -423,7 +450,7 @@ class TemplateCollage:
         
         return canvas
 
-    def _assemble_v3(self, image_paths, output_path=None, for_print=False):
+    def _assemble_v3(self, image_paths, output_path=None, for_print=False, *, strict=False):
         """Render a layered v3 document through the shared layer renderer.
 
         Contract (docs/contracts/LAYOUT-V3.md section 2): the proof/preview and
@@ -435,6 +462,8 @@ class TemplateCollage:
 
         canvas = render_document(self._document, image_paths)
         self._last_render_warnings = last_render_warnings()
+        if strict and self._last_render_warnings:
+            raise ValueError(self._last_render_warnings[0])
         for warning in self._last_render_warnings:
             Logger.warning(f'TemplateCollage: {warning}')
 

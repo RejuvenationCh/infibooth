@@ -26,6 +26,12 @@ TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{16,64}$')
 _ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
+def sharing_allowed(session):
+    """The frozen event policy follows the session even after switching events."""
+    snapshot = getattr(session, 'event_snapshot', None) or {}
+    return (snapshot.get('settings') or {}).get('share_enabled', True) is True
+
+
 def is_valid_token(token: object) -> bool:
     return isinstance(token, str) and bool(TOKEN_PATTERN.fullmatch(token))
 
@@ -150,6 +156,18 @@ class GuestAccessStore:
 
     # -- public API ---------------------------------------------------------
 
+    PRUNE_GRACE_SECONDS = 7 * 86400
+
+    def _pruned_tokens(self, now: datetime) -> dict:
+        cutoff = now - timedelta(seconds=self.PRUNE_GRACE_SECONDS)
+        kept = {}
+        for tok, rec in self._tokens.items():
+            if not rec.get('revoked') and _parse_iso(rec['expires_at']) > cutoff:
+                kept[tok] = rec
+            elif rec.get('revoked') and _parse_iso(rec.get('expires_at') or rec['created_at']) > cutoff:
+                kept[tok] = rec
+        return kept
+
     def create(self, session_id: str, event_id: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> str:
         """Issue a new opaque token for a session and persist it atomically."""
         session_id = _validate_id(session_id, 'session_id')
@@ -161,7 +179,7 @@ class GuestAccessStore:
             while token in self._tokens:
                 token = secrets.token_urlsafe(TOKEN_BYTES)
             now = _as_utc(self._clock())
-            tokens = copy.deepcopy(self._tokens)
+            tokens = self._pruned_tokens(now)
             tokens[token] = {
                 'session_id': session_id,
                 'event_id': event_id,
@@ -211,8 +229,8 @@ class GuestAccessStore:
             record = self._record(token)
             if record is None or record['revoked']:
                 return
-            tokens = copy.deepcopy(self._tokens)
-            tokens[token]['revoked'] = True
+            tokens = dict(self._tokens)
+            tokens[token] = dict(record, revoked=True)
             self._save(tokens)
             self._tokens = tokens
 

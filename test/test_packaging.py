@@ -98,7 +98,7 @@ def test_requirements_packaging_pins_verified_versions():
 def test_version_is_single_sourced_semver_and_build_id_env_wins(monkeypatch):
     assert re.fullmatch(r'\d+\.\d+\.\d+', version.APP_VERSION), version.APP_VERSION
     # The runtime imports this same single-source value.
-    assert version.APP_VERSION == '2.0.1', version.APP_VERSION
+    assert version.APP_VERSION == '2.1.2', version.APP_VERSION
     error = ''
     monkeypatch.setenv(version.BUILD_ID_ENV, 'test-build-123')
     try:
@@ -154,11 +154,10 @@ def test_spec_is_a_windowed_arm64_bundle_with_new_modules():
 
 
 def test_packaging_targets_operator_workspace_130():
-    assert version.APP_VERSION == '2.0.1'
+    assert version.APP_VERSION == '2.1.2'
     spec = SPEC.read_text()
     operator_modules = (
         'libs.operator_workspace',
-        'libs.operator_capture_screen',
         'libs.operator_capture',
         'libs.operator_session',
         'libs.operator_views',
@@ -188,7 +187,7 @@ def test_packaging_targets_operator_workspace_130():
 def test_spec_bundles_gphoto2_native_libraries_when_available():
     text = SPEC.read_text()
     assert "import gphoto2" in text
-    assert "includes=['libgphoto2/locale/**']" in text
+    assert "libgphoto2/locale" not in text
     for driver_dir in ('libgphoto2/camlibs', 'libgphoto2/iolibs', 'libgphoto2/vusb'):
         assert driver_dir in text, f'spec must bundle the {driver_dir} drivers'
 
@@ -267,7 +266,7 @@ def test_bundled_config_has_no_private_paths_or_secrets():
     assert '/Users/' not in config_text and '/home/' not in config_text
     # Only env-var *names* may be configured for secrets, never values.
     assert not re.search(r'^(SMTP_PASSWORD|PUBLIC_UPLOAD_TOKEN|.*_SECRET)\s*=\s*\S', config_text, re.M)
-    assert not re.search(r'^ADMIN_PASSWORD\s*=\s*(?!admin\s*$)\S', config_text, re.M)
+    assert not re.search(r'^ADMIN_PASSWORD[ \t]*=[ \t]*\S', config_text, re.M)
 
 
 def _repo_dcim_digests(limit=200):
@@ -293,7 +292,7 @@ def test_release_metadata_is_traceable():
     assert data['machine'] == 'arm64'
     assert data['pyinstaller_version']
     assert data['build_time_utc']
-    for dependency in ('kivy', 'numpy', 'opencv-contrib-python'):
+    for dependency in ('kivy', 'numpy', 'opencv-python-headless'):
         assert dependency in data['dependency_versions'], dependency
 
 

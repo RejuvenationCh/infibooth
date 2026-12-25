@@ -229,6 +229,51 @@ def load_frozen_layout(session):
     return document
 
 
+def interrupted_sessions(store):
+    """Inventory unfinished sessions without promoting unregistered files."""
+    from PIL import Image
+    from libs.layer_renderer import check_image_size
+
+    records = {}
+    for manifest in store.root.glob('*/sessions/*/session.json'):
+        try:
+            session = store.get(manifest.parents[2].name, manifest.parent.name)
+        except (ValueError, OSError) as exc:
+            logger.warning('Unreadable session %s: %s', manifest.parent.name, exc)
+            continue
+        if session.status != 'active':
+            continue
+        captures = session.data['captures']
+        registered = {entry[key] for entry in captures for key in ('original', 'working')
+                      if entry.get(key)}
+        registered.update(entry['path'] for entry in session.data['outputs'])
+        files = [path for folder in ('originals', 'working', 'outputs')
+                 for path in (session.directory / folder).glob('*') if path.is_file()]
+        extra = sorted(str(path.relative_to(session.directory)) for path in files
+                       if str(path.relative_to(session.directory)) not in registered)
+        serial = max([len(captures)] + [int(path.stem) + 1 for path in files
+                                        if path.stem.isdecimal()])
+        record = dict(session=session, status='incomplete', serial=serial, unregistered=extra)
+        records[session.id] = record
+        try:
+            required = layout_document.capture_count(load_frozen_layout(session))
+            if not required or len(session.source_selection) > required:
+                raise FrozenLayoutError('Invalid selection count')
+            for capture in captures:
+                if not session.resolve(capture['original']).is_file():
+                    raise FrozenLayoutError('Missing original')
+            for path in session.selection_paths():
+                with Image.open(path) as image:
+                    check_image_size(image)
+                    image.load()
+            record['status'] = 'finalizable' if len(session.source_selection) == required else 'resumable'
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            record['error'] = str(exc)
+        logger.warning('Interrupted session %s: %s, unregistered files: %s',
+                       session.id, record['status'], extra)
+    return records
+
+
 def render_frozen_collage(session, output_path, for_print=True):
     """Render the frozen layout with the session's current selection.
 
@@ -257,12 +302,24 @@ def render_frozen_collage(session, output_path, for_print=True):
     # Lazy import keeps the pure freeze/validation path free of Kivy/OpenCV.
     from libs.template_collage import TemplateCollage
 
+    from PIL import Image
+    from libs.layer_renderer import check_image_size
+
+    load_frozen_layout(session)
     collage = TemplateCollage(str(layout_path))
-    collage.assemble(
-        selection_paths,
-        output_path=str(output),
-        for_print=bool(for_print),
-    )
+    try:
+        for path in selection_paths:
+            with Image.open(path) as image:
+                check_image_size(image)
+                image.load()
+        collage.assemble(selection_paths, output_path=str(output),
+                         for_print=bool(for_print), strict=True)
+        with Image.open(output) as image:
+            image.load()
+            if image.size != (collage._page_width, collage._page_height):
+                raise ValueError('unexpected output dimensions')
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise FrozenLayoutError(f'Cannot render selected capture or layout: {exc}') from exc
     if not output.is_file():
         raise FrozenLayoutError('Collage renderer did not produce an output file')
     return output
