@@ -95,6 +95,7 @@ struct StudioRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .ignoresSafeArea(.all, edges: .top)
         .background(Color(studioHex: p.bgApp))
         .foregroundStyle(Color(studioHex: p.text))
     }
@@ -105,9 +106,6 @@ struct StudioRootView: View {
         ZStack {
             // Left + Right edge controls
             HStack(spacing: 8) {
-                // Clearance for macOS window traffic lights
-                Spacer().frame(width: 68)
-
                 if state.hasEnteredEvent || state.activeTab == .settings {
                     Button {
                         state.returnToEventLauncher()
@@ -136,6 +134,7 @@ struct StudioRootView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .allowsHitTesting(false)
                 }
 
                 Spacer(minLength: 12)
@@ -193,7 +192,8 @@ struct StudioRootView: View {
                     .accessibilityLabel("Settings")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 80)
+            .padding(.trailing, 12)
 
             // Dead-center workspace tabs
             if state.hasEnteredEvent {
@@ -222,8 +222,14 @@ struct StudioRootView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
             }
         }
-        .frame(height: 46)
-        .background(Color(studioHex: p.bgPanel))
+        .padding(.vertical, 4)
+        .frame(minHeight: 38)
+        .background {
+            ZStack {
+                Color(studioHex: p.bgPanel)
+                WindowTitlebarGestureView()
+            }
+        }
     }
 
     private func switchTab(_ tab: StudioTab) {
@@ -233,6 +239,38 @@ struct StudioRootView: View {
             withAnimation(.snappy(duration: 0.16)) {
                 state.activeTab = tab
             }
+        }
+    }
+}
+
+private struct WindowTitlebarGestureView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        TitlebarHitView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class TitlebarHitView: NSView {
+        private var lastMouseDownEvent: NSEvent?
+
+        override func mouseDown(with event: NSEvent) {
+            lastMouseDownEvent = event
+            guard let window else { return }
+            if event.clickCount == 2 {
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+                switch action {
+                case "Minimize":
+                    window.miniaturize(nil)
+                case "None":
+                    break
+                default:
+                    window.zoom(nil)
+                }
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            window?.performDrag(with: lastMouseDownEvent ?? event)
         }
     }
 }
