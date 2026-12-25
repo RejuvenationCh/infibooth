@@ -24,7 +24,18 @@ if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/InfiBooth.icns"
 fi
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+OAUTH_PLIST_KEYS=""
+if [[ -f "$SCRIPT_DIR/.oauth.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$SCRIPT_DIR/.oauth.env"
+  if [[ -n "${INFIBOOTH_GOOGLE_CLIENT_ID:-}" ]]; then
+    OAUTH_PLIST_KEYS="  <key>InfiBoothGoogleClientID</key><string>${INFIBOOTH_GOOGLE_CLIENT_ID}</string>
+  <key>InfiBoothGoogleClientSecret</key><string>${INFIBOOTH_GOOGLE_CLIENT_SECRET:-}</string>"
+    echo "[INFO] Bundling Google OAuth client from .oauth.env"
+  fi
+fi
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -40,6 +51,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>InfiBooth uses the camera for live preview and photo capture.</string>
+${OAUTH_PLIST_KEYS}
 </dict>
 </plist>
 PLIST

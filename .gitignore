@@ -10,6 +10,7 @@ logs/
 dist/
 macos-swift/.build/
 macos-swift/dist/
+macos-swift/.oauth.env
 packaging/build/
 
 # Generated workstation state and local-only data

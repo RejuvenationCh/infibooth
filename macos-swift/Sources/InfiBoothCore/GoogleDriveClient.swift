@@ -97,13 +97,23 @@ public struct GoogleDriveClient: Sendable {
         !loadAccounts().isEmpty || FileManager.default.fileExists(atPath: tokensURL.path)
     }
 
-    // MARK: - Persistence (Per-App Isolated)
+    // MARK: - Persistence (Per-App Isolated + Optional Bundled Build-Time Client)
     public func loadOAuthClient() -> DriveOAuthClientConfig {
-        guard let data = try? Data(contentsOf: oauthClientURL),
-              let cfg = try? DriveOAuthClientConfig.parse(data: data) else {
-            return DriveOAuthClientConfig()
+        if let data = try? Data(contentsOf: oauthClientURL),
+           let cfg = try? DriveOAuthClientConfig.parse(data: data),
+           cfg.isValid {
+            return cfg
         }
-        return cfg
+        if let info = Bundle.main.infoDictionary,
+           let cid = info["InfiBoothGoogleClientID"] as? String,
+           !cid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let csec = (info["InfiBoothGoogleClientSecret"] as? String) ?? ""
+            return DriveOAuthClientConfig(
+                clientID: cid.trimmingCharacters(in: .whitespacesAndNewlines),
+                clientSecret: csec.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        return DriveOAuthClientConfig()
     }
 
     public func saveOAuthClient(_ config: DriveOAuthClientConfig) throws {
@@ -173,7 +183,7 @@ public struct GoogleDriveClient: Sendable {
             URLQueryItem(name: "client_id", value: client.clientID),
             URLQueryItem(name: "redirect_uri", value: redirectURI),
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "scope", value: "https://www.googleapis.com/auth/drive"),
+            URLQueryItem(name: "scope", value: "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"),
             URLQueryItem(name: "access_type", value: "offline"),
             URLQueryItem(name: "prompt", value: "consent select_account"),
             URLQueryItem(name: "code_challenge", value: challenge),
@@ -184,7 +194,7 @@ public struct GoogleDriveClient: Sendable {
             throw NSError(domain: "InfiBooth.Drive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Could not build Google auth URL."])
         }
 
-        await MainActor.run {
+        _ = await MainActor.run {
             NSWorkspace.shared.open(authURL)
         }
 
@@ -235,13 +245,12 @@ public struct GoogleDriveClient: Sendable {
     }
 
     private func fetchUserProfile(accessToken: String) async throws -> (email: String, displayName: String) {
-        var req = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)")!)
+        var req = URLRequest(url: URL(string: "https://www.googleapis.com/oauth2/v2/userinfo")!)
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         let (data, _) = try await URLSession.shared.data(for: req)
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let user = json["user"] as? [String: Any],
-           let email = user["emailAddress"] as? String, !email.isEmpty {
-            let name = (user["displayName"] as? String) ?? email
+           let email = json["email"] as? String, !email.isEmpty {
+            let name = (json["name"] as? String) ?? email
             return (email, name)
         }
         return ("google-account-\(Int(Date().timeIntervalSince1970))", "Google Drive Account")
@@ -357,6 +366,22 @@ public struct GoogleDriveClient: Sendable {
             throw NSError(domain: "InfiBooth.Drive", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not create folder \"\(name)\"."])
         }
         return DriveFolderItem(id: id, name: (json["name"] as? String) ?? name)
+    }
+
+    /// Creates (or reuses) `InfiBooth / <Event Name>` inside the user's Drive and shares it publicly for Guest QR scanning.
+    public func createEventFolder(eventName: String, makePublic: Bool = true, accountID: String? = nil) async throws -> DriveFolderItem {
+        let root = try await ensureSubfolder(named: "InfiBooth", inParentID: "root", accountID: accountID)
+        let folder = try await ensureSubfolder(named: eventName.isEmpty ? "Event" : eventName, inParentID: root.id, accountID: accountID)
+        if makePublic {
+            let token = try await validAccessToken(for: accountID)
+            var permReq = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(folder.id)/permissions?supportsAllDrives=true")!)
+            permReq.httpMethod = "POST"
+            permReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            permReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            permReq.httpBody = try JSONSerialization.data(withJSONObject: ["role": "reader", "type": "anyone"])
+            _ = try? await URLSession.shared.data(for: permReq)
+        }
+        return folder
     }
 
     // MARK: - Multipart Upload

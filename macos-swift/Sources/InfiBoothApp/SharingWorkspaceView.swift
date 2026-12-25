@@ -109,9 +109,34 @@ struct SharingWorkspaceView: View {
 
                     HStack(spacing: 8) {
                         Button {
+                            let evName = state.activeEvent?.name ?? "InfiBooth Event"
+                            let accID = state.activeDriveAccount?.id
+                            let makePub = state.driveMakePublic
+                            let driveClient = state.drive
+                            state.driveUploadStatus = "Creating Drive folder \"InfiBooth/\(evName)\"…"
+                            Task {
+                                do {
+                                    let folder = try await driveClient.createEventFolder(
+                                        eventName: evName,
+                                        makePublic: makePub,
+                                        accountID: accID
+                                    )
+                                    state.driveFolderInput = "https://drive.google.com/drive/folders/\(folder.id)"
+                                    state.driveUploadStatus = "Ready: InfiBooth/\(folder.name)"
+                                } catch {
+                                    state.driveUploadStatus = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            Label("Create Event Folder", systemImage: "folder.badge.plus")
+                        }
+                        .studioButton(p, variant: .primary, compact: true)
+                        .disabled(!state.drive.isConfigured)
+
+                        Button {
                             showFolderBrowser = true
                         } label: {
-                            Label("Browse Drive Folders", systemImage: "folder.badge.person.crop")
+                            Label("Browse Folders", systemImage: "folder")
                         }
                         .studioButton(p, variant: .secondary, compact: true)
                         .disabled(!state.drive.isConfigured)
