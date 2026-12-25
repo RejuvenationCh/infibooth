@@ -1,7 +1,7 @@
 """Real-browser check for the PhotoBooth/InfiBooth template editor.
 
-Runs the production editor JavaScript in installed Google Chrome (Playwright
-``channel='chrome'`` headless) against a disposable real ``WebServer`` on
+Runs the production editor JavaScript in headless Google Chrome or Playwright's
+Chromium shell against a disposable real ``WebServer`` on
 127.0.0.1 with temporary templates/save directories and an admin session.
 
 This exists to prove audit findings 3 and 4 (source coherence after normal slot
@@ -158,7 +158,8 @@ class EditorBrowserCheck:
 
         self.playwright = sync_playwright().start()
         try:
-            self.browser = self.playwright.chromium.launch(channel='chrome', headless=True)
+            channel = None if os.environ.get('PHOTOBOOTH_USE_BUNDLED_CHROMIUM') == '1' else 'chrome'
+            self.browser = self.playwright.chromium.launch(channel=channel, headless=True)
         except Exception:
             self.playwright.stop()
             self.server.stop()
@@ -461,13 +462,13 @@ def main():
         check = EditorBrowserCheck()
     except Exception:
         print('BROWSER CHECK UNAVAILABLE: could not prepare the disposable server/browser')
-        traceback.print_exc()
+        traceback.print_exc(file=sys.__stderr__)
         return 2
     try:
         return check.run()
     except Exception:
-        print('BROWSER CHECK UNAVAILABLE: Chrome/Playwright could not drive the editor')
-        traceback.print_exc()
+        print('BROWSER CHECK UNAVAILABLE: Playwright could not drive the editor')
+        traceback.print_exc(file=sys.__stderr__)
         return 2
 
 

@@ -1,7 +1,7 @@
 """Optional real-browser checks for the template editor (audit findings 3-4).
 
 Skipped unless ``PHOTOBOOTH_BROWSER_TESTS=1``. Requires Playwright in the
-project venv plus installed Google Chrome; the check runs a disposable
+project venv plus Google Chrome or Playwright Chromium. The check runs a disposable
 WebServer on loopback with temporary directories and never touches real
 templates, photos, camera or network services.
 
@@ -21,11 +21,11 @@ BROWSER_ENABLED = os.environ.get('PHOTOBOOTH_BROWSER_TESTS') == '1'
 
 pytestmark = pytest.mark.skipif(
     not BROWSER_ENABLED,
-    reason='set PHOTOBOOTH_BROWSER_TESTS=1 and install Playwright to run real Chrome editor checks',
+    reason='set PHOTOBOOTH_BROWSER_TESTS=1 and install Playwright to run browser editor checks',
 )
 
 
-def test_editor_flows_in_real_chrome():
+def test_editor_flows_in_real_browser():
     result = subprocess.run(
         [sys.executable, str(PROJECT_ROOT / 'tools' / 'browser_editor_check.py')],
         cwd=str(PROJECT_ROOT),

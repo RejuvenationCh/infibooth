@@ -48,7 +48,9 @@ The GUI run needs a macOS display, Chrome and Playwright. The default suite
 keeps manual hardware scripts out of collection. The macOS CI workflow
 uses separate jobs. Hosted macOS uses Kivy's WindowBase and mock OpenGL
 because its SDL2 display cannot create a native OpenGL pixel format.
-The GUI job exercises widget layout, event dispatch and Chrome. Run the
+The GUI job exercises widget layout, event dispatch and Playwright Chromium.
+For the same browser locally, run `python -m playwright install chromium --only-shell`
+and set `PHOTOBOOTH_USE_BUNDLED_CHROMIUM=1` for the test command. Run the
 native window checks on a Mac with a display before release.
 
 For packaging, see [Packaging](PACKAGING.md). Run physical checks separately
