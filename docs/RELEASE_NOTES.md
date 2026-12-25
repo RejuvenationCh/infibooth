@@ -1,5 +1,12 @@
 # InfiBooth release / installation notes
 
+## 2.2.0: Studio Stone UI overhaul, customizable dockable workspace & Google Drive
+
+- Replaced the legacy dark shell with four 60/30/10 studio palettes (Studio Stone default, Archival Print, Darkroom Olive, Smoked Graphite) plus custom accent picker in Customize.
+- Added Premiere-style drag-to-swap and resizable dock panels across Capture, Sessions, and Camera, plus a Photoshop-style vector tool rail and floating frosted canvas HUD in Frames.
+- Switched app typography to static Plus Jakarta Sans and removed condensed fonts.
+- Added direct Google Drive v3 REST delivery, instant paginated Sessions loading, plain-English camera backend guidance, and removed the unused embedded Flask WebUI.
+
 ## 2026-12-24 local reliability candidate
 
 InfiBooth 2.1.2 arm64, build `v2.0.1-14-g6ba2717`, source
