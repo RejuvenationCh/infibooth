@@ -2388,27 +2388,42 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.inspector_container.bind(
             minimum_height=self.inspector_container.setter('height'))
         self.right_grid.add_widget(self.inspector_container)
-        self.right_grid.add_widget(_kicker('ARRANGE', height=dp(20)))
-        align_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(4))
-        for text, edge in (('L', 'left'), ('C', 'center'), ('R', 'right'),
-                           ('T', 'top'), ('M', 'middle'), ('B', 'bottom')):
-            align_row.add_widget(_make_button(
+        self.right_grid.add_widget(_kicker('ALIGN & SPACE', height=dp(20)))
+        self.right_grid.add_widget(_label(
+            'Align selected layer to canvas:', height=dp(18),
+            font_size=sp(11), color=FAINT_COLOR, font=ui_v2.FONT_BODY))
+        align_h_row = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(5))
+        for text, edge in (('Left', 'left'), ('Center', 'center'), ('Right', 'right')):
+            btn = _make_button(
                 text, lambda _b, e=edge: self.on_align(e),
-                width=dp(36), height=dp(30), font_size=sp(11.5),
+                width=dp(72), height=dp(30), font_size=sp(11.5),
                 font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
-                line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
-        self.right_grid.add_widget(align_row)
-        dist_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(6))
-        dist_row.add_widget(_make_button(
-            'Space H', lambda *_: self.on_distribute('horizontal'),
-            width=dp(88), height=dp(30), font_size=sp(11.5),
-            font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
-            line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
-        dist_row.add_widget(_make_button(
-            'Space V', lambda *_: self.on_distribute('vertical'),
-            width=dp(88), height=dp(30), font_size=sp(11.5),
-            font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
-            line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
+                line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
+            btn.size_hint_x = 1
+            align_h_row.add_widget(btn)
+        self.right_grid.add_widget(align_h_row)
+        align_v_row = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(5))
+        for text, edge in (('Top', 'top'), ('Middle', 'middle'), ('Bottom', 'bottom')):
+            btn = _make_button(
+                text, lambda _b, e=edge: self.on_align(e),
+                width=dp(72), height=dp(30), font_size=sp(11.5),
+                font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
+                line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
+            btn.size_hint_x = 1
+            align_v_row.add_widget(btn)
+        self.right_grid.add_widget(align_v_row)
+        self.right_grid.add_widget(_label(
+            'Even spacing (select 3+ layers):', height=dp(18),
+            font_size=sp(11), color=FAINT_COLOR, font=ui_v2.FONT_BODY))
+        dist_row = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(6))
+        for text, axis in (('Space across', 'horizontal'), ('Space down', 'vertical')):
+            btn = _make_button(
+                text, lambda _b, a=axis: self.on_distribute(a),
+                width=dp(110), height=dp(30), font_size=sp(11.5),
+                font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
+                line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
+            btn.size_hint_x = 1
+            dist_row.add_widget(btn)
         self.right_grid.add_widget(dist_row)
         # Status lives inside the scroll so it can never be cut off below the
         # window; it remains reachable at the end of the inspector.
@@ -4174,7 +4189,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         _set_toggle_style(self.dup_v_button,
                           bool(options.get('duplicate_vertical')))
         self.peek_button.text = (
-            'Peek On' if not summary['foreground_visible'] else 'FG Peek')
+            'Overlay Hidden' if not summary['foreground_visible'] else 'Overlay')
         _set_toggle_style(self.peek_button,
                           not summary['foreground_visible'])
 
