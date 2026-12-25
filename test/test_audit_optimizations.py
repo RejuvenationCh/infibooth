@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_PYTHONPATH = os.pathsep.join(filter(None, (str(PROJECT_ROOT), os.environ.get('PYTHONPATH'))))
 
 
 def test_photoboothapp_import_respects_kivy_no_filelog_and_avoids_kivy_orphan(tmp_path):
@@ -15,7 +16,7 @@ def test_photoboothapp_import_respects_kivy_no_filelog_and_avoids_kivy_orphan(tm
     env_no_log['KIVY_NO_FILELOG'] = '1'
     env_no_log['KIVY_NO_CONSOLELOG'] = '1'
     env_no_log['KIVY_NO_ARGS'] = '1'
-    env_no_log['PYTHONPATH'] = str(PROJECT_ROOT)
+    env_no_log['PYTHONPATH'] = PROJECT_PYTHONPATH
 
     res = subprocess.run(
         [sys.executable, '-c', 'import photoboothapp'],
@@ -203,7 +204,7 @@ def test_template_collage_get_preview_closes_mkstemp_fd(tmp_path, monkeypatch):
 def test_gphoto2_facade_defers_native_binding_import():
     """Importing libs.gphoto2 must not eagerly import the native gphoto2 binding."""
     env = os.environ.copy()
-    env['PYTHONPATH'] = str(PROJECT_ROOT)
+    env['PYTHONPATH'] = PROJECT_PYTHONPATH
     code = "import sys, libs.gphoto2; assert 'gphoto2' not in sys.modules, 'gphoto2 imported eagerly'"
     res = subprocess.run(
         [sys.executable, '-c', code],
@@ -217,7 +218,7 @@ def test_gphoto2_facade_defers_native_binding_import():
 def test_photoboothapp_import_does_not_eagerly_import_flask():
     """Importing photoboothapp must defer Flask/WebServer import until server startup."""
     env = os.environ.copy()
-    env['PYTHONPATH'] = str(PROJECT_ROOT)
+    env['PYTHONPATH'] = PROJECT_PYTHONPATH
     env['KIVY_NO_FILELOG'] = '1'
     env['KIVY_NO_CONSOLELOG'] = '1'
     env['KIVY_NO_ARGS'] = '1'
@@ -367,7 +368,7 @@ def test_layout_editor_undo_shares_immutable_assets(tmp_path):
 def test_photoboothapp_import_does_not_eagerly_import_cv2():
     """Importing photoboothapp must defer cv2 (~1.3s native load) until camera or render use."""
     env = os.environ.copy()
-    env['PYTHONPATH'] = str(PROJECT_ROOT)
+    env['PYTHONPATH'] = PROJECT_PYTHONPATH
     env['KIVY_NO_FILELOG'] = '1'
     env['KIVY_NO_CONSOLELOG'] = '1'
     env['KIVY_NO_ARGS'] = '1'

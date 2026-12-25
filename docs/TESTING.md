@@ -46,7 +46,10 @@ PHOTOBOOTH_KIVY_WIDGET_TESTS=1 PHOTOBOOTH_BROWSER_TESTS=1 python -m pytest -rs
 
 The GUI run needs a macOS display, Chrome and Playwright. The default suite
 keeps manual hardware scripts out of collection. The macOS CI workflow
-uses separate jobs. Hosted execution remains pending.
+uses separate jobs. Hosted macOS uses Kivy's WindowBase and mock OpenGL
+because its SDL2 display cannot create a native OpenGL pixel format.
+The GUI job exercises widget layout, event dispatch and Chrome. Run the
+native window checks on a Mac with a display before release.
 
 For packaging, see [Packaging](PACKAGING.md). Run physical checks separately
 using the [production checklist](PRODUCTION-CHECKLIST.md).

@@ -1,5 +1,8 @@
 name: macOS checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -20,8 +23,11 @@ jobs:
         run: |
           export PHOTOBOOTH_DATA_ROOT="$RUNNER_TEMP/booth"
           export KIVY_HOME="$RUNNER_TEMP/kivy"
+          export PYTHONPATH="$GITHUB_WORKSPACE/test/ci"
+          export KIVY_NO_FILELOG=1
           mkdir -p "$PHOTOBOOTH_DATA_ROOT"
           cp -R config.ini templates "$PHOTOBOOTH_DATA_ROOT/"
+          python -c 'from kivy.base import EventLoop; EventLoop.ensure_window()'
           if [[ '${{ matrix.suite }}' == 'gui' ]]; then
             export PHOTOBOOTH_KIVY_WIDGET_TESTS=1 PHOTOBOOTH_BROWSER_TESTS=1
             python -m pytest -rs
