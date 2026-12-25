@@ -1617,10 +1617,14 @@ class LayoutEditorModel:
         if edge not in ('left', 'center', 'right', 'top', 'middle', 'bottom'):
             raise LayoutEditorError(
                 'Alignment must be left/center/right/top/middle/bottom')
-        layers = self._require_selection(2)
+        layers = self._require_selection(1)
         self._ensure_selection_editable(layers)
-        union = self._selection_bounds(layers)
         page = self._page()
+        union = (
+            (0.0, 0.0, float(page.width), float(page.height))
+            if len(layers) == 1
+            else self._selection_bounds(layers)
+        )
         moves = []
         for layer in layers:
             bounds = self._layer_bounds(layer)

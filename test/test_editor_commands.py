@@ -529,6 +529,25 @@ def test_selection_helpers(tmp_path):
         model.select_only('missing')
 
 
+def test_align_single_layer_aligns_to_canvas_bounds(tmp_path):
+    model = _model(tmp_path)
+    model.new_layout(600, 1000)
+    layer_id = _photo_layer(model, x=120, y=200, width=200, height=300)
+    model.set_selection([layer_id])
+    model.align_selected('left')
+    assert _layer(model, layer_id).x == 0
+    model.align_selected('center')
+    assert _layer(model, layer_id).x == 200
+    model.align_selected('right')
+    assert _layer(model, layer_id).x == 400
+    model.align_selected('top')
+    assert _layer(model, layer_id).y == 0
+    model.align_selected('middle')
+    assert _layer(model, layer_id).y == 350
+    model.align_selected('bottom')
+    assert _layer(model, layer_id).y == 700
+
+
 def test_align_selected_moves_bounding_boxes(tmp_path):
     model = _model(tmp_path)
     model.new_layout(600, 600)

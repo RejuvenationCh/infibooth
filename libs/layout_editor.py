@@ -3552,12 +3552,28 @@ class LayoutEditorScreen(screens.ColorScreen):
         return {key: self._inspector[key]
                 for key in ('crop_x', 'crop_y', 'zoom') if key in self._inspector}
 
-    def _inspector_field(self, label, key, value='', width=dp(72)):
-        row = self._row(height=dp(38))
+    @staticmethod
+    def _bind_live_apply(field, callback):
+        """Apply inspector edits immediately on Enter or blur (Photoshop-style)."""
+        def _commit(*_args):
+            callback()
+
+        def _on_focus(inst, focused):
+            if not focused:
+                callback()
+
+        field.bind(on_text_validate=_commit, focus=_on_focus)
+        return field
+
+    def _inspector_field(self, label, key, value='', width=dp(96), on_commit=None):
+        row = self._row(height=dp(36))
         row.add_widget(_label(label, width=dp(84), size_hint=(None, 1),
                               font_size=sp(12), color=FAINT_COLOR,
                               font=ui_v2.FONT_BODY))
         field = _text_input(self, text=value, width=width, height=dp(32))
+        field.size_hint_x = 1
+        if on_commit is not None:
+            self._bind_live_apply(field, on_commit)
         self._inspector[key] = field
         row.add_widget(field)
         return row
@@ -3574,7 +3590,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                 'Select a layer on the canvas or in Layers to edit its '
                 'properties (geometry, rotation, artwork/text).',
                 height=dp(64), font_size=sp(12), color=FAINT_COLOR,
-                font=ui_v2.FONT_MONO))
+                font=ui_v2.FONT_BODY))
             self._inspector_signature = None
             return
         self._inspector_signature = (layer.id, layer.type)
@@ -3590,30 +3606,27 @@ class LayoutEditorScreen(screens.ColorScreen):
             field = _text_input(
                 self, text=str(int(layer[key])) if isinstance(
                     layer[key], (int, float)) else '', height=dp(32))
+            self._bind_live_apply(field, self.on_apply_geometry)
             self._inspector[key] = field
             cell.add_widget(field)
             geometry.add_widget(cell)
         self.inspector_container.add_widget(geometry)
-        button_row = self._row(height=dp(34))
-        for text, callback, width in (
-                ('Apply size', self.on_apply_geometry, 110),
-                ('Reset', self.on_reset_inspector, 60)):
-            button_row.add_widget(_make_button(text, callback, width=dp(width),
-                                               height=dp(32), font_size=sp(12)))
-        self.inspector_container.add_widget(button_row)
         for label, key, value, callback in (
                 ('Rotation', 'rotation', f'{float(layer.rotation):g}', self.on_apply_rotation),
                 ('Opacity', 'opacity', f'{float(layer.opacity):.2f}', self.on_apply_opacity)):
-            row = self._inspector_field(label, key, value)
-            row.add_widget(_make_button('Apply', callback, width=dp(52),
-                                         height=dp(32), font_size=sp(12)))
+            row = self._inspector_field(label, key, value, on_commit=callback)
             self.inspector_container.add_widget(row)
         rotation_row = self._row(height=dp(34))
         for text, callback in (
                 ('−90°', lambda *_: self._rotate_numeric(-90)),
-                ('+90°', lambda *_: self._rotate_numeric(90))):
-            rotation_row.add_widget(_make_button(text, callback, width=dp(58),
-                                                 height=dp(32), font_size=sp(12)))
+                ('+90°', lambda *_: self._rotate_numeric(90)),
+                ('Reset', self.on_reset_inspector)):
+            btn = _make_button(text, callback, width=dp(64),
+                               height=dp(30), font_size=sp(11.5),
+                               fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+                               text_color=ui_v2.INK)
+            btn.size_hint_x = 1
+            rotation_row.add_widget(btn)
         self.inspector_container.add_widget(rotation_row)
 
         if layer.type == 'photo':
@@ -3652,22 +3665,28 @@ class LayoutEditorScreen(screens.ColorScreen):
             cell = BoxLayout(orientation='vertical', spacing=dp(2))
             cell.add_widget(_label(label, height=dp(16), font_size=sp(12),
                                    color=MUTED_COLOR))
-            self._inspector[key] = _text_input(self, text=value, height=dp(32))
-            cell.add_widget(self._inspector[key])
+            crop_input = _text_input(self, text=value, height=dp(32))
+            self._bind_live_apply(crop_input, self.on_apply_crop)
+            self._inspector[key] = crop_input
+            cell.add_widget(crop_input)
             crop_fields.add_widget(cell)
         self.inspector_container.add_widget(crop_fields)
         crop_row = self._row(height=dp(34))
         for text, callback, width in (
-                ('Apply', self.on_apply_crop, 58),
-                ('Reset', self.on_reset_crop, 58),
+                ('Reset crop', self.on_reset_crop, 96),
                 ('−', lambda *_: self.adjust_crop_zoom(1 / 1.15), 42),
                 ('+', lambda *_: self.adjust_crop_zoom(1.15), 42)):
-            crop_row.add_widget(_make_button(text, callback, width=dp(width),
-                                             height=dp(32), font_size=sp(12)))
+            btn = _make_button(text, callback, width=dp(width),
+                               height=dp(30), font_size=sp(11.5),
+                               fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+                               text_color=ui_v2.INK)
+            btn.size_hint_x = 1
+            crop_row.add_widget(btn)
         self.inspector_container.add_widget(crop_row)
         crop_mode = _make_button(
-            'Adjust crop', self.on_toggle_crop_mode, height=dp(34),
-            font_size=sp(13), font=ui_v2.FONT_BODY)
+            'Adjust crop on canvas', self.on_toggle_crop_mode, height=dp(32),
+            font_size=sp(12), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
         crop_mode.size_hint_x = 1
         self.inspector_container.add_widget(crop_mode)
 
@@ -3701,74 +3720,77 @@ class LayoutEditorScreen(screens.ColorScreen):
         content_row = self._row(height=dp(64))
         self.text_content_input = _text_input(
             self, text=layer.text or '', height=dp(60), multiline=True)
+        self._bind_live_apply(self.text_content_input, self.on_apply_text)
         content_row.add_widget(self.text_content_input)
         self.inspector_container.add_widget(content_row)
         font_row = self._row(height=dp(38))
         font_row.add_widget(_label('Font', width=dp(36), size_hint=(None, 1),
                                    font_size=sp(12), color=FAINT_COLOR,
-                                   font=ui_v2.FONT_MONO_MEDIUM))
+                                   font=ui_v2.FONT_BODY))
         self.font_spinner = Spinner(text=str(layer.font), values=self._font_names(),
                                     size_hint=(1, 1))
         ui_v2.style_spinner(self.font_spinner, height=32, font_size=12 / max(ui_v2.FONT_SCALE, 0.1))
         self.font_spinner.height = dp(32)
+        self.font_spinner.bind(text=self.on_apply_text)
         font_row.add_widget(self.font_spinner)
         self.inspector_container.add_widget(font_row)
         size_row = self._row(height=dp(38))
         size_row.add_widget(_label('Size', width=dp(36), size_hint=(None, 1),
                                    font_size=sp(12), color=FAINT_COLOR,
-                                   font=ui_v2.FONT_MONO_MEDIUM))
-        self._inspector['font_size'] = _text_input(
-            self, text=f'{int(layer.font_size)}', width=dp(52), height=dp(32))
+                                   font=ui_v2.FONT_BODY))
+        self._inspector['font_size'] = self._bind_live_apply(
+            _text_input(self, text=f'{int(layer.font_size)}', width=dp(52), height=dp(32)),
+            self.on_apply_text)
         size_row.add_widget(self._inspector['font_size'])
         size_row.add_widget(_label('Color', width=dp(40), size_hint=(None, 1),
                                    font_size=sp(12), color=FAINT_COLOR,
-                                   font=ui_v2.FONT_MONO_MEDIUM))
-        self._inspector['color'] = _text_input(
-            self, text=str(layer.color), width=dp(92), height=dp(32))
+                                   font=ui_v2.FONT_BODY))
+        self._inspector['color'] = self._bind_live_apply(
+            _text_input(self, text=str(layer.color), width=dp(92), height=dp(32)),
+            self.on_apply_text)
         size_row.add_widget(self._inspector['color'])
         self.inspector_container.add_widget(size_row)
         line_row = self._row(height=dp(38))
         line_row.add_widget(_label('Line spacing', width=dp(100),
                                    size_hint=(None, 1), font_size=sp(12),
                                    color=FAINT_COLOR,
-                                   font=ui_v2.FONT_MONO_MEDIUM))
-        self._inspector['line_spacing'] = _text_input(
-            self, text=f'{float(layer.line_spacing):.2f}', width=dp(64),
-            height=dp(32))
+                                   font=ui_v2.FONT_BODY))
+        self._inspector['line_spacing'] = self._bind_live_apply(
+            _text_input(self, text=f'{float(layer.line_spacing):.2f}', width=dp(64),
+                        height=dp(32)),
+            self.on_apply_text)
         line_row.add_widget(self._inspector['line_spacing'])
         self.inspector_container.add_widget(line_row)
         align_row = self._row(height=dp(38))
         align_row.add_widget(_label('Align', width=dp(40), size_hint=(None, 1),
                                     font_size=sp(12), color=FAINT_COLOR,
-                                    font=ui_v2.FONT_MONO_MEDIUM))
+                                    font=ui_v2.FONT_BODY))
         self.align_spinner = Spinner(text=str(layer.align),
                                      values=['left', 'center', 'right'],
                                      size_hint=(1, 1))
         ui_v2.style_spinner(self.align_spinner, height=32, font_size=12 / max(ui_v2.FONT_SCALE, 0.1))
         self.align_spinner.height = dp(32)
+        self.align_spinner.bind(text=self.on_apply_text)
         align_row.add_widget(self.align_spinner)
         self.inspector_container.add_widget(align_row)
         style_row = self._row(height=dp(38))
         self.bold_button = _make_button(
-            'BOLD', lambda *_: self._toggle_text_style('bold'),
-            width=dp(68), height=dp(32), font_size=sp(12),
-            font=ui_v2.FONT_MONO_MEDIUM)
+            'Bold', lambda *_: self._toggle_text_style('bold'),
+            width=dp(68), height=dp(30), font_size=sp(11.5),
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
         if layer.bold:
             _style_button(self.bold_button, fill=ui_v2.INK, line=ui_v2.INK,
                           text_color=ui_v2.PAPER)
         style_row.add_widget(self.bold_button)
         self.italic_button = _make_button(
-            'ITALIC', lambda *_: self._toggle_text_style('italic'),
-            width=dp(68), height=dp(32), font_size=sp(12),
-            font=ui_v2.FONT_MONO_MEDIUM)
+            'Italic', lambda *_: self._toggle_text_style('italic'),
+            width=dp(68), height=dp(30), font_size=sp(11.5),
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, text_color=ui_v2.INK)
         if layer.italic:
             _style_button(self.italic_button, fill=ui_v2.INK, line=ui_v2.INK,
                           text_color=ui_v2.PAPER)
         style_row.add_widget(self.italic_button)
         self.inspector_container.add_widget(style_row)
-        self.inspector_container.add_widget(_make_button(
-            'APPLY TEXT', self.on_apply_text, width=dp(120), height=dp(32),
-            font_size=sp(12)))
 
     @staticmethod
     def _font_names():
