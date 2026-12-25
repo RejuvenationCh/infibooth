@@ -915,6 +915,10 @@ class EditorCanvas(RelativeLayout):
                       size=(doc_w, doc_h))
             Color(*ui_v2.INK[:3], 0.42)
             Line(rectangle=(doc_x, doc_y, doc_w, doc_h), width=1.1)
+        if getattr(self.editor, 'grid_enabled', False):
+            self._draw_artboard_grid(page, doc_x, doc_y, doc_w, doc_h)
+        if getattr(self.editor, 'guides_enabled', False):
+            self._draw_alignment_guides(page, doc_x, doc_y, doc_w, doc_h)
         layers = self.editor.model.layers
         selected_ids = self.editor.model.selected_ids
         for layer in layers:
@@ -943,6 +947,93 @@ class EditorCanvas(RelativeLayout):
                 else:
                     _, view_y = self.transform.doc_to_view(0, guide.position)
                     Line(points=[doc_x, view_y, doc_x + doc_w, view_y], width=1)
+        if getattr(self.editor, 'rulers_enabled', False):
+            self._draw_rulers(page)
+
+    def _draw_artboard_grid(self, page, doc_x, doc_y, doc_w, doc_h):
+        step = GRID_STEP
+        while step * self.transform.scale < dp(14):
+            step *= 2
+        with self._overlay_canvas:
+            Color(*ui_v2.INK[:3], 0.12)
+            x = step
+            while x < page.width:
+                vx, _ = self.transform.doc_to_view(x, 0)
+                Line(points=[vx, doc_y, vx, doc_y + doc_h], width=1)
+                x += step
+            y = step
+            while y < page.height:
+                _, vy = self.transform.doc_to_view(0, y)
+                Line(points=[doc_x, vy, doc_x + doc_w, vy], width=1)
+                y += step
+
+    def _draw_alignment_guides(self, page, doc_x, doc_y, doc_w, doc_h):
+        cx, cy = self.transform.doc_to_view(page.width / 2.0, page.height / 2.0)
+        mx = page.width * 0.05
+        my = page.height * 0.05
+        sx, sy, sw, sh = self._doc_to_widget(mx, my, page.width - 2 * mx, page.height - 2 * my)
+        with self._overlay_canvas:
+            # Center crosshair guides
+            Color(0.14, 0.34, 0.84, 0.40)
+            Line(points=[cx, doc_y, cx, doc_y + doc_h], width=1, dash_length=5, dash_offset=4)
+            Line(points=[doc_x, cy, doc_x + doc_w, cy], width=1, dash_length=5, dash_offset=4)
+            # 5% print-safe margin box
+            Color(0.12, 0.48, 0.30, 0.42)
+            Line(rectangle=(sx, sy, sw, sh), width=1, dash_length=4, dash_offset=4)
+
+    def _draw_rulers(self, page):
+        from kivy.core.text import Label as CoreLabel
+        ruler_h = dp(20)
+        ruler_w = dp(20)
+        scale = max(self.transform.scale, 1e-4)
+        major = 50
+        for candidate in (25, 50, 100, 200, 250, 500, 1000):
+            if candidate * scale >= dp(52):
+                major = candidate
+                break
+        minor = major / 5.0
+        with self._overlay_canvas:
+            # Top & left ruler strips
+            Color(*ui_v2.BG_CHROME)
+            Rectangle(pos=(self.x, self.top - ruler_h), size=(self.width, ruler_h))
+            Rectangle(pos=(self.x, self.y), size=(ruler_w, self.height - ruler_h))
+            Color(*ui_v2.BORDER)
+            Line(points=[self.x, self.top - ruler_h, self.right, self.top - ruler_h], width=1)
+            Line(points=[self.x + ruler_w, self.y, self.x + ruler_w, self.top], width=1)
+
+            # Horizontal ticks (document X)
+            Color(*ui_v2.INK_3)
+            px = 0.0
+            while px <= page.width:
+                vx, _ = self.transform.doc_to_view(px, 0)
+                if self.x + ruler_w <= vx <= self.right:
+                    is_major = abs((px % major)) < 1e-3
+                    tick = dp(8) if is_major else dp(4)
+                    Line(points=[vx, self.top - ruler_h, vx, self.top - ruler_h + tick], width=1)
+                    if is_major:
+                        lbl = CoreLabel(text=str(int(round(px))), font_size=sp(9),
+                                        font_name=ui_v2.FONT_MONO, color=ui_v2.INK_2)
+                        lbl.refresh()
+                        tex = lbl.texture
+                        Color(1, 1, 1, 1)
+                        Rectangle(texture=tex, pos=(vx + dp(2), self.top - tex.height - dp(2)),
+                                  size=tex.size)
+                        Color(*ui_v2.INK_3)
+                px += minor
+
+            # Vertical ticks (document Y)
+            py = 0.0
+            while py <= page.height:
+                _, vy = self.transform.doc_to_view(0, py)
+                if self.y <= vy <= self.top - ruler_h:
+                    is_major = abs((py % major)) < 1e-3
+                    tick = dp(8) if is_major else dp(4)
+                    Line(points=[self.x + ruler_w - tick, vy, self.x + ruler_w, vy], width=1)
+                py += minor
+
+            # Corner cap
+            Color(*ui_v2.BG_CHROME)
+            Rectangle(pos=(self.x, self.top - ruler_h), size=(ruler_w, ruler_h))
 
     def _draw_selection(self, selected_ids):
         layers = [layer for layer in self.editor.model.layers
@@ -1738,6 +1829,8 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.target_event_name = None
         self.snap_enabled = True
         self.grid_enabled = False
+        self.rulers_enabled = True
+        self.guides_enabled = True
         self.aspect_lock = False
         self.shift_pressed = False
         self.space_pressed = False
@@ -2255,7 +2348,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
         # Floating frosted-glass HUD pill over the bottom of the canvas
         tools = BoxLayout(orientation='horizontal', size_hint=(None, None),
-                          width=dp(408), height=dp(38), spacing=dp(4),
+                          width=dp(520), height=dp(38), spacing=dp(4),
                           padding=(dp(8), dp(5), dp(8), dp(5)),
                           pos_hint={'center_x': 0.5, 'y': 0.025})
         with tools.canvas.before:
@@ -2277,40 +2370,52 @@ class LayoutEditorScreen(screens.ColorScreen):
                 setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(11))),
                 setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
             ))
+        self.rulers_button = _make_button(
+            'Rulers', self.on_toggle_rulers, width=dp(54), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK)
+        tools.add_widget(self.rulers_button)
+        self.guides_button = _make_button(
+            'Guides', self.on_toggle_guides, width=dp(56), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK)
+        tools.add_widget(self.guides_button)
         self.snap_button = _make_button(
-            'Snap', self.on_toggle_snap, width=dp(54), height=dp(28),
+            'Snap', self.on_toggle_snap, width=dp(50), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_STRONG,
             fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK)
         tools.add_widget(self.snap_button)
         self.grid_button = _make_button(
-            'Grid', self.on_toggle_grid, width=dp(52), height=dp(28),
+            'Grid', self.on_toggle_grid, width=dp(46), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.grid_button)
         self.aspect_button = _make_button(
-            'Ratio', self.on_toggle_aspect, width=dp(54), height=dp(28),
+            'Ratio', self.on_toggle_aspect, width=dp(48), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.aspect_button)
         self.peek_button = _make_button(
-            'FG Peek', self.on_toggle_foreground, width=dp(64), height=dp(28),
+            'Overlay', self.on_toggle_foreground, width=dp(60), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.peek_button)
         self.crop_button = _make_button(
-            'Crop', self.on_toggle_crop_mode, width=dp(48), height=dp(28),
+            'Crop', self.on_toggle_crop_mode, width=dp(46), height=dp(28),
             font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.crop_button)
         for text, callback, width in (
-            ('-', self.on_zoom_out, dp(28)),
-            ('+', self.on_zoom_in, dp(28)),
-            ('Fit', self.on_fit, dp(42)),
+            ('-', self.on_zoom_out, dp(26)),
+            ('+', self.on_zoom_in, dp(26)),
+            ('Fit', self.on_fit, dp(38)),
         ):
             tools.add_widget(_make_button(
                 text, callback, width=width, height=dp(28),
@@ -3111,16 +3216,29 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def on_toggle_snap(self, *args):
         self.snap_enabled = not self.snap_enabled
-        self.snap_button.text = 'SNAP ON' if self.snap_enabled else 'SNAP OFF'
+        self.snap_button.text = 'Snap'
         _set_toggle_style(self.snap_button, self.snap_enabled)
         self.set_status(f'Snapping {"enabled" if self.snap_enabled else "disabled"}')
 
     def on_toggle_grid(self, *args):
         self.grid_enabled = not self.grid_enabled
         self.proofing_grid.opacity = 1 if self.grid_enabled else 0
-        self.grid_button.text = 'GRID ON' if self.grid_enabled else 'GRID OFF'
+        self.grid_button.text = 'Grid'
         _set_toggle_style(self.grid_button, self.grid_enabled)
+        self.canvas_widget._redraw_overlay()
         self.set_status(f'Grid snapping {"enabled" if self.grid_enabled else "disabled"}')
+
+    def on_toggle_rulers(self, *args):
+        self.rulers_enabled = not self.rulers_enabled
+        _set_toggle_style(self.rulers_button, self.rulers_enabled)
+        self.canvas_widget._redraw_overlay()
+        self.set_status(f'Rulers {"shown" if self.rulers_enabled else "hidden"}')
+
+    def on_toggle_guides(self, *args):
+        self.guides_enabled = not self.guides_enabled
+        _set_toggle_style(self.guides_button, self.guides_enabled)
+        self.canvas_widget._redraw_overlay()
+        self.set_status(f'Center & safe-margin guides {"shown" if self.guides_enabled else "hidden"}')
 
     def on_toggle_aspect(self, *args):
         self.aspect_lock = not self.aspect_lock

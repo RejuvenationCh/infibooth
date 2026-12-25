@@ -126,3 +126,25 @@ def test_operator_header_has_camera_pill_and_customize_button():
     assert getattr(header, '_camera_pill_rect', None) is not None
     assert getattr(header, 'customize_button', None) is not None
     header.on_parent(header, None)
+
+
+def test_frame_editor_rulers_guides_and_grid_toggles(monkeypatch, tmp_path):
+    from libs import app_paths
+    from libs.layout_editor import LayoutEditorScreen
+
+    monkeypatch.setattr(app_paths, 'templates_dir', lambda: tmp_path)
+    app = MagicMock()
+    app.get_camera_status.return_value = {'available': False, 'model': ''}
+    app.event_store = None
+    editor = LayoutEditorScreen(app)
+    assert editor.rulers_enabled is True
+    assert editor.guides_enabled is True
+    assert editor.grid_enabled is False
+
+    editor.on_toggle_rulers()
+    assert editor.rulers_enabled is False
+    editor.on_toggle_guides()
+    assert editor.guides_enabled is False
+    editor.on_toggle_grid()
+    assert editor.grid_enabled is True
+    editor.global_header.on_parent(editor.global_header, None)
