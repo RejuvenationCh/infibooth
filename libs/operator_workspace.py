@@ -338,10 +338,20 @@ class CaptureWorkspaceView(BoxLayout):
         self.padding = dp(12)
         self.spacing = dp(10)
         self._build_job_strip()
-        body = BoxLayout(orientation='horizontal', spacing=dp(12), size_hint=(1, 1))
-        self.add_widget(body)
-        self._build_monitor(body)
-        self._build_rail(body)
+        from libs.workspace_dock import DockPanel, DockWorkspace
+        monitor_host = BoxLayout(orientation='vertical', size_hint=(1, 1))
+        rail_host = BoxLayout(orientation='vertical', size_hint=(1, 1))
+        self._build_monitor(monitor_host)
+        self._build_rail(rail_host)
+        self.dock = DockWorkspace(
+            'capture',
+            [
+                DockPanel('stage', 'Live Monitor', monitor_host),
+                DockPanel('rail', 'Session Rail', rail_host),
+            ],
+            default_ratio=0.66,
+        )
+        self.add_widget(self.dock)
 
     def _build_job_strip(self):
         large = ui_v2.FONT_SCALE > 1.2
@@ -546,7 +556,7 @@ class CaptureWorkspaceView(BoxLayout):
         body.add_widget(column)
 
     def _build_rail(self, body):
-        side = BoxLayout(orientation='vertical', size_hint=(None, 1), width=dp(340),
+        side = BoxLayout(orientation='vertical', size_hint=(1, 1),
                          spacing=dp(0))
         session_box = BoxLayout(orientation='vertical', spacing=dp(5), padding=dp(12))
         with session_box.canvas.before:
@@ -668,12 +678,9 @@ class CaptureWorkspaceView(BoxLayout):
 
     def _layout_proof(self, *args):
         compact = bool(self.width and self.width < dp(1120))
-        side_width = dp(312 if compact else 328)
-        if getattr(self, '_side', None) is not None:
-            self._side.width = side_width
         if getattr(self, '_session_box', None) is not None:
             self._session_box.spacing = dp(3 if compact else 6)
-        proof_height = dp(240 if compact else 310)
+        proof_height = dp(214 if compact else 280)
         if getattr(self, '_notice_open', False):
             proof_height -= dp(56)
         if getattr(self, 'proof_wrap', None) is not None:
@@ -1610,7 +1617,8 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
 
         from libs.operator_header import build_global_header
         header = build_global_header(self.app, 'capture', self.show_page,
-                                     self.open_photo_folder)
+                                     self.open_photo_folder,
+                                     on_customize=self.open_customize_modal)
         self._header = header
         self._brand_box = header.brand_box
         self._brand_mark = header.brand_mark
@@ -1707,6 +1715,52 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             except Exception:
                 pass
             self._capture_view = None
+
+    def open_customize_modal(self, *_args):
+        from libs.workspace_dock import StudioCustomizeModal
+        modal = StudioCustomizeModal(
+            on_apply=self._on_theme_applied,
+            on_preset=self._on_layout_preset,
+        )
+        modal.open()
+
+    def _on_theme_applied(self, _theme_name, _accent):
+        self.background_color = ui_v2.PAPER
+        self._status_rule_color.rgba = ui_v2.RULE
+        self.status_label.color = ui_v2.INK_2
+        from libs.operator_header import build_global_header
+        old_header = self._header
+        new_header = build_global_header(
+            self.app, self._page, self.show_page,
+            self.open_photo_folder, on_customize=self.open_customize_modal)
+        self._header = new_header
+        self._brand_box = new_header.brand_box
+        self._brand_mark = new_header.brand_mark
+        self._nav = new_header.nav
+        self.nav_buttons = new_header.nav_buttons
+        self._camera_box = new_header.camera_box
+        self._camera_dot = new_header.camera_dot
+        self.camera_badge = new_header.camera_badge
+        self.clock_label = new_header.clock_label
+        self.version_label = new_header.version_label
+        self.photos_button = new_header.photos_button
+        if old_header is not None and old_header.parent is self.root_layout:
+            idx = self.root_layout.children.index(old_header)
+            self.root_layout.remove_widget(old_header)
+            self.root_layout.add_widget(new_header, index=idx)
+        self._on_window_resize(Window, Window.size)
+        current = self._page
+        if current == 'capture':
+            self._show_capture()
+        elif current in ('sessions', 'camera'):
+            self._show_page(current)
+        self.status_label.text = f'Theme updated to {ui_v2.THEME_PRESETS.get(ui_v2.THEME, {}).get("label", ui_v2.THEME)}.'
+
+    def _on_layout_preset(self, preset_key):
+        dock = getattr(self._content, 'dock', None)
+        if dock is not None and hasattr(dock, 'apply_preset'):
+            dock.apply_preset(preset_key)
+            self.status_label.text = f'Workspace layout preset applied: {preset_key}.'
 
     # -- navigation --------------------------------------------------------
     def open_photo_folder(self, *args):

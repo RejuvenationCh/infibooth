@@ -442,13 +442,20 @@ class EventEditorScreen(screens.ColorScreen):
             padding=0, spacing=0)
         self.global_header = OperatorHeader(
             self.app, active='events', on_navigate=self._navigate,
-            on_photos=getattr(self.app, 'open_photo_folder', None))
+            on_photos=getattr(self.app, 'open_photo_folder', None),
+            on_customize=self._open_customize)
         self.root_layout.add_widget(self.global_header)
         self.root_layout.add_widget(self._event_root)
         self.add_widget(self.root_layout)
         self.bind(size=lambda *_args: self._resize_columns())
         self._resize_columns()
         Clock.schedule_once(self._force_layout, 0)
+
+    def _open_customize(self, *_args):
+        from libs.workspace_dock import StudioCustomizeModal
+        StudioCustomizeModal(
+            on_apply=lambda *_a: setattr(self, 'background_color', ui_v2.PAPER),
+        ).open()
 
     # -- construction -------------------------------------------------------
 

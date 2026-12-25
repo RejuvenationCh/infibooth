@@ -32,7 +32,7 @@ class OperatorHeader(BoxLayout):
     """
 
     def __init__(self, app, active='capture', on_navigate=None,
-                 on_photos=None, **kwargs):
+                 on_photos=None, on_customize=None, **kwargs):
         kwargs.setdefault('orientation', 'horizontal')
         kwargs.setdefault('size_hint', (1, None))
         kwargs.setdefault('height', dp(52))
@@ -43,8 +43,9 @@ class OperatorHeader(BoxLayout):
         self.active = active
         self.on_navigate = on_navigate
         self.on_photos = on_photos
+        self.on_customize = on_customize
 
-        from kivy.graphics import Color, Rectangle
+        from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
         with self.canvas.before:
             Color(*ui_v2.PAPER_4)
             self._background = Rectangle(pos=self.pos, size=self.size)
@@ -80,16 +81,28 @@ class OperatorHeader(BoxLayout):
         self.add_widget(nav)
         self.add_widget(Widget(size_hint=(1, 1)))
 
-        camera_box = BoxLayout(size_hint=(None, None), width=dp(250),
-                               height=dp(32), spacing=dp(7),
+        camera_box = BoxLayout(size_hint=(None, None), width=dp(220),
+                               height=dp(30), spacing=dp(7),
+                               padding=(dp(10), 0, dp(10), 0),
                                pos_hint={'center_y': 0.5})
+        with camera_box.canvas.before:
+            self._camera_pill_bg_color = Color(*ui_v2.BG_PANEL)
+            self._camera_pill_rect = RoundedRectangle(
+                pos=camera_box.pos, size=camera_box.size, radius=[dp(15)])
+            self._camera_pill_border_color = Color(*ui_v2.BORDER)
+            self._camera_pill_line = Line(
+                rounded_rectangle=(camera_box.x, camera_box.y,
+                                   camera_box.width, camera_box.height, dp(15)),
+                width=1)
+        camera_box.bind(pos=self._sync_camera_pill, size=self._sync_camera_pill)
+        camera_box.bind(on_touch_down=self._on_camera_pill_touch)
         self.camera_dot = ui_v2.Panel(
             fill=ui_v2.INK_3, line=ui_v2.INK_3, size_hint=(None, None),
-            size=(dp(6), dp(6)), pos_hint={'center_y': 0.5})
+            size=(dp(7), dp(7)), pos_hint={'center_y': 0.5})
         camera_box.add_widget(self.camera_dot)
         self.camera_badge = Label(
             text='', size_hint=(1, 1), color=ui_v2.INK_2,
-            font_name=ui_v2.FONT_BODY, font_size=ui_v2.fs(13),
+            font_name=ui_v2.FONT_BODY, font_size=ui_v2.fs(12.5),
             halign='left', valign='middle', shorten=True,
             shorten_from='right', max_lines=1)
         self.camera_badge.bind(
@@ -101,22 +114,30 @@ class OperatorHeader(BoxLayout):
 
         self.version_label = Label(
             text=f'v{APP_VERSION}', size_hint=(None, None),
-            size=(dp(52), dp(30)), pos_hint={'center_y': 0.5},
+            size=(dp(48), dp(30)), pos_hint={'center_y': 0.5},
             color=ui_v2.INK_3, font_name=ui_v2.FONT_MONO,
             font_size=ui_v2.fs(10.5), halign='right', valign='middle',
-            shorten=True, max_lines=1, text_size=(dp(48), dp(30)))
+            shorten=True, max_lines=1, text_size=(dp(46), dp(30)))
         self.add_widget(self.version_label)
 
         self.clock_label = Label(
-            text='', size_hint=(None, None), size=(dp(84), dp(32)),
+            text='', size_hint=(None, None), size=(0, dp(32)),
             pos_hint={'center_y': 0.5}, color=ui_v2.INK_2,
             font_name=ui_v2.FONT_MONO, font_size=ui_v2.fs(11.5),
             halign='right', valign='middle')
         self.clock_label.opacity = 0
         self.add_widget(self.clock_label)
 
+        self.customize_button = ui_v2.PaperButton(
+            'Customize', size_hint=(None, None), size=(dp(92), dp(32)),
+            fill=ui_v2.BG_PANEL, line=ui_v2.RULE_STRONG,
+            color=ui_v2.INK, font=ui_v2.FONT_BODY, font_size=12)
+        self.customize_button.bind(on_release=self._customize)
+        self.customize_button.pos_hint = {'center_y': 0.5}
+        self.add_widget(self.customize_button)
+
         self.photos_button = ui_v2.PaperButton(
-            'Open photos', size_hint=(None, None), size=(dp(112), dp(32)),
+            'Open photos', size_hint=(None, None), size=(dp(106), dp(32)),
             fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
             color=ui_v2.INK, font=ui_v2.FONT_BODY, font_size=12)
         self.photos_button.bind(on_release=self._photos)
@@ -135,6 +156,30 @@ class OperatorHeader(BoxLayout):
         self._background.size = self.size
         self._rule.pos = (self.x, self.y)
         self._rule.size = (self.width, dp(1))
+
+    def _sync_camera_pill(self, inst, *_args):
+        radius = min(dp(15), inst.height / 2.0)
+        self._camera_pill_rect.pos = inst.pos
+        self._camera_pill_rect.size = inst.size
+        self._camera_pill_rect.radius = [radius]
+        self._camera_pill_line.rounded_rectangle = (
+            inst.x, inst.y, inst.width, inst.height, radius)
+
+    def _on_camera_pill_touch(self, inst, touch):
+        if inst.collide_point(*touch.pos):
+            self._navigate('camera')
+            return True
+        return False
+
+    def _customize(self, *_args):
+        if callable(self.on_customize):
+            self.on_customize()
+            return
+        try:
+            from libs.workspace_dock import StudioCustomizeModal
+            StudioCustomizeModal().open()
+        except Exception:
+            pass
 
     def _tick(self, *_args):
         self.clock_label.text = time.strftime('%H:%M:%S')
@@ -196,23 +241,26 @@ class OperatorHeader(BoxLayout):
             return
         compact = self.width < dp(1120)
         self.height = dp(44 if compact else 52)
-        self.padding = (dp(12 if compact else 16), 0,
-                        dp(12 if compact else 16), 0)
-        self.spacing = dp(8 if compact else 12)
-        self.brand_box.width = dp(116 if compact else 130)
-        self.nav.width = dp(360 if compact else 410)
+        self.padding = (dp(10 if compact else 16), 0,
+                        dp(10 if compact else 16), 0)
+        self.spacing = dp(6 if compact else 10)
+        self.brand_box.width = dp(110 if compact else 130)
+        self.nav.width = dp(335 if compact else 400)
         for button in self.nav_buttons.values():
             button.font_size = ui_v2.fs(12 if compact else 13)
-        self.camera_box.width = dp(180 if compact else 220)
-        self.camera_badge.font_size = ui_v2.fs(12 if compact else 13)
+        self.camera_box.width = dp(164 if compact else 210)
+        self.camera_badge.font_size = ui_v2.fs(11.5 if compact else 12.5)
         self.clock_label.width = 0
         self.clock_label.font_size = ui_v2.fs(11.5 if compact else 12)
-        self.version_label.width = dp(48 if compact else 56)
+        self.version_label.width = dp(44 if compact else 52)
         self.version_label.font_size = ui_v2.fs(9.5 if compact else 10.5)
-        self.photos_button.width = dp(108 if compact else 112)
+        self.customize_button.width = dp(84 if compact else 92)
+        self.customize_button.font_size = ui_v2.fs(11.5 if compact else 12)
+        self.photos_button.width = dp(98 if compact else 108)
         self.photos_button.font_size = ui_v2.fs(11.5 if compact else 12)
 
 
-def build_global_header(app, active, on_navigate, on_photos=None):
+def build_global_header(app, active, on_navigate, on_photos=None,
+                        on_customize=None):
     return OperatorHeader(app, active=active, on_navigate=on_navigate,
-                          on_photos=on_photos)
+                          on_photos=on_photos, on_customize=on_customize)

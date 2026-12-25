@@ -317,10 +317,10 @@ def test_release_app_metadata_matches_version_module():
 
 @needs_release_artifact
 def test_release_app_contains_resources_and_no_user_data():
-    for relative in ('assets', 'web', 'translations', 'templates'):
+    for relative in ('assets', 'translations', 'templates'):
         assert (FRAMEWORKS / relative).is_dir(), f'bundle missing {relative}'
     assert (FRAMEWORKS / 'config.ini').is_file()
-    assert (FRAMEWORKS / 'web' / 'editor' / 'template_editor.html').is_file()
+    assert not (FRAMEWORKS / 'web').exists()
     assert (FRAMEWORKS / 'translations' / 'en.json').is_file()
     assert not (FRAMEWORKS / 'DCIM').exists()
     assert not (FRAMEWORKS / 'logs').exists()

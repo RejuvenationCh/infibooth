@@ -897,8 +897,8 @@ class SessionsView(BoxLayout):
         self.add_widget(toolbar)
         self.add_widget(ui_v2.rule())
 
-        body = BoxLayout(size_hint=(1, 1))
-        sheet = BoxLayout(orientation='vertical', size_hint=(0.61, 1),
+        from libs.workspace_dock import DockPanel, DockWorkspace
+        sheet = BoxLayout(orientation='vertical', size_hint=(1, 1),
                           padding=(dp(16), dp(12)), spacing=dp(8))
         caption = BoxLayout(size_hint=(1, None), height=dp(34))
         self.sessions_header_row = caption
@@ -927,9 +927,8 @@ class SessionsView(BoxLayout):
         list_wrap.add_widget(self.load_more_button)
         self.list_scroll.add_widget(list_wrap)
         sheet.add_widget(self.list_scroll)
-        body.add_widget(sheet)
 
-        inspector = _PaperColumn(size_hint=(0.39, 1),
+        inspector = _PaperColumn(size_hint=(1, 1),
                                  padding=(dp(16), dp(12)), spacing=dp(6))
         self.inspector_kicker = _line('Session', size=18, height=34, bold=True,
                                       shorten=True)
@@ -976,8 +975,15 @@ class SessionsView(BoxLayout):
         self.inspector_stamp = _Tag('', width=dp(88), height=dp(22))
         self.inspector_tag = self.readonly_tag
         self.inspector_proof = _ProofStrip()
-        body.add_widget(inspector)
-        self.add_widget(body)
+        self.dock = DockWorkspace(
+            'sessions',
+            [
+                DockPanel('sheet', 'Sessions', sheet),
+                DockPanel('inspector', 'Preview & Details', inspector),
+            ],
+            default_ratio=0.61,
+        )
+        self.add_widget(self.dock)
         self.add_widget(ui_v2.rule())
         self.status_label = _line('Loading sessions...', size=12,
                                   color=ui_v2.INK_2, height=26, shorten=True)
@@ -1579,8 +1585,8 @@ class CameraView(BoxLayout):
         self.add_widget(self.pagebar)
         self.add_widget(ui_v2.rule())
 
-        split = BoxLayout(orientation='horizontal', size_hint=(1, 1))
-        self.stage = _Monitor(size_hint=(0.64, 1))
+        from libs.workspace_dock import DockPanel, DockWorkspace
+        self.stage = _Monitor(size_hint=(1, 1))
         top = BoxLayout(orientation='horizontal', size_hint=(1, None),
                         height=dp(34), spacing=dp(10))
         self.connection_row = top
@@ -1634,9 +1640,8 @@ class CameraView(BoxLayout):
         self.stage_check = _line('', size=12, color=MONITOR_LABEL, height=20,
                                  shorten=True)
         self.stage.add_widget(self.stage_check)
-        split.add_widget(self.stage)
 
-        form = _PaperColumn(size_hint=(0.36, 1), width=dp(360))
+        form = _PaperColumn(size_hint=(1, 1), width=dp(360))
         form_head = BoxLayout(orientation='horizontal', size_hint=(1, None),
                               height=dp(40), padding=(dp(16), 0), spacing=dp(10))
         form_head.add_widget(_line('Selected camera', size=14, color=ui_v2.INK,
@@ -1655,8 +1660,15 @@ class CameraView(BoxLayout):
         self.body.bind(minimum_height=self.body.setter('height'))
         self.body_scroll.add_widget(self.body)
         form.add_widget(self.body_scroll)
-        split.add_widget(form)
-        self.add_widget(split)
+        self.dock = DockWorkspace(
+            'camera',
+            [
+                DockPanel('preview', 'Camera Preview', self.stage),
+                DockPanel('controls', 'Camera Settings', form),
+            ],
+            default_ratio=0.62,
+        )
+        self.add_widget(self.dock)
 
         self.normal_panel = _StatusWash()
         self.selected_label = _flow('Configured camera: any tethered camera', size=14,

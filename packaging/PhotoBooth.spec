@@ -72,7 +72,7 @@ datas.append((str(BUNDLE_LIBS_ANCHOR), 'libs'))
 
 binaries = []
 hiddenimports = [
-    'libs.app_paths', 'libs.version', 'libs.ui_v2',
+    'libs.app_paths', 'libs.version', 'libs.ui_v2', 'libs.workspace_dock',
     'libs.layout_editor', 'libs.layout_editor_model', 'libs.layout_editor_check',
     'libs.layout_document', 'libs.layer_renderer', 'libs.font_resolver',
     'libs.editor_geometry', 'libs.editor_recovery',

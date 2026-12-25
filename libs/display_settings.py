@@ -8,10 +8,12 @@ so comments and ordering survive a save.
 from __future__ import annotations
 
 import os
+import re
 
 from libs import app_paths
 
-THEMES = ('light', 'dark')
+THEMES = ('light', 'dark', 'obsidian', 'midnight', 'espresso', 'daylight')
+_HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
 def _path():
@@ -43,18 +45,26 @@ def _find_section(lines, section):
     return start, end
 
 
+def _parse_key_value(line):
+    stripped = line.strip()
+    if not stripped or stripped.startswith('#') or stripped.startswith(';'):
+        return None, None
+    if '=' not in stripped:
+        return None, None
+    name, raw_val = stripped.split('=', 1)
+    # Strip inline comments preceded by whitespace, but preserve hex colors like #E5A93B.
+    val = re.sub(r'\s+#(?!([0-9a-fA-F]{6})\b).*$', '', raw_val).strip()
+    return name.strip(), val
+
+
 def _get(section, key, default):
     lines = _read_text().splitlines()
     start, end = _find_section(lines, section)
     if start is None:
         return default
     for line in lines[start + 1:end]:
-        compact = line.split('#', 1)[0].strip()
-        if '=' not in compact:
-            continue
-        name, value = compact.split('=', 1)
-        if name.strip().upper() == key.upper():
-            value = value.strip()
+        name, value = _parse_key_value(line)
+        if name is not None and name.upper() == key.upper():
             return value if value else default
     return default
 
@@ -71,11 +81,8 @@ def _set(section, key, value):
     else:
         replaced = False
         for index in range(start + 1, end):
-            compact = lines[index].split('#', 1)[0].strip()
-            if '=' not in compact:
-                continue
-            name, _value = compact.split('=', 1)
-            if name.strip().upper() == key.upper():
+            name, _value = _parse_key_value(lines[index])
+            if name is not None and name.upper() == key.upper():
                 lines[index] = replacement
                 replaced = True
                 break
@@ -105,6 +112,23 @@ def set_theme(value):
     if value not in THEMES:
         return False
     return _set('Operator', 'THEME', value)
+
+
+def accent():
+    override = os.environ.get('INFIBOOTH_ACCENT', '').strip()
+    if _HEX_COLOR_RE.match(override):
+        return override.upper()
+    value = _get('Operator', 'ACCENT', '').strip()
+    return value.upper() if _HEX_COLOR_RE.match(value) else ''
+
+
+def set_accent(value):
+    raw = str(value or '').strip()
+    if raw == '':
+        return _set('Operator', 'ACCENT', '')
+    if not _HEX_COLOR_RE.match(raw):
+        return False
+    return _set('Operator', 'ACCENT', raw.upper())
 
 
 def fullscreen():
