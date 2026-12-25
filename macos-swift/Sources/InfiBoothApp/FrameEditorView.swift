@@ -20,7 +20,7 @@ struct FrameEditorView: View {
     @State private var showLeftSidebar: Bool = true
     @State private var showRightInspector: Bool = true
     @State private var pendingDeleteTemplate: (filename: String, url: URL, name: String)?
-    @State private var zoom: CGFloat = 1.0
+    @State private var pinchStartZoom: CGFloat?
     @State private var snapEnabled: Bool = true
     @State private var gridEnabled: Bool = false
     @State private var guidesEnabled: Bool = true
@@ -546,7 +546,7 @@ struct FrameEditorView: View {
                     max(0.05, availW / CGFloat(doc.page.width)),
                     max(0.05, availH / CGFloat(doc.page.height))
                 )
-                let scale = fitScale * zoom
+                let scale = fitScale * state.canvasZoom
                 let artW = CGFloat(doc.page.width) * scale
                 let artH = CGFloat(doc.page.height) * scale
 
@@ -621,11 +621,20 @@ struct FrameEditorView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { state.editor.selectedIDs = [] }
+                .gesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            if pinchStartZoom == nil { pinchStartZoom = state.canvasZoom }
+                            let base = pinchStartZoom ?? 1.0
+                            state.canvasZoom = min(3.0, max(0.35, base * value.magnification))
+                        }
+                        .onEnded { _ in pinchStartZoom = nil }
+                )
             }
 
             Divider()
             HStack {
-                Text("\(state.editor.document.name)  ·  \(String(state.editor.document.page.width))×\(String(state.editor.document.page.height))  ·  \(Int(round(zoom * 100)))%")
+                Text("\(state.editor.document.name)  ·  \(String(state.editor.document.page.width))×\(String(state.editor.document.page.height))  ·  \(Int(round(state.canvasZoom * 100)))%")
                     .contentTransition(.numericText())
                 Spacer()
                 Text("\(state.editor.document.placementCount) placements  ·  \(state.editor.document.captureCount) photos")
@@ -669,16 +678,16 @@ struct FrameEditorView: View {
                 HStack(spacing: 2) {
                     dockAidButtons(p)
                     Divider().frame(height: 14).padding(.horizontal, 3)
-                    glassToolButton("minus.magnifyingglass", label: "Zoom Out", active: false, p: p) {
-                        setZoom(max(0.35, zoom - 0.15))
+                    glassToolButton("minus.magnifyingglass", label: "Zoom Out (⌘-)", active: false, p: p) {
+                        setZoom(max(0.35, state.canvasZoom - 0.15))
                     }
-                    Text("\(Int(round(zoom * 100)))%")
+                    Text("\(Int(round(state.canvasZoom * 100)))%")
                         .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 34)
                         .contentTransition(.numericText())
-                    glassToolButton("plus.magnifyingglass", label: "Zoom In", active: false, p: p) {
-                        setZoom(min(3.0, zoom + 0.15))
+                    glassToolButton("plus.magnifyingglass", label: "Zoom In (⌘+)", active: false, p: p) {
+                        setZoom(min(3.0, state.canvasZoom + 0.15))
                     }
                     Button("Fit") { setZoom(1.0) }
                         .buttonStyle(.plain)
@@ -1286,10 +1295,10 @@ struct FrameEditorView: View {
     // MARK: - Helpers
     private func setZoom(_ target: CGFloat) {
         if reduceMotion {
-            zoom = target
+            state.canvasZoom = target
         } else {
             withAnimation(.snappy(duration: 0.16)) {
-                zoom = target
+                state.canvasZoom = target
             }
         }
     }

@@ -17,57 +17,129 @@ struct EventLauncherView: View {
         }
     }
 
+    private var selectedEvent: EventRecord? {
+        if let id = state.selectedEventID, let ev = filteredEvents.first(where: { $0.id == id }) {
+            return ev
+        }
+        return filteredEvents.first
+    }
+
     var body: some View {
         let p = state.palette
-        VStack(spacing: 0) {
-            // Responsive Welcome & Action Header
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 14) {
-                    launcherTitleBlock
-                    Spacer(minLength: 12)
-                    launcherControlsBlock(p)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    launcherTitleBlock
-                    launcherControlsBlock(p)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(Color(studioHex: p.bgChrome))
+        let tileMinWidth = round(170 * state.browserZoom)
+        let previewHeight = round(165 * state.browserZoom)
 
-            Divider()
-
-            // Event Cards Grid
-            if filteredEvents.isEmpty {
-                ContentUnavailableView {
-                    Label(searchText.isEmpty ? "No Events Yet" : "No Matching Events", systemImage: "sparkles.rectangle.stack")
-                } description: {
-                    Text(searchText.isEmpty
-                         ? "Create your first event to set up its own custom frames, guest branding, and photo sessions."
-                         : "Try a different search term or create a new event.")
-                } actions: {
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        Label("Create Your First Event", systemImage: "plus")
+        HSplitView {
+            // Left / Main Event Browser (Poster Grid + Bottom Zoom Bar)
+            VStack(spacing: 0) {
+                // Quiet Studio Header Bar
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        browserHeaderTitle
+                        Spacer(minLength: 8)
+                        browserHeaderControls(p)
                     }
-                    .buttonStyle(.borderedProminent)
+                    VStack(alignment: .leading, spacing: 8) {
+                        browserHeaderTitle
+                        browserHeaderControls(p)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
-                        ForEach(filteredEvents) { ev in
-                            eventCard(ev, p: p)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(studioHex: p.bgChrome))
+
+                Divider()
+
+                if filteredEvents.isEmpty {
+                    ContentUnavailableView {
+                        Label(searchText.isEmpty ? "No Events Yet" : "No Matching Events", systemImage: "photo.stack")
+                    } description: {
+                        Text(searchText.isEmpty
+                             ? "Create an event to organize its frames, guest branding, and photo sessions."
+                             : "No events match \"\(searchText)\".")
+                    } actions: {
+                        Button {
+                            showCreateSheet = true
+                        } label: {
+                            Label("New Event", systemImage: "plus")
                         }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(studioHex: p.bgCanvas))
+                } else {
+                    ScrollView {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: tileMinWidth), spacing: 18)],
+                            spacing: 18
+                        ) {
+                            ForEach(filteredEvents) { ev in
+                                eventPosterTile(ev, previewHeight: previewHeight, p: p)
+                            }
+                        }
+                        .padding(20)
+                    }
+                    .background(Color(studioHex: p.bgCanvas))
                 }
+
+                Divider()
+
+                // Native macOS Bottom Status + Zoom Slider (Finder / Photos style)
+                HStack(spacing: 10) {
+                    Text("\(filteredEvents.count) \(filteredEvents.count == 1 ? "event" : "events")  ·  Double-click an event to open")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Button { state.zoomOut() } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Zoom Out (⌘-)")
+
+                        Slider(value: $state.browserZoom, in: 0.7...1.8)
+                            .controlSize(.mini)
+                            .frame(width: 96)
+
+                        Button { state.zoomIn() } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Zoom In (⌘+)")
+
+                        Button("\(Int(round(state.browserZoom * 100)))%") {
+                            state.resetZoom()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 36, alignment: .trailing)
+                        .help("Reset Zoom (⌘0)")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color(studioHex: p.bgPanel))
             }
+            .frame(minWidth: 320, maxWidth: .infinity)
+
+            // Right Selected Event Inspector (eliminates dead space & repeated CTAs)
+            inspectorPane(p)
+                .frame(minWidth: 235, idealWidth: 295, maxWidth: 370)
         }
-        .background(Color(studioHex: p.bgApp))
-        .onAppear { loadPreviews() }
+        .onAppear {
+            if state.selectedEventID == nil {
+                state.selectedEventID = state.events.first?.id
+            }
+            loadPreviews()
+        }
         .onChange(of: state.events.count) { _, _ in loadPreviews() }
         .sheet(isPresented: $showCreateSheet) {
             CreateEventSheet()
@@ -90,165 +162,250 @@ struct EventLauncherView: View {
         }
     }
 
-    private var launcherTitleBlock: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Welcome to \(state.studioName.isEmpty ? "InfiBooth" : state.studioName)")
-                .font(.title2.weight(.bold))
-                .lineLimit(1)
-            Text("Select an event to launch the booth, modify its settings, or create a new event.")
-                .font(.callout)
+    private var browserHeaderTitle: some View {
+        HStack(spacing: 8) {
+            Text("Events")
+                .font(.headline)
+            Text("\(filteredEvents.count)")
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06), in: Capsule())
         }
     }
 
-    private func launcherControlsBlock(_ p: StudioPalette) -> some View {
+    private func browserHeaderControls(_ p: StudioPalette) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Search events…", text: $searchText)
+                TextField("Search events", text: $searchText)
                     .textFieldStyle(.plain)
-                    .frame(minWidth: 120, idealWidth: 170, maxWidth: 220)
+                    .frame(minWidth: 110, idealWidth: 165, maxWidth: 220)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
 
             Button {
                 showCreateSheet = true
             } label: {
                 Label("New Event", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .fixedSize()
         }
     }
 
-    private func eventCard(_ ev: EventRecord, p: StudioPalette) -> some View {
+    // Clean Poster Tile: visual preview + title + quiet metadata. No repeated CTAs or decorative dots.
+    private func eventPosterTile(_ ev: EventRecord, previewHeight: CGFloat, p: StudioPalette) -> some View {
+        let isSelected = selectedEvent?.id == ev.id
         let frameCount = state.store.listTemplates(forEventID: ev.id).count
         let sessionCount = state.store.listSessions(eventID: ev.id, limit: 500).count
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                // Mini strip preview or accent emblem
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(studioHex: p.bgCanvas))
-                    if let thumb = eventPreviews[ev.id] {
-                        Image(nsImage: thumb)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .padding(5)
-                    } else {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.title3)
-                            .foregroundStyle(Color(studioHex: ev.branding.accentColor))
-                            .accessibilityHidden(true)
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(studioHex: p.bgPanel))
+
+                if let thumb = eventPreviews[ev.id] {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .padding(12)
+                        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 8, y: 4)
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: "rectangle.portrait.on.rectangle.portrait")
+                            .font(.title2)
+                            .foregroundStyle(.tertiary)
+                        Text("No frame yet")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                .frame(width: 64, height: 84)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color(studioHex: ev.branding.accentColor))
-                            .frame(width: 8, height: 8)
-                            .accessibilityHidden(true)
-                        Text(ev.name)
-                            .font(.headline)
-                            .lineLimit(1)
-                    }
-
-                    if !ev.branding.title.isEmpty && ev.branding.title != ev.name {
-                        Text(ev.branding.title)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Text("\(frameCount) \(frameCount == 1 ? "frame" : "frames") · \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-
-                    Text("Updated \(ev.updatedAt.prefix(10))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-
-                Spacer(minLength: 0)
-
-                Menu {
-                    Button("Modify Event") {
-                        state.enterEvent(ev, openTab: .events)
-                    }
-                    Button("Edit Event Frames") {
-                        state.enterEvent(ev, openTab: .frames)
-                    }
-                    Button("Duplicate Event") {
-                        if let copy = try? state.store.duplicateEvent(ev) {
-                            state.reloadLibrary()
-                            state.selectedEventID = copy.id
-                        }
-                    }
-                    Divider()
-                    Button("Delete Event", role: .destructive) {
-                        pendingDeleteEvent = ev
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .accessibilityLabel("More actions for \(ev.name)")
             }
+            .frame(height: previewHeight)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isSelected ? 2 : 1)
+            )
 
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ev.name)
+                    .font(.callout.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text("\(frameCount) \(frameCount == 1 ? "frame" : "frames") · \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 2)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            state.enterEvent(ev, openTab: .capture)
+        }
+        .onTapGesture(count: 1) {
+            state.selectedEventID = ev.id
+        }
+        .contextMenu {
+            Button("Open Booth") { state.enterEvent(ev, openTab: .capture) }
+            Button("Edit Frames") { state.enterEvent(ev, openTab: .frames) }
+            Button("Modify Event") { state.enterEvent(ev, openTab: .events) }
             Divider()
-
-            HStack(spacing: 8) {
-                Button {
-                    state.enterEvent(ev, openTab: .capture)
-                } label: {
-                    Label("Open Booth", systemImage: "camera.fill")
-                        .frame(maxWidth: .infinity)
+            Button("Duplicate Event") {
+                if let copy = try? state.store.duplicateEvent(ev) {
+                    state.reloadLibrary()
+                    state.selectedEventID = copy.id
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-
-                Button {
-                    state.enterEvent(ev, openTab: .frames)
-                } label: {
-                    Text("Frames")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    state.enterEvent(ev, openTab: .events)
-                } label: {
-                    Text("Modify")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            }
+            Button("Delete Event", role: .destructive) {
+                pendingDeleteEvent = ev
             }
         }
-        .padding(14)
-        .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color(studioHex: p.border), lineWidth: 1)
-        )
+        .accessibilityElement(children: .combine)
+    }
+
+    // Selected Event Detail Inspector (single deliberate accent CTA)
+    private func inspectorPane(_ p: StudioPalette) -> some View {
+        VStack(spacing: 0) {
+            if let ev = selectedEvent {
+                let frameCount = state.store.listTemplates(forEventID: ev.id).count
+                let sessionCount = state.store.listSessions(eventID: ev.id, limit: 500).count
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        // Large Strip Preview
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(studioHex: p.bgCanvas))
+                            if let thumb = eventPreviews[ev.id] {
+                                Image(nsImage: thumb)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .padding(14)
+                                    .shadow(color: .black.opacity(p.isDark ? 0.5 : 0.16), radius: 12, y: 6)
+                            } else {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                        .font(.title)
+                                        .foregroundStyle(.tertiary)
+                                    Text("Add a frame in Frames to preview")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(height: 220)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(ev.name)
+                                .font(.title3.weight(.semibold))
+                            if !ev.branding.title.isEmpty && ev.branding.title != ev.name {
+                                Text(ev.branding.title)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        // Primary CTA (the one deliberate focal accent on the screen)
+                        Button {
+                            state.enterEvent(ev, openTab: .capture)
+                        } label: {
+                            Label("Open Booth", systemImage: "camera.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                state.enterEvent(ev, openTab: .frames)
+                            } label: {
+                                Text("Edit Frames").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                state.enterEvent(ev, openTab: .events)
+                            } label: {
+                                Text("Modify Event").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        Divider()
+
+                        // Real Event Metadata
+                        VStack(alignment: .leading, spacing: 8) {
+                            inspectorRow("Frames", value: "\(frameCount)")
+                            inspectorRow("Sessions", value: "\(sessionCount)")
+                            inspectorRow("Countdown", value: "\(ev.settings.countdown)s")
+                            inspectorRow("Share QR", value: ev.settings.shareEnabled ? "Enabled" : "Off")
+                            inspectorRow("Updated", value: String(ev.updatedAt.prefix(10)))
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 8) {
+                            Button {
+                                if let copy = try? state.store.duplicateEvent(ev) {
+                                    state.reloadLibrary()
+                                    state.selectedEventID = copy.id
+                                }
+                            } label: {
+                                Text("Duplicate").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                pendingDeleteEvent = ev
+                            } label: {
+                                Text("Delete").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(16)
+                }
+            } else {
+                ContentUnavailableView(
+                    "No Event Selected",
+                    systemImage: "sidebar.right",
+                    description: Text("Select an event on the left to inspect its frames and settings.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color(studioHex: p.bgPanel))
+    }
+
+    private func inspectorRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(.primary)
+        }
     }
 
     private func loadPreviews() {
         for ev in state.events {
-            if eventPreviews[ev.id] != nil { continue }
             if let first = state.store.listTemplates(forEventID: ev.id).first,
                let doc = try? LayoutDocument.load(from: first.url),
-               let img = CollageRenderer.render(document: doc, photos: [], scale: 0.14) {
+               let img = CollageRenderer.render(document: doc, photos: [], scale: 0.22) {
                 eventPreviews[ev.id] = img
             }
         }
@@ -278,8 +435,8 @@ private struct CreateEventSheet: View {
         NavigationStack {
             Form {
                 Section("Event Info") {
-                    TextField("Event Name (e.g. Sarah & Mike Wedding)", text: $name)
-                    TextField("Guest Display Title (optional)", text: $guestTitle)
+                    TextField("Event Name", text: $name)
+                    TextField("Guest Display Title", text: $guestTitle)
                     ColorPicker("Event Accent Color", selection: $accentColor, supportsOpacity: false)
                     Stepper("Countdown Timer: \(countdown) sec", value: $countdown, in: 1...15)
                 }
@@ -291,14 +448,14 @@ private struct CreateEventSheet: View {
                         }
                     }
                     Picker("Open Directly Into", selection: $openDestination) {
-                        Text("Frame Editor (Design Strip)").tag(StudioTab.frames)
+                        Text("Frame Editor").tag(StudioTab.frames)
                         Text("Capture Booth").tag(StudioTab.capture)
                         Text("Event Settings").tag(StudioTab.events)
                     }
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Create New Event")
+            .navigationTitle("New Event")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -313,7 +470,7 @@ private struct CreateEventSheet: View {
                             settings: EventSettings(countdown: countdown),
                             branding: EventBranding(
                                 title: guestTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? eventName : guestTitle,
-                                subtitle: "Tap to start your session",
+                                subtitle: "",
                                 accentColor: hex
                             )
                         )
@@ -337,7 +494,7 @@ private struct CreateEventSheet: View {
                 }
             }
         }
-        .frame(minWidth: 460, minHeight: 380)
+        .frame(minWidth: 440, minHeight: 360)
         .onAppear {
             accentColor = Color(studioHex: state.palette.accent)
         }

@@ -153,6 +153,34 @@ public final class StudioAppState: ObservableObject {
     @Published public var cameraBackend: CameraBackendMode = .auto
     @Published public var statusMessage: String = "Ready"
 
+    // Shared zoom state for Cmd+ / Cmd- / Cmd0 across Event Launcher, Frames, and Sessions
+    @Published public var canvasZoom: CGFloat = 1.0
+    @Published public var browserZoom: CGFloat = 1.0
+
+    public func zoomIn() {
+        if hasEnteredEvent && activeTab == .frames {
+            canvasZoom = min(3.0, round((canvasZoom + 0.15) * 100) / 100)
+        } else {
+            browserZoom = min(1.8, round((browserZoom + 0.15) * 100) / 100)
+        }
+    }
+
+    public func zoomOut() {
+        if hasEnteredEvent && activeTab == .frames {
+            canvasZoom = max(0.35, round((canvasZoom - 0.15) * 100) / 100)
+        } else {
+            browserZoom = max(0.7, round((browserZoom - 0.15) * 100) / 100)
+        }
+    }
+
+    public func resetZoom() {
+        if hasEnteredEvent && activeTab == .frames {
+            canvasZoom = 1.0
+        } else {
+            browserZoom = 1.0
+        }
+    }
+
     // Capture session state
     @Published public var capturedPhotos: [NSImage] = []
     @Published public var countdownValue: Int?

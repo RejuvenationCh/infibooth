@@ -731,7 +731,7 @@ struct SessionsWorkspaceView: View {
             } else {
                 HSplitView {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: round(145 * state.browserZoom)), spacing: 12)], spacing: 12) {
                             ForEach(state.sessions) { sess in
                                 let sel = state.selectedSessionID == sess.id
                                 VStack(alignment: .leading, spacing: 6) {

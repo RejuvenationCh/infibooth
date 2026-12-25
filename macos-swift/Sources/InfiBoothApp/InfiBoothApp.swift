@@ -34,9 +34,20 @@ struct InfiBoothMainApp: App {
                 Button("Save Layout Copy") { state.saveCurrentTemplate(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
-            CommandMenu("Workspace") {
-                Button("All Events (Startup Hub)") { state.returnToEventLauncher() }
+            CommandGroup(after: .toolbar) {
+                Button("Zoom In") { state.zoomIn() }
+                    .keyboardShortcut("=", modifiers: .command)
+                Button("Zoom In (+)") { state.zoomIn() }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button("Zoom Out") { state.zoomOut() }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button("Actual Size / Fit") { state.resetZoom() }
                     .keyboardShortcut("0", modifiers: .command)
+                Divider()
+            }
+            CommandMenu("Workspace") {
+                Button("All Events") { state.returnToEventLauncher() }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
                 Divider()
                 ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { index, tab in
                     Button(tab.rawValue) {
