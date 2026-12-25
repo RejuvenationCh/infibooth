@@ -248,17 +248,28 @@ FONT_MONO_STRONG = 'V2PlexMonoSemiBold'
 
 
 def _register():
-    fonts = {
-        'V2UI': 'Barlow-Regular.ttf',
-        'V2UISemiBold': 'Barlow-SemiBold.ttf',
+    sf_mac = Path('/System/Library/Fonts/SFNS.ttf')
+    sf_mono_mac = Path('/System/Library/Fonts/SFNSMono.ttf')
+    if sf_mac.is_file():
+        LabelBase.register(name='V2UI', fn_regular=str(sf_mac))
+        LabelBase.register(name='V2UISemiBold', fn_regular=str(sf_mac))
+    else:
+        for name, filename in (('V2UI', 'Barlow-Regular.ttf'),
+                               ('V2UISemiBold', 'Barlow-SemiBold.ttf')):
+            path = FONT_DIR / filename
+            if path.is_file():
+                LabelBase.register(name=name, fn_regular=str(path))
+    mono_fonts = {
         FONT_MONO: 'IBMPlexMono-Regular.ttf',
         FONT_MONO_MEDIUM: 'IBMPlexMono-Medium.ttf',
         FONT_MONO_STRONG: 'IBMPlexMono-SemiBold.ttf',
     }
-    for name, filename in fonts.items():
+    for name, filename in mono_fonts.items():
         path = FONT_DIR / filename
         if path.is_file():
             LabelBase.register(name=name, fn_regular=str(path))
+        elif sf_mono_mac.is_file():
+            LabelBase.register(name=name, fn_regular=str(sf_mono_mac))
 
 
 _register()
@@ -392,10 +403,12 @@ class PaperButton(ButtonBehavior, Label):
             *self.line_color[:3], self.line_color[3] * 0.6)
         self.color = self.text_color if not self.disabled else (
             *self.text_color[:3], self.text_color[3] * 0.6)
-        self._active_color.rgba = (self.active_color if self.active
-                                   else TRANSPARENT)
+        self._active_color.rgba = TRANSPARENT
         self._active_line.pos = (self.x + dp(8), self.y)
         self._active_line.size = (max(1, self.width - dp(16)), dp(2))
+        if self.active and self.fill_color[3] == 0:
+            self._fill_color.rgba = BG_PANEL
+            self._line_color.rgba = BORDER
         self.shorten = True
         self.shorten_from = 'right'
         self.max_lines = 1
@@ -406,15 +419,27 @@ class PaperButton(ButtonBehavior, Label):
 
 
 class TabButton(PaperButton):
-    """Top workbench navigation tab with a chinagraph active underline."""
+    """Segmented studio navigation tab matching the prototype."""
 
     def __init__(self, text='', **kwargs):
         kwargs.setdefault('fill', TRANSPARENT)
         kwargs.setdefault('line', TRANSPARENT)
         kwargs.setdefault('font', FONT_DISPLAY_MEDIUM)
-        kwargs.setdefault('font_size', 13.5)
+        kwargs.setdefault('font_size', 12.5)
         super().__init__(text, **kwargs)
-        self.height = dp(32)
+        self.height = dp(28)
+
+    def _sync(self, *args):
+        super()._sync(*args)
+        self.bold = bool(self.active)
+        if self.active:
+            self._fill_color.rgba = BG_PANEL
+            self._line_color.rgba = BORDER
+            self.color = TEXT
+        else:
+            self._fill_color.rgba = (*BG_PANEL[:3], 0.45) if self.hovered else TRANSPARENT
+            self._line_color.rgba = TRANSPARENT
+            self.color = TEXT if self.hovered else TEXT_2
 
 
 class Panel(Widget):
@@ -466,19 +491,19 @@ def style_spinner(spinner, *, height=30, font_size=13):
         spinner.canvas.before.clear()
         with spinner.canvas.before:
             fill_color = Color(*(PAPER_3 if not spinner.disabled else PAPER_4))
-            rect = RoundedRectangle(pos=spinner.pos, size=spinner.size, radius=[dp(5)])
-            edge_color = Color(*RULE)
-            edge = Line(rounded_rectangle=(spinner.x, spinner.y, spinner.width, spinner.height, dp(5)),
+            rect = RoundedRectangle(pos=spinner.pos, size=spinner.size, radius=[dp(6)])
+            edge_color = Color(*TRANSPARENT)
+            edge = Line(rounded_rectangle=(spinner.x, spinner.y, spinner.width, spinner.height, dp(6)),
                         width=1)
         spinner._v2_spinner_bg = (fill_color, rect, edge_color, edge)
 
         def sync(*_args):
             rect.pos = spinner.pos
             rect.size = spinner.size
-            edge.rounded_rectangle = (spinner.x, spinner.y, spinner.width, spinner.height, dp(5))
+            edge.rounded_rectangle = (spinner.x, spinner.y, spinner.width, spinner.height, dp(6))
             fill_color.rgba = PAPER_4 if spinner.disabled else PAPER_3
-            edge_color.rgba = RULE
-        spinner.bind(pos=sync, size=sync, disabled=sync)
+            edge_color.rgba = BORDER if spinner.is_open else TRANSPARENT
+        spinner.bind(pos=sync, size=sync, disabled=sync, is_open=sync)
         sync()
     return spinner
 

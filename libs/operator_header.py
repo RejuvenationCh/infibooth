@@ -47,7 +47,7 @@ class OperatorHeader(BoxLayout):
 
         from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
         with self.canvas.before:
-            Color(*ui_v2.PAPER_4)
+            Color(*ui_v2.BG_PANEL)
             self._background = Rectangle(pos=self.pos, size=self.size)
         with self.canvas.after:
             self._rule_color = ui_v2.RULE
@@ -70,8 +70,14 @@ class OperatorHeader(BoxLayout):
             halign='left', valign='middle', shorten=True, max_lines=1))
         self.add_widget(brand)
 
-        nav = BoxLayout(size_hint=(None, None), width=dp(430), height=dp(32),
-                        spacing=dp(2), pos_hint={'center_y': 0.5})
+        nav = BoxLayout(size_hint=(None, None), width=dp(410), height=dp(34),
+                        spacing=dp(2), padding=(dp(3), dp(3), dp(3), dp(3)),
+                        pos_hint={'center_y': 0.5})
+        with nav.canvas.before:
+            self._nav_tray_color = Color(*ui_v2.BG_RAISED)
+            self._nav_tray = RoundedRectangle(pos=nav.pos, size=nav.size, radius=[dp(8)])
+        nav.bind(pos=lambda inst, *_: setattr(self._nav_tray, 'pos', inst.pos),
+                 size=lambda inst, *_: setattr(self._nav_tray, 'size', inst.size))
         self.nav_buttons = {}
         for key, text in NAV_ITEMS:
             button = ui_v2.TabButton(text, size_hint=(1, 1), active=(key == active))
@@ -90,7 +96,7 @@ class OperatorHeader(BoxLayout):
             self._camera_pill_bg_color = Color(*ui_v2.BG_RAISED)
             self._camera_pill_rect = RoundedRectangle(
                 pos=camera_box.pos, size=camera_box.size, radius=[dp(7)])
-            self._camera_pill_border_color = Color(*ui_v2.BORDER)
+            self._camera_pill_border_color = Color(*ui_v2.TRANSPARENT)
             self._camera_pill_line = Line(
                 rounded_rectangle=(camera_box.x, camera_box.y,
                                    camera_box.width, camera_box.height, dp(7)),
@@ -139,8 +145,8 @@ class OperatorHeader(BoxLayout):
 
         self.photos_button = ui_v2.PaperButton(
             'Open photos', size_hint=(None, None), size=(dp(106), dp(32)),
-            fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
-            color=ui_v2.INK, font=ui_v2.FONT_BODY, font_size=12)
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            color=ui_v2.INK_2, font=ui_v2.FONT_BODY, font_size=12)
         self.photos_button.bind(on_release=self._photos)
         self.photos_button.pos_hint = {'center_y': 0.5}
         self.add_widget(self.photos_button)

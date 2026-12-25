@@ -689,7 +689,7 @@ class _Monitor(BoxLayout):
     def _redraw(self, *args):
         self.canvas.before.clear()
         with self.canvas.before:
-            Color(*MONITOR_STAGE)
+            Color(*ui_v2.MONITOR)
             Rectangle(pos=self.pos, size=self.size)
 
 
@@ -900,6 +900,11 @@ class SessionsView(BoxLayout):
         from libs.workspace_dock import DockPanel, DockWorkspace
         sheet = BoxLayout(orientation='vertical', size_hint=(1, 1),
                           padding=(dp(16), dp(12)), spacing=dp(8))
+        with sheet.canvas.before:
+            Color(*ui_v2.BG_CANVAS)
+            sheet._bg = Rectangle(pos=sheet.pos, size=sheet.size)
+        sheet.bind(pos=lambda i, *_: setattr(i._bg, 'pos', i.pos),
+                   size=lambda i, *_: setattr(i._bg, 'size', i.size))
         caption = BoxLayout(size_hint=(1, None), height=dp(34))
         self.sessions_header_row = caption
         self.sessions_header = _line('Saved sessions', size=13, width=120,

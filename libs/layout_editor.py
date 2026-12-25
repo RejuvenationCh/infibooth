@@ -1841,27 +1841,80 @@ class LayoutEditorScreen(screens.ColorScreen):
         ).open()
 
     def _build_tool_rail(self):
+        from kivy.uix.behaviors import ButtonBehavior
+        from kivy.graphics import RoundedRectangle as _RR
+
+        class _ToolIconButton(ButtonBehavior, Widget):
+            def __init__(self, kind, callback, **kwargs):
+                super().__init__(size_hint=(None, None), size=(dp(34), dp(34)), **kwargs)
+                self._kind = kind
+                self._cb = callback
+                with self.canvas.before:
+                    self._bg_col = Color(*ui_v2.BG_RAISED)
+                    self._bg = _RR(pos=self.pos, size=self.size, radius=[dp(7)])
+                self.bind(pos=self._draw, size=self._draw, state=self._draw)
+                self._draw()
+
+            def _draw(self, *_args):
+                self._bg.pos = self.pos
+                self._bg.size = self.size
+                self._bg_col.rgba = ui_v2.SELECTED if self.state == 'down' else ui_v2.BG_RAISED
+                self.canvas.after.clear()
+                cx, cy = self.center_x, self.center_y
+                s = dp(7)
+                with self.canvas.after:
+                    Color(*ui_v2.INK)
+                    if self._kind == 'photo':
+                        Line(rectangle=(cx - s, cy - s * 0.8, s * 2, s * 1.6), width=1.3)
+                        Line(points=[cx - s, cy - s * 0.4, cx - s * 0.2, cy + s * 0.2,
+                                     cx + s * 0.3, cy - s * 0.2, cx + s, cy + s * 0.3], width=1.2)
+                    elif self._kind == 'art':
+                        Line(rectangle=(cx - s, cy - s, s * 2, s * 2), width=1.3)
+                        Line(circle=(cx, cy, s * 0.45), width=1.2)
+                    elif self._kind == 'text':
+                        Line(points=[cx - s * 0.85, cy + s * 0.85, cx + s * 0.85, cy + s * 0.85], width=1.5)
+                        Line(points=[cx, cy + s * 0.85, cx, cy - s * 0.85], width=1.5)
+                        Line(points=[cx - s * 0.4, cy - s * 0.85, cx + s * 0.4, cy - s * 0.85], width=1.3)
+                    elif self._kind == 'crop':
+                        Line(points=[cx - s * 0.6, cy + s, cx - s * 0.6, cy - s * 0.6, cx + s, cy - s * 0.6], width=1.4)
+                        Line(points=[cx - s, cy + s * 0.6, cx + s * 0.6, cy + s * 0.6, cx + s * 0.6, cy - s], width=1.4)
+                    elif self._kind == 'snap':
+                        Line(points=[cx - s, cy, cx + s, cy], width=1.2)
+                        Line(points=[cx, cy - s, cx, cy + s], width=1.2)
+                        Line(circle=(cx, cy, s * 0.45), width=1.3)
+                    elif self._kind == 'grid':
+                        Line(rectangle=(cx - s, cy - s, s * 2, s * 2), width=1.2)
+                        Line(points=[cx, cy - s, cx, cy + s], width=1.1)
+                        Line(points=[cx - s, cy, cx + s, cy], width=1.1)
+                    elif self._kind == 'zoom_in':
+                        Line(circle=(cx - dp(1.5), cy + dp(1.5), s * 0.72), width=1.3)
+                        Line(points=[cx + dp(2.5), cy - dp(2.5), cx + s, cy - s], width=1.4)
+                        Line(points=[cx - dp(4.5), cy + dp(1.5), cx + dp(1.5), cy + dp(1.5)], width=1.2)
+                        Line(points=[cx - dp(1.5), cy - dp(1.5), cx - dp(1.5), cy + dp(4.5)], width=1.2)
+                    elif self._kind == 'zoom_out':
+                        Line(circle=(cx - dp(1.5), cy + dp(1.5), s * 0.72), width=1.3)
+                        Line(points=[cx + dp(2.5), cy - dp(2.5), cx + s, cy - s], width=1.4)
+                        Line(points=[cx - dp(4.5), cy + dp(1.5), cx + dp(1.5), cy + dp(1.5)], width=1.2)
+
+            def on_release(self):
+                self._cb()
+
         rail = BoxLayout(orientation='vertical', size_hint=(None, 1),
-                         width=dp(44), spacing=dp(4),
-                         padding=(dp(5), dp(8), dp(5), dp(8)))
-        self._panel_background(rail, ui_v2.PAPER_4)
+                         width=dp(46), spacing=dp(5),
+                         padding=(dp(6), dp(10), dp(6), dp(10)))
+        self._panel_background(rail, ui_v2.BG_PANEL)
         tools = (
-            ('Ph+', self.on_add_photo),
-            ('Art', self.on_import_frame),
-            ('Txt', self.on_add_text),
-            ('Crp', self.on_toggle_crop_mode),
-            ('Snp', self.on_toggle_snap),
-            ('Grd', self.on_toggle_grid),
-            ('Z+', self.on_zoom_in),
-            ('Z-', self.on_zoom_out),
+            ('photo', self.on_add_photo),
+            ('art', self.on_import_frame),
+            ('text', self.on_add_text),
+            ('crop', self.on_toggle_crop_mode),
+            ('snap', self.on_toggle_snap),
+            ('grid', self.on_toggle_grid),
+            ('zoom_in', self.on_zoom_in),
+            ('zoom_out', self.on_zoom_out),
         )
-        for label_text, callback in tools:
-            btn = _make_button(
-                label_text, callback, width=dp(34), height=dp(32),
-                font_size=sp(11), font=ui_v2.FONT_MONO_STRONG,
-                fill=ui_v2.PAPER_3, line=ui_v2.TRANSPARENT,
-                text_color=TEXT_COLOR)
-            rail.add_widget(btn)
+        for kind, callback in tools:
+            rail.add_widget(_ToolIconButton(kind, callback))
         rail.add_widget(Widget(size_hint=(1, 1)))
         return rail
 

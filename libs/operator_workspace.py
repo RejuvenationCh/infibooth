@@ -14,7 +14,7 @@ from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, InstructionGroup, Line, Rectangle
+from kivy.graphics import Color, InstructionGroup, Line, Rectangle, RoundedRectangle
 from kivy.logger import Logger
 from kivy.metrics import dp, sp
 from kivy.uix.behaviors import ButtonBehavior
@@ -76,10 +76,12 @@ def _label(text='', height=dp(22), size=(1, None), color=TEXT, bold=False, halig
     return label
 
 
-def _button(text, callback, color=SECONDARY, width=None, height=dp(34), size_hint=(None, None),
+def _button(text, callback, color=None, width=None, height=dp(34), size_hint=(None, None),
             font_size=None, font=None, outline=False):
-    fill = ui_v2.TRANSPARENT if outline else color
-    line = ui_v2.RULE_STRONG if outline else ui_v2.TRANSPARENT
+    if color is None:
+        color = ui_v2.BG_RAISED
+    fill = ui_v2.BG_RAISED if outline else color
+    line = ui_v2.TRANSPARENT
     text_color = ui_v2.INK if outline else _contrast_text(color)
     button = ui_v2.PaperButton(
         text=text, size_hint=size_hint, size=(width or dp(120), height),
@@ -117,11 +119,11 @@ class ShotTile(ButtonBehavior, BoxLayout):
         self.on_select = on_select
         self.background_normal = ''
         with self.canvas.before:
-            self._bg_color = Color(*ui_v2.PAPER_3)
-            self._bg = Rectangle(pos=self.pos, size=self.size)
+            self._bg_color = Color(*ui_v2.BG_RAISED)
+            self._bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(7)])
             self._border_color = Color(*ui_v2.TRANSPARENT)
-            self._border = Line(rectangle=(self.x, self.y, self.width, self.height),
-                                width=dp(1.5))
+            self._border = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(7)),
+                                width=dp(1.4))
         self.bind(pos=self._sync_bg, size=self._sync_bg)
         media = FloatLayout(size_hint=(1, 1))
         self.image = Image(fit_mode='cover', size_hint=(1, 1), opacity=0)
@@ -151,7 +153,7 @@ class ShotTile(ButtonBehavior, BoxLayout):
     def _sync_bg(self, *args):
         self._bg.pos = self.pos
         self._bg.size = self.size
-        self._border.rectangle = (self.x, self.y, self.width, self.height)
+        self._border.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(7))
 
     def set_state(self, path=None, selected=False, taken=False):
         target = path or ''
@@ -513,26 +515,30 @@ class CaptureWorkspaceView(BoxLayout):
         self.preview_caption.shorten_from = 'right'
         bar.add_widget(self.preview_caption)
         self.live_button = ui_v2.PaperButton(
-            'Show live preview', size_hint=(None, None), size=(dp(152), dp(30)),
-            fill=ui_v2.TRANSPARENT, line=ui_v2.MONITOR_MUTED,
+            'Show live preview', size_hint=(None, None), size=(dp(146), dp(28)),
+            fill=(1, 1, 1, 0.10), line=ui_v2.TRANSPARENT,
             color=ui_v2.MONITOR_INK, font=ui_v2.FONT_BODY, font_size=11.5)
         self.live_button.bind(on_release=lambda *_: self._show_live())
         bar.add_widget(self.live_button)
         camera_button = ui_v2.PaperButton(
-            'Camera setup', size_hint=(None, None), size=(dp(156), dp(30)),
-            fill=ui_v2.TRANSPARENT, line=ui_v2.MONITOR_MUTED,
+            'Camera setup', size_hint=(None, None), size=(dp(124), dp(28)),
+            fill=(1, 1, 1, 0.10), line=ui_v2.TRANSPARENT,
             color=ui_v2.MONITOR_INK, font=ui_v2.FONT_BODY, font_size=11.5)
         camera_button.bind(on_release=lambda *_: self.workspace.show_page('camera'))
         bar.add_widget(camera_button)
         monitor.add_widget(bar)
         column.add_widget(monitor)
 
-        takes = BoxLayout(orientation='vertical', size_hint=(1, None), height=dp(118),
-                          spacing=dp(5))
+        takes = BoxLayout(orientation='vertical', size_hint=(1, None), height=dp(114),
+                          spacing=dp(5), padding=(dp(10), dp(6), dp(10), dp(6)))
+        with takes.canvas.before:
+            Color(*ui_v2.BG_PANEL)
+            self._takes_bg = Rectangle(pos=takes.pos, size=takes.size)
+        takes.bind(pos=self._sync_rect(self._takes_bg), size=self._sync_rect(self._takes_bg))
         head = BoxLayout(size_hint=(1, None), height=dp(18), spacing=dp(6))
-        takes_kicker = _label('Photos', height=dp(16), size=(dp(44), 1),
-                              color=ui_v2.INK_3, font=ui_v2.FONT_MONO,
-                              font_size=ui_v2.fs(10.5))
+        takes_kicker = _label('Photos', height=dp(16), size=(dp(48), 1),
+                              color=ui_v2.INK_2, font=ui_v2.FONT_STRONG,
+                              font_size=ui_v2.fs(11))
         head.add_widget(takes_kicker)
         self.takes_count = _label('0 / 3', height=dp(16), size=(dp(64), 1),
                                   color=ui_v2.INK, font=ui_v2.FONT_MONO_STRONG,
@@ -540,7 +546,7 @@ class CaptureWorkspaceView(BoxLayout):
         self.takes_count.opacity = 0
         takes_hint = _label('Click a take to review · R retake', height=dp(16),
                             size=(1, 1), color=ui_v2.INK_3,
-                            font=ui_v2.FONT_MONO, font_size=ui_v2.fs(10.5),
+                            font=ui_v2.FONT_BODY, font_size=ui_v2.fs(10.5),
                             halign='right')
         head.add_widget(takes_hint)
         takes.add_widget(head)
@@ -598,6 +604,12 @@ class CaptureWorkspaceView(BoxLayout):
         counter.opacity = 0
 
         self.proof_wrap = FloatLayout(size_hint=(1, None), height=dp(205))
+        with self.proof_wrap.canvas.before:
+            Color(*ui_v2.BG_CANVAS)
+            self._proof_bg = RoundedRectangle(pos=self.proof_wrap.pos, size=self.proof_wrap.size, radius=[dp(8)])
+        self.proof_wrap.bind(
+            pos=lambda inst, *_: setattr(self._proof_bg, 'pos', inst.pos),
+            size=lambda inst, *_: setattr(self._proof_bg, 'size', inst.size))
         self.proof_image = Image(size_hint=(None, None), fit_mode='contain',
                                  allow_stretch=True, keep_ratio=True,
                                  pos_hint={'center_x': 0.5, 'center_y': 0.5})
