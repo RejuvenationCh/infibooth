@@ -1,0 +1,348 @@
+import Foundation
+
+public struct EventSettings: Codable, Equatable, Sendable {
+    public var templates: [String]
+    public var countdown: Int
+    public var filters: Bool
+    public var shareEnabled: Bool
+    public var printEnabled: Bool
+    public var publicGallery: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case templates, countdown, filters
+        case shareEnabled = "share_enabled"
+        case printEnabled = "print_enabled"
+        case publicGallery = "public_gallery"
+    }
+
+    public init(
+        templates: [String] = [],
+        countdown: Int = 5,
+        filters: Bool = false,
+        shareEnabled: Bool = true,
+        printEnabled: Bool = false,
+        publicGallery: Bool = false
+    ) {
+        self.templates = templates
+        self.countdown = countdown
+        self.filters = filters
+        self.shareEnabled = shareEnabled
+        self.printEnabled = printEnabled
+        self.publicGallery = publicGallery
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.templates = try c.decodeIfPresent([String].self, forKey: .templates) ?? []
+        self.countdown = try c.decodeIfPresent(Int.self, forKey: .countdown) ?? 5
+        self.filters = try c.decodeIfPresent(Bool.self, forKey: .filters) ?? false
+        self.shareEnabled = try c.decodeIfPresent(Bool.self, forKey: .shareEnabled) ?? true
+        self.printEnabled = try c.decodeIfPresent(Bool.self, forKey: .printEnabled) ?? false
+        self.publicGallery = try c.decodeIfPresent(Bool.self, forKey: .publicGallery) ?? false
+    }
+}
+
+public struct EventBranding: Codable, Equatable, Sendable {
+    public var title: String
+    public var subtitle: String
+    public var accentColor: String
+
+    enum CodingKeys: String, CodingKey {
+        case title, subtitle
+        case accentColor = "accent_color"
+    }
+
+    public init(title: String = "Photo Booth", subtitle: String = "", accentColor: String = "#D9462F") {
+        self.title = title
+        self.subtitle = subtitle
+        self.accentColor = accentColor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        self.accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? "#D9462F"
+    }
+}
+
+public struct EventRecord: Codable, Equatable, Identifiable, Sendable {
+    public var schemaVersion: Int
+    public var id: String
+    public var name: String
+    public var createdAt: String
+    public var updatedAt: String
+    public var settings: EventSettings
+    public var branding: EventBranding
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case id, name, settings, branding
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        schemaVersion: Int = 1,
+        id: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+        name: String,
+        createdAt: String = ISO8601DateFormatter().string(from: Date()),
+        updatedAt: String = ISO8601DateFormatter().string(from: Date()),
+        settings: EventSettings = EventSettings(),
+        branding: EventBranding = EventBranding()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.settings = settings
+        self.branding = branding
+    }
+}
+
+public struct SessionSummary: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var eventID: String
+    public var eventName: String
+    public var createdAt: String
+    public var status: String
+    public var captureCount: Int
+    public var directory: URL
+    public var previewImageURL: URL?
+    public var shareURL: String?
+
+    public init(
+        id: String, eventID: String, eventName: String, createdAt: String,
+        status: String, captureCount: Int, directory: URL,
+        previewImageURL: URL?, shareURL: String? = nil
+    ) {
+        self.id = id
+        self.eventID = eventID
+        self.eventName = eventName
+        self.createdAt = createdAt
+        self.status = status
+        self.captureCount = captureCount
+        self.directory = directory
+        self.previewImageURL = previewImageURL
+        self.shareURL = shareURL
+    }
+}
+
+public struct EventAndSessionStore: Sendable {
+    public let paths: AppPaths
+
+    public init(paths: AppPaths = AppPaths()) {
+        self.paths = paths
+    }
+
+    public func listEvents() -> [EventRecord] {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(at: paths.eventsDir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var results: [EventRecord] = []
+        let decoder = JSONDecoder()
+        for dir in dirs {
+            let file = dir.appendingPathComponent("event.json")
+            guard let data = try? Data(contentsOf: file),
+                  let event = try? decoder.decode(EventRecord.self, from: data) else { continue }
+            results.append(event)
+        }
+        return results.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    public func saveEvent(_ event: EventRecord) throws {
+        var updated = event
+        updated.updatedAt = ISO8601DateFormatter().string(from: Date())
+        let dir = paths.eventsDir.appendingPathComponent(updated.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(updated)
+        try data.write(to: dir.appendingPathComponent("event.json"), options: .atomic)
+    }
+
+    public func listTemplates() -> [(filename: String, url: URL, name: String)] {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: paths.templatesDir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return files
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { url in
+                let name = (try? LayoutDocument.load(from: url).name) ?? url.deletingPathExtension().lastPathComponent
+                return (url.lastPathComponent, url, name)
+            }
+    }
+
+    /// Fast read-only listing of saved sessions for a specific event (or all events when `eventID == nil`).
+    public func listSessions(eventID: String? = nil, limit: Int = 200) -> [SessionSummary] {
+        let fm = FileManager.default
+        let events = listEvents()
+        let filteredEvents = eventID == nil ? events : events.filter { $0.id == eventID }
+        var summaries: [SessionSummary] = []
+
+        for event in filteredEvents {
+            let sessionsDir = paths.eventsDir
+                .appendingPathComponent(event.id, isDirectory: true)
+                .appendingPathComponent("sessions", isDirectory: true)
+            guard let dirs = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else {
+                continue
+            }
+            for dir in dirs {
+                let jsonFile = dir.appendingPathComponent("session.json")
+                guard let data = try? Data(contentsOf: jsonFile),
+                      let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let sid = (raw["id"] as? String) ?? dir.lastPathComponent
+                let created = (raw["created_at"] as? String) ?? ""
+                let status = (raw["status"] as? String) ?? "completed"
+                let captures = (raw["captures"] as? [Any])?.count ?? (raw["capture_count"] as? Int) ?? 0
+                let shareURL = (raw["share_url"] as? String) ?? ((raw["delivery"] as? [String: Any])?["url"] as? String)
+
+                let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
+                let candidates = [
+                    outputsDir.appendingPathComponent("collage_small.jpg"),
+                    outputsDir.appendingPathComponent("collage.jpg"),
+                    outputsDir.appendingPathComponent("collage.png"),
+                ]
+                let preview = candidates.first { fm.fileExists(atPath: $0.path) }
+
+                summaries.append(SessionSummary(
+                    id: sid, eventID: event.id, eventName: event.name,
+                    createdAt: created, status: status, captureCount: captures,
+                    directory: dir, previewImageURL: preview, shareURL: shareURL
+                ))
+            }
+        }
+        return Array(summaries.sorted { $0.createdAt > $1.createdAt }.prefix(limit))
+    }
+
+    /// Saves a completed capture session (originals + rendered collage) atomically.
+    public func saveCompletedSession(
+        event: EventRecord,
+        captureImages: [Data],
+        collageJPEG: Data,
+        shareURL: String? = nil
+    ) throws -> SessionSummary {
+        let sid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        let sessionDir = paths.eventsDir
+            .appendingPathComponent(event.id, isDirectory: true)
+            .appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent(String(sid), isDirectory: true)
+        let originalsDir = sessionDir.appendingPathComponent("originals", isDirectory: true)
+        let outputsDir = sessionDir.appendingPathComponent("outputs", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: originalsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outputsDir, withIntermediateDirectories: true)
+
+        var captureNames: [String] = []
+        for (idx, imgData) in captureImages.enumerated() {
+            let name = String(format: "photo_%02d.jpg", idx + 1)
+            try imgData.write(to: originalsDir.appendingPathComponent(name), options: .atomic)
+            captureNames.append("originals/\(name)")
+        }
+        let collageURL = outputsDir.appendingPathComponent("collage.jpg")
+        try collageJPEG.write(to: collageURL, options: .atomic)
+
+        let now = ISO8601DateFormatter().string(from: Date())
+        var record: [String: Any] = [
+            "schema_version": 1,
+            "id": String(sid),
+            "event_id": event.id,
+            "created_at": now,
+            "status": "completed",
+            "capture_count": captureImages.count,
+            "captures": captureNames,
+            "outputs": [["path": "outputs/collage.jpg", "kind": "collage"]],
+        ]
+        if let url = shareURL { record["share_url"] = url }
+        let jsonData = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
+        try jsonData.write(to: sessionDir.appendingPathComponent("session.json"), options: .atomic)
+
+        return SessionSummary(
+            id: String(sid), eventID: event.id, eventName: event.name,
+            createdAt: now, status: "completed", captureCount: captureImages.count,
+            directory: sessionDir, previewImageURL: collageURL, shareURL: shareURL
+        )
+    }
+}
+
+/// Comment-preserving INI reader/writer for `config.ini` (`[Operator]` theme/accent + `[Camera]` backend).
+public struct StudioPreferencesStore: Sendable {
+    public let paths: AppPaths
+
+    public init(paths: AppPaths = AppPaths()) {
+        self.paths = paths
+    }
+
+    public func readValue(section: String, key: String, default defaultValue: String = "") -> String {
+        guard let text = try? String(contentsOf: paths.configFile, encoding: .utf8) else {
+            return defaultValue
+        }
+        let lines = text.components(separatedBy: .newlines)
+        var inSection = false
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                inSection = trimmed.lowercased() == "[\(section.lowercased())]"
+                continue
+            }
+            guard inSection, !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix(";"),
+                  let eq = trimmed.firstIndex(of: "=") else { continue }
+            let k = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
+            if k.caseInsensitiveCompare(key) == .orderedSame {
+                let raw = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                return raw.isEmpty ? defaultValue : raw
+            }
+        }
+        return defaultValue
+    }
+
+    public func writeValue(section: String, key: String, value: String) {
+        let existing = (try? String(contentsOf: paths.configFile, encoding: .utf8)) ?? ""
+        var lines = existing.isEmpty ? [] : existing.components(separatedBy: .newlines)
+        let header = "[\(section)]"
+        var sectionStart: Int?
+        var sectionEnd = lines.count
+
+        for (i, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.caseInsensitiveCompare(header) == .orderedSame {
+                sectionStart = i
+            } else if sectionStart != nil && trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                sectionEnd = i
+                break
+            }
+        }
+
+        let replacement = "\(key) = \(value)"
+        if let start = sectionStart {
+            var replaced = false
+            for i in (start + 1)..<sectionEnd {
+                let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                if !trimmed.hasPrefix("#"), let eq = trimmed.firstIndex(of: "=") {
+                    let k = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
+                    if k.caseInsensitiveCompare(key) == .orderedSame {
+                        lines[i] = replacement
+                        replaced = true
+                        break
+                    }
+                }
+            }
+            if !replaced {
+                lines.insert(replacement, at: sectionEnd)
+            }
+        } else {
+            if let last = lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.append("")
+            }
+            lines.append(header)
+            lines.append(replacement)
+        }
+
+        try? FileManager.default.createDirectory(at: paths.configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (lines.joined(separator: "\n") + "\n").write(to: paths.configFile, atomically: true, encoding: .utf8)
+    }
+}

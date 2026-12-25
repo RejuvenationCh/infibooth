@@ -8,6 +8,8 @@ logs/
 .team/
 .pytest_cache/
 dist/
+macos-swift/.build/
+macos-swift/dist/
 packaging/build/
 
 # Generated workstation state and local-only data

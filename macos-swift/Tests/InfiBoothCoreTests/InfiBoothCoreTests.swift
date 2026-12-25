@@ -1,0 +1,75 @@
+import Foundation
+import XCTest
+@testable import InfiBoothCore
+
+final class InfiBoothCoreTests: XCTestCase {
+    func testAllStudioThemesPassWCAGContrast() {
+        for id in StudioThemeID.allCases {
+            let p = StudioPalette.palette(for: id)
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.text, p.bgPanel), 10.0, "\(id)")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.error, p.bgRaised), 4.5, "\(id)")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.borderStrong, p.bgApp), 3.0, "\(id)")
+        }
+        let custom = StudioPalette.palette(for: .studioStone, customAccent: "#1F7A4C")
+        XCTAssertEqual(custom.accent, "#1F7A4C")
+    }
+
+    func testLayoutEditorSingleAndMultiAlignDistributeAndUndo() {
+        var engine = LayoutEditorEngine(document: LayoutDocument(page: LayoutPage(width: 600, height: 1000)))
+        let p1 = engine.addPhotoLayer()
+        engine.updateLayer(id: p1.id) {
+            $0.x = 50; $0.y = 80; $0.width = 200; $0.height = 300
+        }
+        engine.alignSelected(.center)
+        XCTAssertEqual(engine.document.layers[0].x, 200, accuracy: 0.01)
+        engine.alignSelected(.middle)
+        XCTAssertEqual(engine.document.layers[0].y, 350, accuracy: 0.01)
+        engine.alignSelected(.right)
+        XCTAssertEqual(engine.document.layers[0].x, 400, accuracy: 0.01)
+
+        XCTAssertTrue(engine.undo())
+        XCTAssertEqual(engine.document.layers[0].x, 200, accuracy: 0.01)
+        XCTAssertTrue(engine.redo())
+        XCTAssertEqual(engine.document.layers[0].x, 400, accuracy: 0.01)
+    }
+
+    func testEventSessionStoreAndCoreGraphicsRenderer() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-swift-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "Test Wedding")
+        try store.saveEvent(ev)
+        XCTAssertEqual(store.listEvents().first?.name, "Test Wedding")
+
+        var engine = LayoutEditorEngine(document: LayoutDocument(name: "2x6 Strip", page: LayoutPage(width: 300, height: 900)))
+        _ = engine.addPhotoLayer()
+        _ = engine.addTextLayer(text: "A & B")
+        let rendered = CollageRenderer.render(document: engine.document, photos: [])
+        XCTAssertNotNil(rendered)
+        let jpeg = try XCTUnwrap(rendered.flatMap { CollageRenderer.jpegData(from: $0) })
+        XCTAssertGreaterThan(jpeg.count, 1000)
+
+        let saved = try store.saveCompletedSession(event: ev, captureImages: [jpeg], collageJPEG: jpeg)
+        XCTAssertEqual(store.listSessions(eventID: ev.id).first?.id, saved.id)
+        XCTAssertNotNil(CollageRenderer.qrCodeImage(for: "https://example.com/photo"))
+    }
+
+    func testPreferencesStorePreservesComments() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-pref-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        try "# keep this comment\n[Operator]\nTHEME = dark\n".write(to: paths.configFile, atomically: true, encoding: .utf8)
+
+        let prefs = StudioPreferencesStore(paths: paths)
+        prefs.writeValue(section: "Operator", key: "THEME", value: "studio_stone")
+        prefs.writeValue(section: "Operator", key: "ACCENT", value: "#1F7A4C")
+        XCTAssertEqual(prefs.readValue(section: "Operator", key: "THEME"), "studio_stone")
+        XCTAssertEqual(prefs.readValue(section: "Operator", key: "ACCENT"), "#1F7A4C")
+        let raw = try String(contentsOf: paths.configFile, encoding: .utf8)
+        XCTAssertTrue(raw.contains("# keep this comment"))
+    }
+}

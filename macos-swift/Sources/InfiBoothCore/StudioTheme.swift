@@ -1,0 +1,162 @@
+import Foundation
+import SwiftUI
+
+public enum StudioThemeID: String, CaseIterable, Codable, Identifiable, Sendable {
+    case studioStone = "studio_stone"
+    case archivalPrint = "archival_print"
+    case darkroomOlive = "darkroom_olive"
+    case smokedGraphite = "smoked_graphite"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .studioStone: return "Studio Stone"
+        case .archivalPrint: return "Archival Print"
+        case .darkroomOlive: return "Darkroom Olive"
+        case .smokedGraphite: return "Smoked Graphite"
+        }
+    }
+
+    public var isDark: Bool {
+        switch self {
+        case .studioStone, .archivalPrint: return false
+        case .darkroomOlive, .smokedGraphite: return true
+        }
+    }
+
+    public static func resolve(_ raw: String?) -> StudioThemeID {
+        let key = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "studio_stone", "light", "daylight": return .studioStone
+        case "archival_print": return .archivalPrint
+        case "darkroom_olive", "midnight": return .darkroomOlive
+        case "smoked_graphite", "dark", "obsidian", "espresso": return .smokedGraphite
+        default: return .studioStone
+        }
+    }
+}
+
+public struct StudioPalette: Sendable {
+    public let id: StudioThemeID
+    public let isDark: Bool
+    public let bgCanvas: String
+    public let bgApp: String
+    public let bgChrome: String
+    public let bgPanel: String
+    public let bgRaised: String
+    public let border: String
+    public let borderStrong: String
+    public let text: String
+    public let text2: String
+    public let text3: String
+    public let accent: String
+    public let accentHover: String
+    public let selected: String
+    public let success: String
+    public let warning: String
+    public let error: String
+
+    public static let accentSwatches: [(name: String, hex: String)] = [
+        ("Vermilion", "#D9462F"),
+        ("Forest", "#1F7A4C"),
+        ("Ultramarine", "#1C2C5C"),
+        ("Chartreuse", "#B8D84E"),
+        ("Terracotta", "#E06D4C"),
+        ("Ink", "#181B21"),
+    ]
+
+    public static func palette(for id: StudioThemeID, customAccent: String? = nil) -> StudioPalette {
+        let validCustom: String? = {
+            guard let raw = customAccent?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  raw.count == 7, raw.hasPrefix("#"),
+                  UInt64(raw.dropFirst(), radix: 16) != nil else { return nil }
+            return raw.uppercased()
+        }()
+
+        switch id {
+        case .studioStone:
+            let acc = validCustom ?? "#D9462F"
+            return StudioPalette(
+                id: id, isDark: false,
+                bgCanvas: "#D6D9DF", bgApp: "#DCE0E6", bgChrome: "#E4E6EB",
+                bgPanel: "#EEF0F3", bgRaised: "#DFE2E8",
+                border: "#CFD4DD", borderStrong: "#697282",
+                text: "#181B21", text2: "#4B5260", text3: "#656E7F",
+                accent: acc, accentHover: validCustom ?? "#C03923",
+                selected: "#D3D7E0", success: "#1F7A4C", warning: "#9A5A12", error: "#A8291F"
+            )
+        case .archivalPrint:
+            let acc = validCustom ?? "#D9433B"
+            return StudioPalette(
+                id: id, isDark: false,
+                bgCanvas: "#DFD9C8", bgApp: "#E5DFD0", bgChrome: "#E9E4D6",
+                bgPanel: "#F1EDE2", bgRaised: "#E3DECB",
+                border: "#D2CAB6", borderStrong: "#6D6553",
+                text: "#1C2C5C", text2: "#485478", text3: "#6C748F",
+                accent: acc, accentHover: validCustom ?? "#BF342D",
+                selected: "#D7D0BA", success: "#1F7A4C", warning: "#9A5A12", error: "#A32620"
+            )
+        case .darkroomOlive:
+            let acc = validCustom ?? "#B8D84E"
+            return StudioPalette(
+                id: id, isDark: true,
+                bgCanvas: "#141614", bgApp: "#171A17", bgChrome: "#1B1E1B",
+                bgPanel: "#222622", bgRaised: "#2B302B",
+                border: "#333A33", borderStrong: "#6B786B",
+                text: "#EBE7DD", text2: "#B2B3A8", text3: "#8A8D82",
+                accent: acc, accentHover: validCustom ?? "#C6E363",
+                selected: "#353B35", success: "#58C484", warning: "#D8B24E", error: "#F28B86"
+            )
+        case .smokedGraphite:
+            let acc = validCustom ?? "#E06D4C"
+            return StudioPalette(
+                id: id, isDark: true,
+                bgCanvas: "#161517", bgApp: "#1A191C", bgChrome: "#1E1D20",
+                bgPanel: "#262529", bgRaised: "#302F34",
+                border: "#38373E", borderStrong: "#72707D",
+                text: "#F0EDE8", text2: "#B5B0AA", text3: "#8F8A85",
+                accent: acc, accentHover: validCustom ?? "#EA7E5F",
+                selected: "#3B3A40", success: "#58C484", warning: "#E0B05C", error: "#F28B86"
+            )
+        }
+    }
+
+    public var accentForegroundHex: String {
+        let rgb = Self.rgbComponents(accent)
+        let lum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b
+        return lum >= 0.56 ? "#141614" : "#FAF9F7"
+    }
+
+    public static func rgbComponents(_ hex: String) -> (r: Double, g: Double, b: Double) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else {
+            return (0.5, 0.5, 0.5)
+        }
+        return (
+            Double((val >> 16) & 0xFF) / 255.0,
+            Double((val >> 8) & 0xFF) / 255.0,
+            Double(val & 0xFF) / 255.0
+        )
+    }
+
+    public static func contrastRatio(_ hex1: String, _ hex2: String) -> Double {
+        func relLum(_ hex: String) -> Double {
+            let c = rgbComponents(hex)
+            func lin(_ v: Double) -> Double {
+                v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+        let l1 = relLum(hex1)
+        let l2 = relLum(hex2)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+}
+
+public extension Color {
+    init(studioHex hex: String, opacity: Double = 1.0) {
+        let c = StudioPalette.rgbComponents(hex)
+        self.init(.sRGB, red: c.r, green: c.g, blue: c.b, opacity: opacity)
+    }
+}
