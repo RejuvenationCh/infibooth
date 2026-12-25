@@ -17,6 +17,8 @@ struct FrameEditorView: View {
     }
 
     @State private var sidebarMode: LeftSidebarMode = .frames
+    @State private var showLeftSidebar: Bool = true
+    @State private var showRightInspector: Bool = true
     @State private var pendingDeleteTemplate: (filename: String, url: URL, name: String)?
     @State private var zoom: CGFloat = 1.0
     @State private var snapEnabled: Bool = true
@@ -45,13 +47,21 @@ struct FrameEditorView: View {
 
             HSplitView {
                 if state.panelsSwapped {
-                    propertiesPane(p).frame(minWidth: 215, idealWidth: propsIdeal, maxWidth: 320)
-                    canvasPane(p).frame(minWidth: 460)
-                    layersPane(p).frame(minWidth: 180, idealWidth: layersIdeal, maxWidth: 280)
+                    if showRightInspector {
+                        propertiesPane(p).frame(minWidth: 175, idealWidth: propsIdeal, maxWidth: 340)
+                    }
+                    canvasPane(p).frame(minWidth: 240, maxWidth: .infinity)
+                    if showLeftSidebar {
+                        layersPane(p).frame(minWidth: 150, idealWidth: layersIdeal, maxWidth: 280)
+                    }
                 } else {
-                    layersPane(p).frame(minWidth: 180, idealWidth: layersIdeal, maxWidth: 280)
-                    canvasPane(p).frame(minWidth: 460)
-                    propertiesPane(p).frame(minWidth: 215, idealWidth: propsIdeal, maxWidth: 320)
+                    if showLeftSidebar {
+                        layersPane(p).frame(minWidth: 150, idealWidth: layersIdeal, maxWidth: 280)
+                    }
+                    canvasPane(p).frame(minWidth: 240, maxWidth: .infinity)
+                    if showRightInspector {
+                        propertiesPane(p).frame(minWidth: 175, idealWidth: propsIdeal, maxWidth: 340)
+                    }
                 }
             }
         }
@@ -80,9 +90,19 @@ struct FrameEditorView: View {
         }
     }
 
-    // MARK: - Document Context Bar
+    // MARK: - Responsive Document Context Bar
     private func documentContextBar(_ p: StudioPalette) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            Button {
+                showLeftSidebar.toggle()
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Toggle Frames & Layers Sidebar")
+            .accessibilityLabel("Toggle Left Sidebar")
+
             Menu {
                 ForEach(state.templates, id: \.filename) { item in
                     Button(item.name) { state.loadTemplate(url: item.url) }
@@ -101,94 +121,118 @@ struct FrameEditorView: View {
                 Label(state.editor.document.name + (state.editor.isDirty ? " *" : ""), systemImage: "doc.richtext")
                     .font(.subheadline.weight(.semibold))
                     .symbolRenderingMode(.hierarchical)
+                    .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
+            .frame(maxWidth: 220, alignment: .leading)
 
-            Text("\(String(state.editor.document.page.dpi)) DPI")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Color(studioHex: p.bgRaised), in: Capsule())
+            Spacer(minLength: 4)
 
-            Menu {
-                Button("2×6 Photo Strip (600×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+            ViewThatFits(in: .horizontal) {
+                // Wide layout: all controls visible
+                HStack(spacing: 6) {
+                    Text("\(String(state.editor.document.page.dpi)) DPI")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(studioHex: p.bgRaised), in: Capsule())
+
+                    Toggle(isOn: $overlayHidden) {
+                        Label(overlayHidden ? "Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .fixedSize()
+
+                    undoRedoControlGroup
+
+                    Divider().frame(height: 14)
+
+                    Button("Save") { state.saveCurrentTemplate(asCopy: false) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+
+                    Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+
+                    Button("Save & Use") {
+                        state.saveCurrentTemplate(asCopy: false)
+                        state.activeTab = .capture
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
                 }
-                Button("4×6 Portrait (1200×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+
+                // Compact layout: narrow windows
+                HStack(spacing: 5) {
+                    undoRedoControlGroup
+
+                    Menu {
+                        Button(overlayHidden ? "Show Overlay" : "Hide Overlay") { overlayHidden.toggle() }
+                        Divider()
+                        Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
+                        Button("Save & Use in Capture") {
+                            state.saveCurrentTemplate(asCopy: false)
+                            state.activeTab = .capture
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .fixedSize()
+
+                    Button("Save") { state.saveCurrentTemplate(asCopy: false) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .fixedSize()
                 }
-                Button("4×6 Landscape (1800×1200)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
-                }
-                Button("4×4 Square (1200×1200)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
-                }
+            }
+
+            Button {
+                showRightInspector.toggle()
             } label: {
-                Label("New Frame", systemImage: "plus")
+                Image(systemName: "sidebar.right")
             }
-            .menuStyle(.borderedButton)
+            .buttonStyle(.bordered)
             .controlSize(.small)
-            .fixedSize()
-
-            Spacer()
-
-            Toggle(isOn: $overlayHidden) {
-                Label(overlayHidden ? "Overlay Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .fixedSize()
-            .help("Hide or show full-bleed foreground artwork")
-
-            ControlGroup {
-                Button {
-                    _ = state.editor.undo()
-                    toolTrigger += 1
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                }
-                .disabled(state.editor.undoStack.isEmpty)
-                .help("Undo (⌘Z)")
-                .accessibilityLabel("Undo")
-
-                Button {
-                    _ = state.editor.redo()
-                    toolTrigger += 1
-                } label: {
-                    Image(systemName: "arrow.uturn.forward")
-                }
-                .disabled(state.editor.redoStack.isEmpty)
-                .help("Redo (⇧⌘Z)")
-                .accessibilityLabel("Redo")
-            }
-            .controlSize(.small)
-            .fixedSize()
-
-            Divider().frame(height: 14)
-
-            Button("Save") { state.saveCurrentTemplate(asCopy: false) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize()
-
-            Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize()
-
-            Button("Save & Use") {
-                state.saveCurrentTemplate(asCopy: false)
-                state.activeTab = .capture
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize()
+            .help("Toggle Properties Inspector")
+            .accessibilityLabel("Toggle Right Inspector")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(Color(studioHex: p.bgChrome))
+    }
+
+    private var undoRedoControlGroup: some View {
+        ControlGroup {
+            Button {
+                _ = state.editor.undo()
+                toolTrigger += 1
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .disabled(state.editor.undoStack.isEmpty)
+            .help("Undo (⌘Z)")
+            .accessibilityLabel("Undo")
+
+            Button {
+                _ = state.editor.redo()
+                toolTrigger += 1
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+            }
+            .disabled(state.editor.redoStack.isEmpty)
+            .help("Redo (⇧⌘Z)")
+            .accessibilityLabel("Redo")
+        }
+        .controlSize(.small)
+        .fixedSize()
     }
 
     // MARK: - Frames & Layers Sidebar
@@ -621,50 +665,63 @@ struct FrameEditorView: View {
 
     private func floatingBottomDock(_ p: StudioPalette) -> some View {
         AdaptiveGlassContainer(spacing: 6) {
-            HStack(spacing: 2) {
-                glassToolButton("scope", label: "Smart Snap", active: snapEnabled, p: p) {
-                    snapEnabled.toggle()
-                    toolTrigger += 1
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 2) {
+                    dockAidButtons(p)
+                    Divider().frame(height: 14).padding(.horizontal, 3)
+                    glassToolButton("minus.magnifyingglass", label: "Zoom Out", active: false, p: p) {
+                        setZoom(max(0.35, zoom - 0.15))
+                    }
+                    Text("\(Int(round(zoom * 100)))%")
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 34)
+                        .contentTransition(.numericText())
+                    glassToolButton("plus.magnifyingglass", label: "Zoom In", active: false, p: p) {
+                        setZoom(min(3.0, zoom + 0.15))
+                    }
+                    Button("Fit") { setZoom(1.0) }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 6)
+                        .frame(height: toolButtonSize)
+                        .help("Reset Zoom to Fit")
                 }
-                glassToolButton("grid", label: "Pixel Grid", active: gridEnabled, p: p) {
-                    gridEnabled.toggle()
-                    toolTrigger += 1
+                HStack(spacing: 2) {
+                    dockAidButtons(p)
+                    Divider().frame(height: 14).padding(.horizontal, 2)
+                    Button("Fit") { setZoom(1.0) }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 5)
+                        .frame(height: toolButtonSize)
                 }
-                glassToolButton("viewfinder", label: "Center & Print-Safe Guides", active: guidesEnabled, p: p) {
-                    guidesEnabled.toggle()
-                    toolTrigger += 1
-                }
-                glassToolButton("ruler", label: "Live Measurements", active: measureEnabled, p: p) {
-                    measureEnabled.toggle()
-                    toolTrigger += 1
-                }
-
-                Divider().frame(height: 14).padding(.horizontal, 3)
-
-                glassToolButton("minus.magnifyingglass", label: "Zoom Out", active: false, p: p) {
-                    setZoom(max(0.35, zoom - 0.15))
-                }
-                Text("\(Int(round(zoom * 100)))%")
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 34)
-                    .contentTransition(.numericText())
-                glassToolButton("plus.magnifyingglass", label: "Zoom In", active: false, p: p) {
-                    setZoom(min(3.0, zoom + 0.15))
-                }
-                Button("Fit") {
-                    setZoom(1.0)
-                }
-                .buttonStyle(.plain)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 6)
-                .frame(height: toolButtonSize)
-                .help("Reset Zoom to Fit")
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .adaptiveGlassCapsule(interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
+        }
+    }
+
+    @ViewBuilder
+    private func dockAidButtons(_ p: StudioPalette) -> some View {
+        glassToolButton("scope", label: "Smart Snap", active: snapEnabled, p: p) {
+            snapEnabled.toggle()
+            toolTrigger += 1
+        }
+        glassToolButton("grid", label: "Pixel Grid", active: gridEnabled, p: p) {
+            gridEnabled.toggle()
+            toolTrigger += 1
+        }
+        glassToolButton("viewfinder", label: "Center & Print-Safe Guides", active: guidesEnabled, p: p) {
+            guidesEnabled.toggle()
+            toolTrigger += 1
+        }
+        glassToolButton("ruler", label: "Live Measurements", active: measureEnabled, p: p) {
+            measureEnabled.toggle()
+            toolTrigger += 1
         }
     }
 

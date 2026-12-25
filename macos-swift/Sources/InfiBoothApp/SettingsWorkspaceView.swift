@@ -69,7 +69,7 @@ struct SettingsWorkspaceView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
-            .frame(minWidth: 200, idealWidth: 225, maxWidth: 280)
+            .frame(minWidth: 155, idealWidth: 195, maxWidth: 250)
             .background(Color(studioHex: p.bgPanel))
 
             // Right detail form
@@ -261,21 +261,35 @@ struct SettingsWorkspaceView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                HStack(spacing: 10) {
-                    Button { state.openPhotosFolder() } label: {
-                        Label("Open PhotoExports", systemImage: "folder")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Button { state.openPhotosFolder() } label: {
+                            Label("Open PhotoExports", systemImage: "folder")
+                        }
+                        .buttonStyle(.bordered)
+                        Button { state.openTemplatesFolder() } label: {
+                            Label("Open Strips & Templates", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        Button { state.openDataRootFolder() } label: {
+                            Label("Reveal Data Root", systemImage: "externaldrive")
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
-
-                    Button { state.openTemplatesFolder() } label: {
-                        Label("Open Strips & Templates", systemImage: "doc.on.doc")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { state.openPhotosFolder() } label: {
+                            Label("Open PhotoExports", systemImage: "folder")
+                        }
+                        .buttonStyle(.bordered)
+                        Button { state.openTemplatesFolder() } label: {
+                            Label("Open Strips & Templates", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        Button { state.openDataRootFolder() } label: {
+                            Label("Reveal Data Root", systemImage: "externaldrive")
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
-
-                    Button { state.openDataRootFolder() } label: {
-                        Label("Reveal Data Root", systemImage: "externaldrive")
-                    }
-                    .buttonStyle(.bordered)
                 }
             }
 

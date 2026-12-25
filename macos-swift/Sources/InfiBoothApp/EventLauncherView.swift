@@ -20,40 +20,20 @@ struct EventLauncherView: View {
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Welcome & Action Header
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Welcome to \(state.studioName.isEmpty ? "InfiBooth" : state.studioName)")
-                        .font(.title2.weight(.bold))
-                    Text("Select an event to launch the booth, modify its settings, or create a new event.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+            // Responsive Welcome & Action Header
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 14) {
+                    launcherTitleBlock
+                    Spacer(minLength: 12)
+                    launcherControlsBlock(p)
                 }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Search events…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .frame(width: 170)
+                VStack(alignment: .leading, spacing: 10) {
+                    launcherTitleBlock
+                    launcherControlsBlock(p)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
-
-                Button {
-                    showCreateSheet = true
-                } label: {
-                    Label("New Event", systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 18)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
             .background(Color(studioHex: p.bgChrome))
 
             Divider()
@@ -77,12 +57,12 @@ struct EventLauncherView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 16)], spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                         ForEach(filteredEvents) { ev in
                             eventCard(ev, p: p)
                         }
                     }
-                    .padding(24)
+                    .padding(20)
                 }
             }
         }
@@ -107,6 +87,42 @@ struct EventLauncherView: View {
             }
         } message: {
             Text("This permanently deletes \"\(pendingDeleteEvent?.name ?? "")\" and its event-specific frames.")
+        }
+    }
+
+    private var launcherTitleBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Welcome to \(state.studioName.isEmpty ? "InfiBooth" : state.studioName)")
+                .font(.title2.weight(.bold))
+                .lineLimit(1)
+            Text("Select an event to launch the booth, modify its settings, or create a new event.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func launcherControlsBlock(_ p: StudioPalette) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Search events…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .frame(minWidth: 120, idealWidth: 170, maxWidth: 220)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+
+            Button {
+                showCreateSheet = true
+            } label: {
+                Label("New Event", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .fixedSize()
         }
     }
 

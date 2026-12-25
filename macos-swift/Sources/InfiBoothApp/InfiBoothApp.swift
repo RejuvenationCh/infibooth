@@ -10,7 +10,7 @@ struct InfiBoothMainApp: App {
         WindowGroup {
             StudioRootView()
                 .environmentObject(state)
-                .frame(minWidth: 1000, minHeight: 660)
+                .frame(minWidth: 680, minHeight: 520)
                 .tint(Color(studioHex: state.palette.accent))
                 .dynamicTypeSize(state.uiDensity.dynamicTypeSize)
                 .controlSize(state.uiDensity.preferredControlSize)
@@ -124,7 +124,7 @@ struct StudioRootView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(minWidth: 340, maxWidth: 440)
+                    .fixedSize()
                 }
             }
 

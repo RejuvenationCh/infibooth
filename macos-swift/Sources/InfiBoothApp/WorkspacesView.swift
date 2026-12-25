@@ -11,60 +11,69 @@ struct CaptureWorkspaceView: View {
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Inline capture context strip
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    Text("Event")
-                        .font(.caption)
+            // Responsive inline capture context strip
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    captureContextControls
+                    Spacer(minLength: 8)
+                    Text("Space: Capture  ·  R: Retake")
+                        .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
-                    Picker("Event", selection: $state.selectedEventID) {
-                        ForEach(state.events) { ev in
-                            Text(ev.name).tag(Optional(ev.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 200)
                 }
-
-                HStack(spacing: 6) {
-                    Text("Frame")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Menu(state.editor.document.name) {
-                        ForEach(state.templates, id: \.filename) { t in
-                            Button(t.name) { state.loadTemplate(url: t.url) }
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                HStack(spacing: 10) {
+                    captureContextControls
+                    Spacer(minLength: 0)
                 }
-
-                Toggle("Auto sequence", isOn: $state.captureModeAutomatic)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-
-                Spacer()
-
-                Text("Space: Capture  ·  R: Retake")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(Color(studioHex: p.bgChrome))
             Divider()
 
             HSplitView {
                 if state.panelsSwapped {
-                    sessionRail(p).frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
-                    monitorPane(p).frame(minWidth: 500)
+                    sessionRail(p).frame(minWidth: 210, idealWidth: 290, maxWidth: 400)
+                    monitorPane(p).frame(minWidth: 260, maxWidth: .infinity)
                 } else {
-                    monitorPane(p).frame(minWidth: 500)
-                    sessionRail(p).frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+                    monitorPane(p).frame(minWidth: 260, maxWidth: .infinity)
+                    sessionRail(p).frame(minWidth: 210, idealWidth: 290, maxWidth: 400)
                 }
             }
         }
         .sensoryFeedback(.success, trigger: state.capturedPhotos.count)
+    }
+
+    @ViewBuilder
+    private var captureContextControls: some View {
+        HStack(spacing: 6) {
+            Text("Event")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("Event", selection: $state.selectedEventID) {
+                ForEach(state.events) { ev in
+                    Text(ev.name).tag(Optional(ev.id))
+                }
+            }
+            .labelsHidden()
+            .frame(minWidth: 110, maxWidth: 180)
+        }
+
+        HStack(spacing: 6) {
+            Text("Frame")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Menu(state.editor.document.name) {
+                ForEach(state.templates, id: \.filename) { t in
+                    Button(t.name) { state.loadTemplate(url: t.url) }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .frame(maxWidth: 160, alignment: .leading)
+        }
+
+        Toggle("Auto", isOn: $state.captureModeAutomatic)
+            .toggleStyle(.switch)
+            .controlSize(.small)
     }
 
     private func monitorPane(_ p: StudioPalette) -> some View {
@@ -343,13 +352,12 @@ struct EventsWorkspaceView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .frame(minWidth: 230, idealWidth: 255, maxWidth: 330)
+            .frame(minWidth: 175, idealWidth: 235, maxWidth: 320)
             .background(Color(studioHex: p.bgPanel))
 
-            // Right Event Builder Detail with pinned Action Bar
+            // Right Event Builder Detail with responsive pinned Action Bar
             if let idx = state.events.firstIndex(where: { $0.id == state.selectedEventID }) {
                 VStack(spacing: 0) {
-                    // Pinned Event Action Bar (always visible — no scrolling to Save/Duplicate/Delete)
                     HStack(spacing: 8) {
                         Circle()
                             .fill(Color(studioHex: state.events[idx].branding.accentColor))
@@ -363,42 +371,82 @@ struct EventsWorkspaceView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color(studioHex: p.success))
                         }
-                        Spacer()
-                        Button("Duplicate") {
-                            if let copy = try? state.store.duplicateEvent(state.events[idx]) {
-                                state.reloadLibrary()
-                                state.selectedEventID = copy.id
+                        Spacer(minLength: 4)
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Button("Duplicate") {
+                                    if let copy = try? state.store.duplicateEvent(state.events[idx]) {
+                                        state.reloadLibrary()
+                                        state.selectedEventID = copy.id
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("Delete", role: .destructive) {
+                                    pendingDeleteEvent = state.events[idx]
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("Open in Capture") {
+                                    try? state.store.saveEvent(state.events[idx])
+                                    state.activeTab = .capture
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("Save") {
+                                    try? state.store.saveEvent(state.events[idx])
+                                    state.statusMessage = "Saved event \(state.events[idx].name)"
+                                    savedBannerVisible = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                        savedBannerVisible = false
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+
+                            HStack(spacing: 6) {
+                                Menu {
+                                    Button("Open in Capture") {
+                                        try? state.store.saveEvent(state.events[idx])
+                                        state.activeTab = .capture
+                                    }
+                                    Button("Duplicate Event") {
+                                        if let copy = try? state.store.duplicateEvent(state.events[idx]) {
+                                            state.reloadLibrary()
+                                            state.selectedEventID = copy.id
+                                        }
+                                    }
+                                    Divider()
+                                    Button("Delete Event", role: .destructive) {
+                                        pendingDeleteEvent = state.events[idx]
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }
+                                .menuStyle(.borderedButton)
+                                .controlSize(.small)
+                                .fixedSize()
+
+                                Button("Save") {
+                                    try? state.store.saveEvent(state.events[idx])
+                                    state.statusMessage = "Saved event \(state.events[idx].name)"
+                                    savedBannerVisible = true
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                        savedBannerVisible = false
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Delete", role: .destructive) {
-                            pendingDeleteEvent = state.events[idx]
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Open in Capture") {
-                            try? state.store.saveEvent(state.events[idx])
-                            state.activeTab = .capture
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Save") {
-                            try? state.store.saveEvent(state.events[idx])
-                            state.statusMessage = "Saved event \(state.events[idx].name)"
-                            savedBannerVisible = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                savedBannerVisible = false
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                     .background(Color(studioHex: p.bgChrome))
                     Divider()
 
@@ -683,7 +731,7 @@ struct SessionsWorkspaceView: View {
             } else {
                 HSplitView {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
                             ForEach(state.sessions) { sess in
                                 let sel = state.selectedSessionID == sess.id
                                 VStack(alignment: .leading, spacing: 6) {
@@ -724,7 +772,7 @@ struct SessionsWorkspaceView: View {
                         .padding(16)
                     }
                     .background(Color(studioHex: p.bgCanvas))
-                    .frame(minWidth: 420)
+                    .frame(minWidth: 240, maxWidth: .infinity)
 
                     if let sess = state.sessions.first(where: { $0.id == state.selectedSessionID }) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -781,7 +829,7 @@ struct SessionsWorkspaceView: View {
                             }
                         }
                         .padding(14)
-                        .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+                        .frame(minWidth: 210, idealWidth: 290, maxWidth: 400)
                         .background(Color(studioHex: p.bgPanel))
                     }
                 }
@@ -817,7 +865,7 @@ struct CameraWorkspaceView: View {
                     .frame(maxWidth: 440)
                 }
             }
-            .frame(minWidth: 420)
+            .frame(minWidth: 240, maxWidth: .infinity)
 
             Form {
                 Section("Camera Connection") {
@@ -866,7 +914,7 @@ struct CameraWorkspaceView: View {
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .background(Color(studioHex: p.bgPanel))
-            .frame(minWidth: 320, idealWidth: 360, maxWidth: 440)
+            .frame(minWidth: 230, idealWidth: 330, maxWidth: 440)
         }
     }
 }
