@@ -1159,30 +1159,6 @@ class EditorCanvas(RelativeLayout):
                          'start_offset': self.transform.offset}
             touch.grab(self)
             return True
-        # Photoshop-style pull-out guides from top/left rulers
-        ruler_band = dp(20)
-        if touch.button == 'left' and getattr(self.editor, 'rulers_enabled', False):
-            in_top_ruler = local_y >= self.height - ruler_band and local_x > ruler_band
-            in_left_ruler = local_x <= ruler_band and local_y < self.height - ruler_band
-            if in_top_ruler or in_left_ruler:
-                axis = 'y' if in_top_ruler else 'x'
-                doc_x, doc_y = self._widget_to_doc(local_x, local_y)
-                pos_val = doc_y if axis == 'y' else doc_x
-                if not getattr(self.editor, 'guides_enabled', True):
-                    self.editor.on_toggle_guides()
-                self.user_guides.append({'axis': axis, 'pos': float(pos_val)})
-                self._guide_drag = {'index': len(self.user_guides) - 1, 'axis': axis}
-                touch.grab(self)
-                self._redraw_overlay()
-                return True
-        # Reposition an existing user guide by grabbing it directly
-        if touch.button == 'left' and getattr(self.editor, 'guides_enabled', False) and self.user_guides:
-            hit_idx = self._user_guide_at_view(local_x, local_y)
-            if hit_idx is not None:
-                self._guide_drag = {'index': hit_idx, 'axis': self.user_guides[hit_idx]['axis']}
-                touch.grab(self)
-                self._redraw_overlay()
-                return True
         if self.editor.model.selected_layers() and self.editor.crop_mode:
             layer = self.editor.model.selected_layers()[0]
             if (layer.type == 'photo' and self._point_in_layer(layer, local_x, local_y)):
@@ -1996,18 +1972,27 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.pagebar_title = self.document_title
         self.pagebar_title_label = self.document_title
         self.pagebar.add_widget(self.document_title)
-        self.toolbar = BoxLayout(size_hint=(None, None), width=dp(398),
+        self.toolbar = BoxLayout(size_hint=(None, None), width=dp(260),
                                  height=dp(40), spacing=dp(4),
                                  pos_hint={'center_y': .5})
+        self.aspect_button = _make_button(
+            'Ratio', self.on_toggle_aspect, width=dp(54), height=dp(30),
+            font_size=sp(12), font=ui_v2.FONT_BODY,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        self.peek_button = _make_button(
+            'Overlay', self.on_toggle_foreground, width=dp(68), height=dp(30),
+            font_size=sp(12), font=ui_v2.FONT_BODY,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        self.toolbar.add_widget(self.aspect_button)
+        self.toolbar.add_widget(self.peek_button)
         for text, callback, width in (
-                ('Add photo', self.on_add_photo, 86),
-                ('Artwork', self.on_import_frame, 78),
-                ('Text', self.on_add_text, 52),
-                ('Undo', self.on_undo, 66),
-                ('Redo', self.on_redo, 66)):
+                ('Undo', self.on_undo, 56),
+                ('Redo', self.on_redo, 56)):
             self.toolbar.add_widget(_make_button(
-                text, callback, width=dp(width), height=dp(34),
-                font_size=sp(13), font=ui_v2.FONT_BODY,
+                text, callback, width=dp(width), height=dp(30),
+                font_size=sp(12), font=ui_v2.FONT_BODY,
                 fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
                 text_color=TEXT_COLOR))
         self.pagebar.add_widget(self.toolbar)
@@ -2112,12 +2097,9 @@ class LayoutEditorScreen(screens.ColorScreen):
         return rail
 
     def _build_body(self):
-        # Panes butt against hairline rules like printed proofing panels; no
-        # floating rounded cards and no wasted gutter.
+        # Clean 3-column Figma-style workbench: Layers | Canvas + Floating Dock | Properties
         self.body = BoxLayout(orientation='horizontal', size_hint=(1, 1),
                               spacing=0)
-        self.tool_rail = self._build_tool_rail()
-        self.body.add_widget(self.tool_rail)
         self.left_pane = self._build_left_pane()
         self.body.add_widget(self.left_pane)
         self.canvas_pane = self._build_canvas_pane()
@@ -2435,79 +2417,96 @@ class LayoutEditorScreen(screens.ColorScreen):
             font=ui_v2.FONT_BODY)
         self.import_hint_label.opacity = 0
 
-        # Floating frosted-glass HUD pill over the bottom of the canvas
+        # Figma UI3-style centered floating bottom dock (auto-sized, zero clipping)
+        def _dock_sep():
+            sep = Widget(size_hint=(None, None), size=(dp(1), dp(20)),
+                         pos_hint={'center_y': 0.5})
+            with sep.canvas:
+                Color(*ui_v2.BORDER)
+                r = Rectangle(pos=sep.pos, size=sep.size)
+            sep.bind(pos=lambda i, *_: setattr(r, 'pos', i.pos),
+                     size=lambda i, *_: setattr(r, 'size', i.size))
+            return sep
+
         tools = BoxLayout(orientation='horizontal', size_hint=(None, None),
-                          width=dp(520), height=dp(38), spacing=dp(4),
+                          height=dp(40), spacing=dp(3),
                           padding=(dp(8), dp(5), dp(8), dp(5)),
-                          pos_hint={'center_x': 0.5, 'y': 0.025})
+                          pos_hint={'center_x': 0.5, 'y': 0.024})
+        tools.bind(minimum_width=tools.setter('width'))
         with tools.canvas.before:
-            Color(*ui_v2.BG_PANEL[:3], 0.88)
-            tool_bg = _RR(pos=tools.pos, size=tools.size, radius=[dp(11)])
-            rim_col = (1, 1, 1, 0.75) if not ui_v2.IS_DARK else (1, 1, 1, 0.16)
+            Color(*ui_v2.BG_PANEL[:3], 0.92)
+            tool_bg = _RR(pos=tools.pos, size=tools.size, radius=[dp(12)])
+            rim_col = (1, 1, 1, 0.80) if not ui_v2.IS_DARK else (1, 1, 1, 0.16)
             Color(*rim_col)
-            tool_rim = Line(rounded_rectangle=(tools.x, tools.y, tools.width, tools.height, dp(11)), width=1.1)
+            tool_rim = Line(rounded_rectangle=(tools.x, tools.y, tools.width, tools.height, dp(12)), width=1.1)
             Color(*ui_v2.BORDER)
-            tool_outer = Line(rounded_rectangle=(tools.x - 1, tools.y - 1, tools.width + 2, tools.height + 2, dp(12)), width=1.0)
+            tool_outer = Line(rounded_rectangle=(tools.x - 1, tools.y - 1, tools.width + 2, tools.height + 2, dp(13)), width=1.0)
         tools.bind(
             pos=lambda inst, *_: (
                 setattr(tool_bg, 'pos', inst.pos),
-                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(11))),
-                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
+                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(12))),
+                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(13))),
             ),
             size=lambda inst, *_: (
                 setattr(tool_bg, 'size', inst.size),
-                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(11))),
-                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
+                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(12))),
+                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(13))),
             ))
-        self.rulers_button = _make_button(
-            'Measure', self.on_toggle_rulers, width=dp(60), height=dp(28),
-            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK)
-        tools.add_widget(self.rulers_button)
-        self.guides_button = _make_button(
-            'Guides', self.on_toggle_guides, width=dp(56), height=dp(28),
-            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK)
-        tools.add_widget(self.guides_button)
+
+        # Group 1: Create & Crop (Figma primary tools)
+        for text, cb, w in (
+            ('+ Photo', self.on_add_photo, dp(62)),
+            ('Artwork', self.on_import_frame, dp(62)),
+            ('Text', self.on_add_text, dp(42)),
+        ):
+            tools.add_widget(_make_button(
+                text, cb, width=w, height=dp(30),
+                font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+                text_color=ui_v2.INK))
+        self.crop_button = _make_button(
+            'Crop', self.on_toggle_crop_mode, width=dp(44), height=dp(30),
+            font_size=sp(11.5), font=ui_v2.FONT_BODY,
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK_2)
+        tools.add_widget(self.crop_button)
+        tools.add_widget(_dock_sep())
+
+        # Group 2: Alignment aids
         self.snap_button = _make_button(
-            'Snap', self.on_toggle_snap, width=dp(50), height=dp(28),
+            'Snap', self.on_toggle_snap, width=dp(46), height=dp(30),
             font_size=sp(11.5), font=ui_v2.FONT_STRONG,
             fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK)
         tools.add_widget(self.snap_button)
         self.grid_button = _make_button(
-            'Grid', self.on_toggle_grid, width=dp(46), height=dp(28),
+            'Grid', self.on_toggle_grid, width=dp(42), height=dp(30),
             font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.grid_button)
-        self.aspect_button = _make_button(
-            'Ratio', self.on_toggle_aspect, width=dp(48), height=dp(28),
-            font_size=sp(11.5), font=ui_v2.FONT_BODY,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
-        tools.add_widget(self.aspect_button)
-        self.peek_button = _make_button(
-            'Overlay', self.on_toggle_foreground, width=dp(60), height=dp(28),
-            font_size=sp(11.5), font=ui_v2.FONT_BODY,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
-        tools.add_widget(self.peek_button)
-        self.crop_button = _make_button(
-            'Crop', self.on_toggle_crop_mode, width=dp(46), height=dp(28),
-            font_size=sp(11.5), font=ui_v2.FONT_BODY,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
-        tools.add_widget(self.crop_button)
+        self.guides_button = _make_button(
+            'Guides', self.on_toggle_guides, width=dp(54), height=dp(30),
+            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK)
+        tools.add_widget(self.guides_button)
+        self.rulers_button = _make_button(
+            'Measure', self.on_toggle_rulers, width=dp(60), height=dp(30),
+            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK)
+        tools.add_widget(self.rulers_button)
+        tools.add_widget(_dock_sep())
+
+        # Group 3: Zoom
         for text, callback, width in (
-            ('-', self.on_zoom_out, dp(26)),
+            ('−', self.on_zoom_out, dp(26)),
             ('+', self.on_zoom_in, dp(26)),
-            ('Fit', self.on_fit, dp(38)),
+            ('Fit', self.on_fit, dp(34)),
         ):
             tools.add_widget(_make_button(
-                text, callback, width=width, height=dp(28),
+                text, callback, width=width, height=dp(30),
                 font_size=sp(11.5), font=ui_v2.FONT_STRONG,
                 fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
                 text_color=ui_v2.INK_2))
@@ -3331,7 +3330,7 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def on_toggle_aspect(self, *args):
         self.aspect_lock = not self.aspect_lock
-        self.aspect_button.text = 'LOCK RATIO ON' if self.aspect_lock else 'LOCK RATIO'
+        self.aspect_button.text = 'Ratio'
         _set_toggle_style(self.aspect_button, self.aspect_lock)
         self.set_status(f'Aspect-locked resize {"on" if self.aspect_lock else "off"}')
 
@@ -3345,7 +3344,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                 self.set_status('Unlock the layer to crop it', error=True)
                 return
         self.crop_mode = not self.crop_mode
-        self.crop_button.text = 'CROP ON' if self.crop_mode else 'CROP'
+        self.crop_button.text = 'Crop'
         _set_toggle_style(self.crop_button, self.crop_mode)
         self.canvas_widget._redraw_overlay()
         self.set_status('Crop mode: drag the photo to pan, wheel/+/- to zoom'
@@ -4037,7 +4036,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         }
         for key, value in values.items():
             field = self._inspector.get(key)
-            if field is not None:
+            if field is not None and not field.focus:
                 field.text = value
         if layer.type == 'photo':
             crop = layer.crop or {'x': 0.5, 'y': 0.5, 'zoom': 1.0}
@@ -4045,14 +4044,18 @@ class LayoutEditorScreen(screens.ColorScreen):
                                ('crop_y', f"{float(crop.get('y', 0.5)):.2f}"),
                                ('zoom', f"{float(crop.get('zoom', 1.0)):.2f}")):
                 field = self._inspector.get(key)
-                if field is not None:
+                if field is not None and not field.focus:
                     field.text = value
         if layer.type == 'text':
-            self.text_content_input.text = layer.text or ''
+            if not self.text_content_input.focus:
+                self.text_content_input.text = layer.text or ''
             self.font_spinner.text = str(layer.font)
-            self._inspector['font_size'].text = f'{int(layer.font_size)}'
-            self._inspector['color'].text = str(layer.color)
-            self._inspector['line_spacing'].text = f'{float(layer.line_spacing):.2f}'
+            if not self._inspector['font_size'].focus:
+                self._inspector['font_size'].text = f'{int(layer.font_size)}'
+            if not self._inspector['color'].focus:
+                self._inspector['color'].text = str(layer.color)
+            if not self._inspector['line_spacing'].focus:
+                self._inspector['line_spacing'].text = f'{float(layer.line_spacing):.2f}'
             self.align_spinner.text = str(layer.align)
         if layer.type == 'image':
             self.fit_spinner.text = str(layer.fit)
