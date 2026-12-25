@@ -1820,14 +1820,16 @@ class LayoutEditorScreen(screens.ColorScreen):
                 text_color=TEXT_COLOR))
         self.pagebar.add_widget(self.toolbar)
         self.save_button = _make_button(
-            'Save', self.on_save, width=dp(68), height=dp(34), font_size=sp(13))
+            'Save', self.on_save, width=dp(66), height=dp(32), font_size=sp(12.5),
+            fill=ui_v2.BG_PANEL, line=ui_v2.BORDER, text_color=TEXT_COLOR)
         self.save_copy_button = _make_button(
-            'Save copy', self.on_save_as, width=dp(82), height=dp(34), font_size=sp(13))
+            'Save copy', self.on_save_as, width=dp(82), height=dp(32), font_size=sp(12.5),
+            fill=ui_v2.BG_PANEL, line=ui_v2.BORDER, text_color=TEXT_COLOR)
         self.save_use_button = _make_button(
-            'Save & use', self.on_enable_for_event, width=dp(110),
-            height=dp(34), font_size=sp(13),
+            'Save & use', self.on_enable_for_event, width=dp(106),
+            height=dp(32), font_size=sp(12.5),
             fill=_tint(ACCENT_COLOR), line=_tint(ACCENT_COLOR),
-            text_color=ui_v2.PAPER)
+            text_color=ui_v2.hex_rgba('#faf9f7'))
         for button in (self.save_button, self.save_copy_button, self.save_use_button):
             button.pos_hint = {'center_y': .5}
             self.pagebar.add_widget(button)
@@ -1850,7 +1852,7 @@ class LayoutEditorScreen(screens.ColorScreen):
                 self._kind = kind
                 self._cb = callback
                 with self.canvas.before:
-                    self._bg_col = Color(*ui_v2.BG_RAISED)
+                    self._bg_col = Color(*ui_v2.TRANSPARENT)
                     self._bg = _RR(pos=self.pos, size=self.size, radius=[dp(7)])
                 self.bind(pos=self._draw, size=self._draw, state=self._draw)
                 self._draw()
@@ -1858,12 +1860,12 @@ class LayoutEditorScreen(screens.ColorScreen):
             def _draw(self, *_args):
                 self._bg.pos = self.pos
                 self._bg.size = self.size
-                self._bg_col.rgba = ui_v2.SELECTED if self.state == 'down' else ui_v2.BG_RAISED
+                self._bg_col.rgba = ui_v2.BG_RAISED if self.state == 'down' else ui_v2.TRANSPARENT
                 self.canvas.after.clear()
                 cx, cy = self.center_x, self.center_y
                 s = dp(7)
                 with self.canvas.after:
-                    Color(*ui_v2.INK)
+                    Color(*ui_v2.INK_2 if self.state != 'down' else ui_v2.INK)
                     if self._kind == 'photo':
                         Line(rectangle=(cx - s, cy - s * 0.8, s * 2, s * 1.6), width=1.3)
                         Line(points=[cx - s, cy - s * 0.4, cx - s * 0.2, cy + s * 0.2,
@@ -1887,14 +1889,10 @@ class LayoutEditorScreen(screens.ColorScreen):
                         Line(points=[cx, cy - s, cx, cy + s], width=1.1)
                         Line(points=[cx - s, cy, cx + s, cy], width=1.1)
                     elif self._kind == 'zoom_in':
-                        Line(circle=(cx - dp(1.5), cy + dp(1.5), s * 0.72), width=1.3)
-                        Line(points=[cx + dp(2.5), cy - dp(2.5), cx + s, cy - s], width=1.4)
-                        Line(points=[cx - dp(4.5), cy + dp(1.5), cx + dp(1.5), cy + dp(1.5)], width=1.2)
-                        Line(points=[cx - dp(1.5), cy - dp(1.5), cx - dp(1.5), cy + dp(4.5)], width=1.2)
+                        Line(points=[cx - s * 0.75, cy, cx + s * 0.75, cy], width=1.5)
+                        Line(points=[cx, cy - s * 0.75, cx, cy + s * 0.75], width=1.5)
                     elif self._kind == 'zoom_out':
-                        Line(circle=(cx - dp(1.5), cy + dp(1.5), s * 0.72), width=1.3)
-                        Line(points=[cx + dp(2.5), cy - dp(2.5), cx + s, cy - s], width=1.4)
-                        Line(points=[cx - dp(4.5), cy + dp(1.5), cx + dp(1.5), cy + dp(1.5)], width=1.2)
+                        Line(points=[cx - s * 0.75, cy, cx + s * 0.75, cy], width=1.5)
 
             def on_release(self):
                 self._cb()
@@ -1903,17 +1901,20 @@ class LayoutEditorScreen(screens.ColorScreen):
                          width=dp(46), spacing=dp(5),
                          padding=(dp(6), dp(10), dp(6), dp(10)))
         self._panel_background(rail, ui_v2.BG_PANEL)
-        tools = (
+        for kind, callback in (
             ('photo', self.on_add_photo),
             ('art', self.on_import_frame),
             ('text', self.on_add_text),
             ('crop', self.on_toggle_crop_mode),
             ('snap', self.on_toggle_snap),
             ('grid', self.on_toggle_grid),
+        ):
+            rail.add_widget(_ToolIconButton(kind, callback))
+        rail.add_widget(ui_v2.rule(color=ui_v2.BORDER, height=1))
+        for kind, callback in (
             ('zoom_in', self.on_zoom_in),
             ('zoom_out', self.on_zoom_out),
-        )
-        for kind, callback in tools:
+        ):
             rail.add_widget(_ToolIconButton(kind, callback))
         rail.add_widget(Widget(size_hint=(1, 1)))
         return rail
@@ -2059,24 +2060,22 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.event_target_button.halign = 'left'
         add(self.event_target_button)
 
-        layers_header = BoxLayout(size_hint_y=None, height=dp(22),
-                                  spacing=dp(4))
-        layers_header.add_widget(_label('Layers', height=dp(22),
-                                        font_size=sp(12), color=FAINT_COLOR,
-                                        font=ui_v2.FONT_MONO_MEDIUM))
-        self.layer_count_label = _label('0 layers', height=dp(22),
-                                        font_size=sp(12), halign='right',
-                                        color=MUTED_COLOR,
-                                        font=ui_v2.FONT_MONO_MEDIUM)
+        layers_header = BoxLayout(size_hint_y=None, height=dp(28),
+                                  spacing=dp(4), padding=(0, dp(2)))
+        layers_header.add_widget(_label('Layers', height=dp(24),
+                                        font_size=sp(12.5), color=TEXT_COLOR,
+                                        font=ui_v2.FONT_STRONG))
+        self.layer_count_label = _label('0 layers', height=dp(24),
+                                        font_size=sp(11), halign='right',
+                                        color=FAINT_COLOR,
+                                        font=ui_v2.FONT_MONO)
         layers_header.add_widget(self.layer_count_label)
         pane.add_widget(layers_header)
+        pane.add_widget(ui_v2.rule(color=ui_v2.BORDER, height=1))
         self.layer_hint_label = _label(
-            'Top = front \u00b7 drag :: to reorder',
-            height=dp(20), font_size=sp(12), color=FAINT_COLOR,
-            font=ui_v2.FONT_MONO)
-        self.layer_hint_label.shorten = True
-        self.layer_hint_label.max_lines = 1
-        pane.add_widget(self.layer_hint_label)
+            '', height=0, font_size=sp(11), color=FAINT_COLOR,
+            font=ui_v2.FONT_BODY)
+        self.layer_hint_label.opacity = 0
         # Real minimum height for LAYERS; its own scroll handles many rows and
         # keeps drag/auto-scroll coordinates local to one viewport.
         self.layer_panel = LayerListPanel(
@@ -2209,90 +2208,127 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._force_layout()
 
     def _build_canvas_pane(self):
-        """Centre: printed light table with the live proof and view tools."""
+        """Centre: mineral drafting table with floating frosted canvas HUD."""
+        from kivy.graphics import Point, RoundedRectangle as _RR
         pane = BoxLayout(orientation='vertical', size_hint=(1, 1),
-                         spacing=dp(6), padding=(dp(10), dp(8), dp(10), dp(8)))
-        info = BoxLayout(size_hint=(1, None), height=dp(26), spacing=dp(6))
-        self.canvas_info_label = _label('', font_size=sp(12),
-                                        height=dp(26), color=MUTED_COLOR,
+                         spacing=0, padding=0)
+        info = BoxLayout(size_hint=(1, None), height=dp(26), spacing=dp(6),
+                         padding=(dp(12), 0, dp(12), 0))
+        with info.canvas.before:
+            Color(*ui_v2.BG_PANEL)
+            info_bg = Rectangle(pos=info.pos, size=info.size)
+            Color(*ui_v2.BORDER)
+            info_rule = Rectangle(pos=(info.x, info.top - dp(1)), size=(info.width, dp(1)))
+        info.bind(
+            pos=lambda inst, *_: (setattr(info_bg, 'pos', inst.pos),
+                                  setattr(info_rule, 'pos', (inst.x, inst.top - dp(1)))),
+            size=lambda inst, *_: (setattr(info_bg, 'size', inst.size),
+                                   setattr(info_rule, 'pos', (inst.x, inst.top - dp(1))),
+                                   setattr(info_rule, 'size', (inst.width, dp(1)))))
+        self.canvas_info_label = _label('', font_size=sp(11),
+                                        height=dp(26), color=FAINT_COLOR,
                                         font=ui_v2.FONT_MONO)
         self.canvas_info_label.shorten = True
         self.canvas_info_label.max_lines = 1
         info.add_widget(self.canvas_info_label)
-        self.capture_info_label = _label('', font_size=sp(12), height=dp(26),
+        self.capture_info_label = _label('', font_size=sp(11), height=dp(26),
                                          width=dp(150), halign='right',
-                                         color=MUTED_COLOR,
+                                         color=FAINT_COLOR,
                                          font=ui_v2.FONT_MONO)
         info.add_widget(self.capture_info_label)
         self.import_hint_label = _label(
-            '', height=dp(24), font_size=sp(12), color=FAINT_COLOR,
+            '', height=0, font_size=sp(11), color=FAINT_COLOR,
             font=ui_v2.FONT_BODY)
-        tools = StackLayout(orientation='lr-tb', size_hint=(1, None),
-                            height=dp(36), spacing=dp(2))
+        self.import_hint_label.opacity = 0
+
+        # Floating frosted-glass HUD pill over the bottom of the canvas
+        tools = BoxLayout(orientation='horizontal', size_hint=(None, None),
+                          width=dp(448), height=dp(38), spacing=dp(4),
+                          padding=(dp(8), dp(4), dp(8), dp(4)),
+                          pos_hint={'center_x': 0.5, 'y': 0.025})
         with tools.canvas.before:
-            Color(*(ui_v2.PAPER_4 if ui_v2.IS_DARK else ui_v2.PAPER_2))
-            tool_bg = Rectangle(pos=tools.pos, size=tools.size)
-            Color(*RULE_COLOR)
-            tool_rule = Line(points=[], width=1)
+            Color(*ui_v2.BG_PANEL[:3], 0.88)
+            tool_bg = _RR(pos=tools.pos, size=tools.size, radius=[dp(11)])
+            rim_col = (1, 1, 1, 0.75) if not ui_v2.IS_DARK else (1, 1, 1, 0.16)
+            Color(*rim_col)
+            tool_rim = Line(rounded_rectangle=(tools.x, tools.y, tools.width, tools.height, dp(11)), width=1.1)
+            Color(*ui_v2.BORDER)
+            tool_outer = Line(rounded_rectangle=(tools.x - 1, tools.y - 1, tools.width + 2, tools.height + 2, dp(12)), width=1.0)
         tools.bind(
-            pos=lambda instance, *_: (setattr(tool_bg, 'pos', instance.pos),
-                                      setattr(tool_rule, 'points', [
-                                          instance.x, instance.y,
-                                          instance.right, instance.y])),
-            size=lambda instance, *_: (setattr(tool_bg, 'size', instance.size),
-                                       setattr(tool_rule, 'points', [
-                                           instance.x, instance.y,
-                                           instance.right, instance.y])))
-        tool_specs = (
-            ('FIT', self.on_fit, dp(28)),
-            ('-', self.on_zoom_out, dp(18)),
-            ('+', self.on_zoom_in, dp(18)),
-        )
-        for text, callback, width in tool_specs:
-            tools.add_widget(_make_button(
-                text, callback, width=width, height=dp(32),
-                font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
-                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-                text_color=ui_v2.INK_2))
+            pos=lambda inst, *_: (
+                setattr(tool_bg, 'pos', inst.pos),
+                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(11))),
+                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
+            ),
+            size=lambda inst, *_: (
+                setattr(tool_bg, 'size', inst.size),
+                setattr(tool_rim, 'rounded_rectangle', (inst.x, inst.y, inst.width, inst.height, dp(11))),
+                setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(12))),
+            ))
         self.snap_button = _make_button(
-            'SNAP ON', self.on_toggle_snap, width=dp(62), height=dp(32),
-            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
+            'Snap', self.on_toggle_snap, width=dp(54), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
+            text_color=ui_v2.INK)
         tools.add_widget(self.snap_button)
         self.grid_button = _make_button(
-            'GRID OFF', self.on_toggle_grid, width=dp(64), height=dp(32),
-            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            'Grid', self.on_toggle_grid, width=dp(52), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.grid_button)
         self.aspect_button = _make_button(
-            'LOCK RATIO', self.on_toggle_aspect, width=dp(80), height=dp(32),
-            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            'Ratio', self.on_toggle_aspect, width=dp(54), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.aspect_button)
         self.peek_button = _make_button(
-            'FG PEEK', self.on_toggle_foreground, width=dp(56), height=dp(32),
-            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            'FG Peek', self.on_toggle_foreground, width=dp(64), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.peek_button)
         self.crop_button = _make_button(
-            'CROP', self.on_toggle_crop_mode, width=dp(40), height=dp(32),
-            font_size=sp(12), font=ui_v2.FONT_MONO_MEDIUM,
+            'Crop', self.on_toggle_crop_mode, width=dp(48), height=dp(28),
+            font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
             text_color=ui_v2.INK_2)
         tools.add_widget(self.crop_button)
-        pane.add_widget(tools)
+        for text, callback, width in (
+            ('-', self.on_zoom_out, dp(28)),
+            ('+', self.on_zoom_in, dp(28)),
+            ('Fit', self.on_fit, dp(42)),
+        ):
+            tools.add_widget(_make_button(
+                text, callback, width=width, height=dp(28),
+                font_size=sp(11.5), font=ui_v2.FONT_STRONG,
+                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
+                text_color=ui_v2.INK_2))
+
         wrapper = _CanvasViewport(size_hint=(1, 1))
         with wrapper.canvas.before:
             Color(*CANVAS_COLOR)
             self._canvas_bg = Rectangle(pos=wrapper.pos, size=wrapper.size)
-        wrapper.bind(pos=lambda instance, *_: setattr(self._canvas_bg, 'pos',
-                                                      instance.pos),
-                     size=lambda instance, *_: setattr(self._canvas_bg, 'size',
-                                                       instance.size))
+            dot_rgba = (*ui_v2.INK[:3], 0.10) if not ui_v2.IS_DARK else (*ui_v2.INK[:3], 0.08)
+            Color(*dot_rgba)
+            self._canvas_dots = Point(points=[], pointsize=dp(1.0))
+
+        def _sync_canvas_mat(instance, *_args):
+            self._canvas_bg.pos = instance.pos
+            self._canvas_bg.size = instance.size
+            step = max(dp(18), 18.0)
+            pts = []
+            x = instance.x + step * 0.5
+            while x < instance.right:
+                y = instance.y + step * 0.5
+                while y < instance.top:
+                    pts.extend((x, y))
+                    y += step
+                x += step
+            self._canvas_dots.points = pts
+
+        wrapper.bind(pos=_sync_canvas_mat, size=_sync_canvas_mat)
         self.canvas_wrapper = wrapper
         self.proofing_grid = _ProofingGrid(
             size_hint=(1, 1), pos_hint={'x': 0, 'y': 0}, opacity=0)
@@ -2300,9 +2336,9 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.canvas_widget = EditorCanvas(
             self, size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         wrapper.add_widget(self.canvas_widget)
+        wrapper.add_widget(tools)
         pane.add_widget(wrapper)
         pane.add_widget(info)
-        pane.add_widget(self.import_hint_label)
         return pane
 
     def _build_right_pane(self):
@@ -2341,23 +2377,26 @@ class LayoutEditorScreen(screens.ColorScreen):
             minimum_height=self.inspector_container.setter('height'))
         self.right_grid.add_widget(self.inspector_container)
         self.right_grid.add_widget(_kicker('ARRANGE', height=dp(20)))
-        align_row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(4))
+        align_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(4))
         for text, edge in (('L', 'left'), ('C', 'center'), ('R', 'right'),
                            ('T', 'top'), ('M', 'middle'), ('B', 'bottom')):
             align_row.add_widget(_make_button(
                 text, lambda _b, e=edge: self.on_align(e),
-                width=dp(36), height=dp(32), font_size=sp(12),
-                font=ui_v2.FONT_MONO_MEDIUM))
+                width=dp(36), height=dp(30), font_size=sp(11.5),
+                font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
+                line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
         self.right_grid.add_widget(align_row)
-        dist_row = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(4))
+        dist_row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(6))
         dist_row.add_widget(_make_button(
             'Space H', lambda *_: self.on_distribute('horizontal'),
-            width=dp(84), height=dp(32), font_size=sp(12),
-            font=ui_v2.FONT_MONO_MEDIUM))
+            width=dp(88), height=dp(30), font_size=sp(11.5),
+            font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
+            line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
         dist_row.add_widget(_make_button(
             'Space V', lambda *_: self.on_distribute('vertical'),
-            width=dp(84), height=dp(32), font_size=sp(12),
-            font=ui_v2.FONT_MONO_MEDIUM))
+            width=dp(88), height=dp(30), font_size=sp(11.5),
+            font=ui_v2.FONT_STRONG, fill=ui_v2.BG_RAISED,
+            line=ui_v2.TRANSPARENT, text_color=ui_v2.INK))
         self.right_grid.add_widget(dist_row)
         # Status lives inside the scroll so it can never be cut off below the
         # window; it remains reachable at the end of the inspector.
