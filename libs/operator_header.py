@@ -136,11 +136,14 @@ class OperatorHeader(BoxLayout):
         self.add_widget(self.clock_label)
 
         self.customize_button = ui_v2.PaperButton(
-            'Customize', size_hint=(None, None), size=(dp(92), dp(32)),
+            '', size_hint=(None, None), size=(dp(32), dp(32)),
             fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
             color=ui_v2.INK, font=ui_v2.FONT_BODY, font_size=12)
         self.customize_button.bind(on_release=self._customize)
         self.customize_button.pos_hint = {'center_y': 0.5}
+        self._draw_settings_gear(self.customize_button)
+        self.customize_button.bind(pos=self._draw_settings_gear,
+                                   size=self._draw_settings_gear)
         self.add_widget(self.customize_button)
 
         self.photos_button = ui_v2.PaperButton(
@@ -177,6 +180,27 @@ class OperatorHeader(BoxLayout):
             self._navigate('camera')
             return True
         return False
+
+    @staticmethod
+    def _draw_settings_gear(btn, *_args):
+        import math
+        from kivy.graphics import Color, Line
+        btn.canvas.after.clear()
+        cx, cy = btn.center_x, btn.center_y
+        r_inner = dp(3.0)
+        r_outer = dp(6.2)
+        r_tip = dp(8.2)
+        with btn.canvas.after:
+            Color(*ui_v2.INK)
+            Line(circle=(cx, cy, r_inner), width=1.3)
+            Line(circle=(cx, cy, r_outer), width=1.3)
+            for i in range(8):
+                ang = i * (math.pi / 4.0)
+                x1 = cx + math.cos(ang) * r_outer
+                y1 = cy + math.sin(ang) * r_outer
+                x2 = cx + math.cos(ang) * r_tip
+                y2 = cy + math.sin(ang) * r_tip
+                Line(points=[x1, y1, x2, y2], width=1.5)
 
     def _customize(self, *_args):
         if callable(self.on_customize):
@@ -261,8 +285,8 @@ class OperatorHeader(BoxLayout):
         self.clock_label.font_size = ui_v2.fs(11.5 if compact else 12)
         self.version_label.width = dp(44 if compact else 52)
         self.version_label.font_size = ui_v2.fs(9.5 if compact else 10.5)
-        self.customize_button.width = dp(84 if compact else 92)
-        self.customize_button.font_size = ui_v2.fs(11.5 if compact else 12)
+        self.customize_button.width = dp(32)
+        self.customize_button.height = dp(32)
         self.photos_button.width = dp(98 if compact else 108)
         self.photos_button.font_size = ui_v2.fs(11.5 if compact else 12)
 

@@ -164,6 +164,9 @@ def _style_button(button, *, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
 
 def _set_toggle_style(button, active):
     """Quiet borderless pill toggle matching the floating canvas HUD."""
+    if hasattr(button, 'set_active'):
+        button.set_active(active)
+        return button
     return _style_button(
         button,
         fill=ui_v2.BG_RAISED if active else ui_v2.TRANSPARENT,
@@ -1864,6 +1867,9 @@ class LayerListPanel(ScrollView):
     def _auto_scroll_tick(self, _dt):
         if self._pointer is None:
             return False
+        if self.grid.height <= self.height:
+            self.scroll_y = 1.0
+            return False
         window_x, window_y = self._pointer
         local_y = self.to_local(0, window_y)[1]
         if local_y > self.height - self.AUTO_SCROLL_MARGIN:
@@ -2015,41 +2021,65 @@ class LayoutEditorScreen(screens.ColorScreen):
 
     def _open_customize(self, *_args):
         from libs.workspace_dock import StudioCustomizeModal
-        StudioCustomizeModal(
-            on_apply=lambda *_a: setattr(self, 'background_color', ui_v2.PAPER),
-        ).open()
 
-    def _build_tool_rail(self):
+        def _applied(*_a):
+            self.background_color = ui_v2.PAPER
+            if getattr(self, 'save_use_button', None) is not None:
+                self.save_use_button.fill_color = list(ui_v2.ACCENT)
+                self.save_use_button.line_color = list(ui_v2.ACCENT)
+            if getattr(self, 'canvas_widget', None) is not None:
+                self.canvas_widget._redraw_overlay()
+
+        StudioCustomizeModal(on_apply=_applied).open()
+
+    def _make_vector_icon_button(self, kind, callback, *, active=False, size=dp(32)):
         from kivy.uix.behaviors import ButtonBehavior
         from kivy.graphics import RoundedRectangle as _RR
 
-        class _ToolIconButton(ButtonBehavior, Widget):
-            def __init__(self, kind, callback, **kwargs):
-                super().__init__(size_hint=(None, None), size=(dp(34), dp(34)), **kwargs)
-                self._kind = kind
-                self._cb = callback
+        class _VectorIconBtn(ButtonBehavior, Widget):
+            def __init__(self, icon_kind, cb, is_active=False, btn_size=dp(32), **kwargs):
+                super().__init__(size_hint=(None, None), size=(btn_size, btn_size), **kwargs)
+                self._kind = icon_kind
+                self._cb = cb
+                self._active = bool(is_active)
+                self.text = ''
+                self.fill_color = list(ui_v2.BG_RAISED if self._active else ui_v2.TRANSPARENT)
+                self.line_color = list(ui_v2.TRANSPARENT)
+                self.text_color = list(ui_v2.INK if self._active else ui_v2.INK_2)
+                self.color = list(self.text_color)
                 with self.canvas.before:
-                    self._bg_col = Color(*ui_v2.TRANSPARENT)
+                    self._bg_col = Color(*self.fill_color)
                     self._bg = _RR(pos=self.pos, size=self.size, radius=[dp(7)])
                 self.bind(pos=self._draw, size=self._draw, state=self._draw)
+                self._draw()
+
+            def set_active(self, is_active):
+                self._active = bool(is_active)
+                self.fill_color = list(ui_v2.BG_RAISED if self._active else ui_v2.TRANSPARENT)
+                self.text_color = list(ui_v2.INK if self._active else ui_v2.INK_2)
                 self._draw()
 
             def _draw(self, *_args):
                 self._bg.pos = self.pos
                 self._bg.size = self.size
-                self._bg_col.rgba = ui_v2.BG_RAISED if self.state == 'down' else ui_v2.TRANSPARENT
+                if self.state == 'down':
+                    self._bg_col.rgba = ui_v2.SELECTED
+                elif self._active:
+                    self._bg_col.rgba = ui_v2.BG_RAISED
+                else:
+                    self._bg_col.rgba = ui_v2.TRANSPARENT
                 self.canvas.after.clear()
                 cx, cy = self.center_x, self.center_y
-                s = dp(7)
+                s = dp(6.8)
                 with self.canvas.after:
-                    Color(*ui_v2.INK_2 if self.state != 'down' else ui_v2.INK)
+                    Color(*(ui_v2.INK if (self._active or self.state == 'down') else ui_v2.INK_2))
                     if self._kind == 'photo':
                         Line(rectangle=(cx - s, cy - s * 0.8, s * 2, s * 1.6), width=1.3)
-                        Line(points=[cx - s, cy - s * 0.4, cx - s * 0.2, cy + s * 0.2,
+                        Line(points=[cx - s, cy - s * 0.35, cx - s * 0.2, cy + s * 0.2,
                                      cx + s * 0.3, cy - s * 0.2, cx + s, cy + s * 0.3], width=1.2)
                     elif self._kind == 'art':
                         Line(rectangle=(cx - s, cy - s, s * 2, s * 2), width=1.3)
-                        Line(circle=(cx, cy, s * 0.45), width=1.2)
+                        Line(circle=(cx, cy, s * 0.42), width=1.2)
                     elif self._kind == 'text':
                         Line(points=[cx - s * 0.85, cy + s * 0.85, cx + s * 0.85, cy + s * 0.85], width=1.5)
                         Line(points=[cx, cy + s * 0.85, cx, cy - s * 0.85], width=1.5)
@@ -2060,46 +2090,50 @@ class LayoutEditorScreen(screens.ColorScreen):
                     elif self._kind == 'snap':
                         Line(points=[cx - s, cy, cx + s, cy], width=1.2)
                         Line(points=[cx, cy - s, cx, cy + s], width=1.2)
-                        Line(circle=(cx, cy, s * 0.45), width=1.3)
+                        Line(circle=(cx, cy, s * 0.42), width=1.3)
                     elif self._kind == 'grid':
                         Line(rectangle=(cx - s, cy - s, s * 2, s * 2), width=1.2)
                         Line(points=[cx, cy - s, cx, cy + s], width=1.1)
                         Line(points=[cx - s, cy, cx + s, cy], width=1.1)
+                    elif self._kind == 'guides':
+                        Line(points=[cx, cy - s, cx, cy + s], width=1.2, dash_length=3, dash_offset=2)
+                        Line(points=[cx - s, cy, cx + s, cy], width=1.2, dash_length=3, dash_offset=2)
+                        Line(rectangle=(cx - s * 0.7, cy - s * 0.7, s * 1.4, s * 1.4), width=1.0)
+                    elif self._kind == 'measure':
+                        Line(points=[cx - s, cy, cx + s, cy], width=1.3)
+                        Line(points=[cx - s, cy - s * 0.45, cx - s, cy + s * 0.45], width=1.3)
+                        Line(points=[cx + s, cy - s * 0.45, cx + s, cy + s * 0.45], width=1.3)
                     elif self._kind == 'zoom_in':
-                        Line(points=[cx - s * 0.75, cy, cx + s * 0.75, cy], width=1.5)
-                        Line(points=[cx, cy - s * 0.75, cx, cy + s * 0.75], width=1.5)
+                        Line(points=[cx - s * 0.7, cy, cx + s * 0.7, cy], width=1.5)
+                        Line(points=[cx, cy - s * 0.7, cx, cy + s * 0.7], width=1.5)
                     elif self._kind == 'zoom_out':
-                        Line(points=[cx - s * 0.75, cy, cx + s * 0.75, cy], width=1.5)
+                        Line(points=[cx - s * 0.7, cy, cx + s * 0.7, cy], width=1.5)
 
             def on_release(self):
                 self._cb()
 
+        return _VectorIconBtn(kind, callback, is_active=active, btn_size=size)
+
+    def _build_tool_rail(self):
         rail = BoxLayout(orientation='vertical', size_hint=(None, 1),
-                         width=dp(46), spacing=dp(5),
-                         padding=(dp(6), dp(10), dp(6), dp(10)))
+                         width=dp(44), spacing=dp(6),
+                         padding=(dp(5), dp(10), dp(5), dp(10)))
         self._panel_background(rail, ui_v2.BG_PANEL)
-        for kind, callback in (
-            ('photo', self.on_add_photo),
-            ('art', self.on_import_frame),
-            ('text', self.on_add_text),
-            ('crop', self.on_toggle_crop_mode),
-            ('snap', self.on_toggle_snap),
-            ('grid', self.on_toggle_grid),
-        ):
-            rail.add_widget(_ToolIconButton(kind, callback))
+        rail.add_widget(self._make_vector_icon_button('photo', self.on_add_photo, size=dp(34)))
+        rail.add_widget(self._make_vector_icon_button('art', self.on_import_frame, size=dp(34)))
+        rail.add_widget(self._make_vector_icon_button('text', self.on_add_text, size=dp(34)))
         rail.add_widget(ui_v2.rule(color=ui_v2.BORDER, height=1))
-        for kind, callback in (
-            ('zoom_in', self.on_zoom_in),
-            ('zoom_out', self.on_zoom_out),
-        ):
-            rail.add_widget(_ToolIconButton(kind, callback))
+        self.crop_button = self._make_vector_icon_button('crop', self.on_toggle_crop_mode, size=dp(34))
+        rail.add_widget(self.crop_button)
         rail.add_widget(Widget(size_hint=(1, 1)))
         return rail
 
     def _build_body(self):
-        # Clean 3-column Figma-style workbench: Layers | Canvas + Floating Dock | Properties
+        # Side icon tool rail + Layers + Canvas (with compact icon Figma dock) + Properties
         self.body = BoxLayout(orientation='horizontal', size_hint=(1, 1),
                               spacing=0)
+        self.tool_rail = self._build_tool_rail()
+        self.body.add_widget(self.tool_rail)
         self.left_pane = self._build_left_pane()
         self.body.add_widget(self.left_pane)
         self.canvas_pane = self._build_canvas_pane()
@@ -2453,63 +2487,21 @@ class LayoutEditorScreen(screens.ColorScreen):
                 setattr(tool_outer, 'rounded_rectangle', (inst.x - 1, inst.y - 1, inst.width + 2, inst.height + 2, dp(13))),
             ))
 
-        # Group 1: Create & Crop (Figma primary tools)
-        for text, cb, w in (
-            ('+ Photo', self.on_add_photo, dp(62)),
-            ('Artwork', self.on_import_frame, dp(62)),
-            ('Text', self.on_add_text, dp(42)),
-        ):
-            tools.add_widget(_make_button(
-                text, cb, width=w, height=dp(30),
-                font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-                text_color=ui_v2.INK))
-        self.crop_button = _make_button(
-            'Crop', self.on_toggle_crop_mode, width=dp(44), height=dp(30),
-            font_size=sp(11.5), font=ui_v2.FONT_BODY,
-            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
-        tools.add_widget(self.crop_button)
+        # Compact icon-driven Figma bottom floating dock (alignment + zoom)
+        self.snap_button = self._make_vector_icon_button('snap', self.on_toggle_snap, active=True, size=dp(30))
+        self.grid_button = self._make_vector_icon_button('grid', self.on_toggle_grid, active=False, size=dp(30))
+        self.guides_button = self._make_vector_icon_button('guides', self.on_toggle_guides, active=True, size=dp(30))
+        self.rulers_button = self._make_vector_icon_button('measure', self.on_toggle_rulers, active=True, size=dp(30))
+        for btn in (self.snap_button, self.grid_button, self.guides_button, self.rulers_button):
+            tools.add_widget(btn)
         tools.add_widget(_dock_sep())
-
-        # Group 2: Alignment aids
-        self.snap_button = _make_button(
-            'Snap', self.on_toggle_snap, width=dp(46), height=dp(30),
+        tools.add_widget(self._make_vector_icon_button('zoom_out', self.on_zoom_out, size=dp(30)))
+        tools.add_widget(self._make_vector_icon_button('zoom_in', self.on_zoom_in, size=dp(30)))
+        tools.add_widget(_make_button(
+            'Fit', self.on_fit, width=dp(36), height=dp(30),
             font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK)
-        tools.add_widget(self.snap_button)
-        self.grid_button = _make_button(
-            'Grid', self.on_toggle_grid, width=dp(42), height=dp(30),
-            font_size=sp(11.5), font=ui_v2.FONT_BODY,
             fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK_2)
-        tools.add_widget(self.grid_button)
-        self.guides_button = _make_button(
-            'Guides', self.on_toggle_guides, width=dp(54), height=dp(30),
-            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK)
-        tools.add_widget(self.guides_button)
-        self.rulers_button = _make_button(
-            'Measure', self.on_toggle_rulers, width=dp(60), height=dp(30),
-            font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
-            text_color=ui_v2.INK)
-        tools.add_widget(self.rulers_button)
-        tools.add_widget(_dock_sep())
-
-        # Group 3: Zoom
-        for text, callback, width in (
-            ('−', self.on_zoom_out, dp(26)),
-            ('+', self.on_zoom_in, dp(26)),
-            ('Fit', self.on_fit, dp(34)),
-        ):
-            tools.add_widget(_make_button(
-                text, callback, width=width, height=dp(30),
-                font_size=sp(11.5), font=ui_v2.FONT_STRONG,
-                fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT,
-                text_color=ui_v2.INK_2))
+            text_color=ui_v2.INK_2))
 
         wrapper = _CanvasViewport(size_hint=(1, 1))
         with wrapper.canvas.before:
@@ -3808,12 +3800,9 @@ class LayoutEditorScreen(screens.ColorScreen):
         self._inspector = {}
         if layer is None:
             self.inspector_container.add_widget(_label(
-                'No layer selected', height=dp(26), font_size=sp(13),
-                color=TEXT_COLOR, font=ui_v2.FONT_STRONG))
-            self.inspector_container.add_widget(_label(
                 'Select a layer on the canvas or in Layers to edit its '
-                'properties (geometry, rotation, artwork/text).',
-                height=dp(64), font_size=sp(12), color=FAINT_COLOR,
+                'position, size, rotation, artwork, or text.',
+                height=dp(58), font_size=sp(12), color=FAINT_COLOR,
                 font=ui_v2.FONT_BODY))
             self._inspector_signature = None
             return

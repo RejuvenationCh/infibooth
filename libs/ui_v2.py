@@ -400,7 +400,8 @@ class PaperButton(ButtonBehavior, Label):
         self._line_color.rgba = line if not self.disabled else (
             *self.line_color[:3], self.line_color[3] * 0.6)
         self.color = self.text_color if not self.disabled else (
-            *self.text_color[:3], self.text_color[3] * 0.6)
+            *self.text_color[:3], self.text_color[3] * 0.48)
+        self.disabled_color = (*self.text_color[:3], self.text_color[3] * 0.48)
         self._active_color.rgba = TRANSPARENT
         self._active_line.pos = (self.x + dp(8), self.y)
         self._active_line.size = (max(1, self.width - dp(16)), dp(2))
