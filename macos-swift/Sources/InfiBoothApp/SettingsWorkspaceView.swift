@@ -280,9 +280,10 @@ struct SettingsWorkspaceView: View {
             }
 
             Section("Google Drive Delivery") {
+                let connected = FileManager.default.fileExists(atPath: state.paths.driveTokensFile.path)
                 LabeledContent("Status") {
-                    Text(state.drive.hasSavedToken ? "Connected" : "Not signed in")
-                        .foregroundStyle(state.drive.hasSavedToken ? Color(studioHex: p.success) : .secondary)
+                    Text(connected ? "Connected" : "Not signed in")
+                        .foregroundStyle(connected ? Color(studioHex: p.success) : .secondary)
                 }
                 Text("Sessions automatically save to your local event archive and can share QR links when Google Drive is linked.")
                     .font(.caption)

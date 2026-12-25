@@ -3,7 +3,7 @@ import Foundation
 import InfiBoothCore
 import SwiftUI
 
-public enum StudioTab: String, CaseIterable, Identifiable {
+public enum StudioTab: String, CaseIterable, Identifiable, Sendable {
     case capture = "Capture"
     case frames = "Frames"
     case events = "Events"
@@ -17,7 +17,7 @@ public enum StudioTab: String, CaseIterable, Identifiable {
     public static let primaryTabs: [StudioTab] = [.capture, .frames, .events, .sessions, .camera]
 }
 
-public enum StudioDensity: String, CaseIterable, Identifiable {
+public enum StudioDensity: String, CaseIterable, Identifiable, Sendable {
     case compact = "compact"
     case standard = "standard"
     case comfortable = "comfortable"
@@ -41,7 +41,7 @@ public enum StudioDensity: String, CaseIterable, Identifiable {
     }
 }
 
-public enum CanvasBackdropStyle: String, CaseIterable, Identifiable {
+public enum CanvasBackdropStyle: String, CaseIterable, Identifiable, Sendable {
     case dotGrid = "dot_grid"
     case crosshair = "crosshair"
     case plain = "plain"
