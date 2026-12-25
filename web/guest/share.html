@@ -258,14 +258,16 @@
             <div class="guest-body">
                 {% if status == 'processing' %}
                 <section class="processing-box" aria-live="polite">
-                    <div class="processing-icon" aria-hidden="true">&#9203;</div>
                     <h2>Your photo is still processing</h2>
-                    <p>The booth is finishing your photo. This page will show it as soon as it is ready.</p>
-                    <button type="button" class="btn btn-primary" onclick="window.location.reload()">Refresh this page</button>
+                    <p>The booth is finishing your photo. This page checks automatically every few seconds.</p>
+                    <button type="button" class="btn btn-primary" onclick="window.location.reload()">Refresh now</button>
                 </section>
+                <script>
+                    window.setTimeout(function () { window.location.reload(); }, 4000);
+                </script>
                 {% else %}
                 <figure class="photo-frame" style="margin: 0;">
-                    <img src="{{ photo_url }}" alt="Your photo from {{ event_title }}" loading="eager">
+                    <img src="{{ photo_url }}" alt="Your photo from {{ event_title }}" loading="eager" fetchpriority="high" width="1200" height="1800">
                 </figure>
 
                 <div class="photo-actions">
@@ -273,7 +275,7 @@
                     {% if whatsapp_available %}
                     <a href="{{ whatsapp_url }}" class="btn btn-primary" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
                     {% else %}
-                    <span class="btn btn-ghost disabled" role="button" aria-disabled="true">Share on WhatsApp</span>
+                    <button type="button" class="btn btn-ghost" disabled>Share on WhatsApp</button>
                     {% endif %}
                 </div>
 

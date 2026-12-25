@@ -20,7 +20,7 @@
             display: block;
             width: 100%;
             aspect-ratio: 4 / 3;
-            object-fit: cover;
+            object-fit: contain;
             background: #e9ecef;
         }
 
@@ -45,11 +45,7 @@
         <div class="page-container">
             <section class="page-hero">
                 <div>
-                    <span class="eyebrow">{{ t('web.gallery.title') }}</span>
-                </div>
-                <div class="actions">
-                    <a href="/stats" class="btn btn-primary">{{ t('web.gallery.stats') }}</a>
-                    <a href="/admin" class="btn btn-ghost">{{ t('web.gallery.admin') }}</a>
+                    <h1>{{ t('web.gallery.title') }}</h1>
                 </div>
             </section>
 
@@ -57,7 +53,7 @@
                 {% for collage in collages %}
                 <article class="panel gallery-card">
                     <a href="/collage/{{ collage.session }}" style="display: block; text-decoration: none;">
-                        <img src="/image/{{ collage.session }}/collage.jpg" alt="{{ t('web.gallery.collage_alt', session=collage.session) }}">
+                        <img src="/image/{{ collage.session }}/collage.jpg" alt="{{ t('web.gallery.collage_alt', session=collage.session) }}" loading="lazy" width="600" height="450">
                     </a>
                     <div class="gallery-card-body">
                         <h2>{{ collage.session }}</h2>

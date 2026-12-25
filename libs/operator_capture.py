@@ -919,6 +919,7 @@ class OperatorCaptureController:
         return {
             'phase': self.phase,
             'mode': self.mode,
+            'retaking': self._retake_source is not None,
             'event_id': event_id,
             'event_name': event_name,
             'format_idx': self.format_idx,

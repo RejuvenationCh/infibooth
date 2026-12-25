@@ -315,7 +315,7 @@ def test_begin_builds_contract_snapshot(controller):
     state = controller.begin(0, mode='auto')
 
     expected_keys = {
-        'phase', 'mode', 'event_id', 'event_name', 'format_idx', 'format_filename',
+        'phase', 'mode', 'retaking', 'event_id', 'event_name', 'format_idx', 'format_filename',
         'required_captures', 'source_selection', 'taken', 'selected_source',
         'selected_path', 'countdown', 'camera_ready', 'camera_message', 'error',
         'save_error', 'saved_session_id', 'outputs', 'can_start', 'can_capture',

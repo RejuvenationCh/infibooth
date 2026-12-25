@@ -39,7 +39,7 @@ if IS_DARK:
     BG_RAISED = hex_rgba('#32343a')
     BG_CANVAS = hex_rgba('#191a1d')
     BORDER = hex_rgba('#3b3d43')
-    BORDER_STRONG = hex_rgba('#626670')
+    BORDER_STRONG = hex_rgba('#6e737e')
     TEXT = hex_rgba('#f3f4f6')
     TEXT_2 = hex_rgba('#aeb2bc')
     TEXT_3 = hex_rgba('#a0a5b0')
@@ -48,7 +48,7 @@ if IS_DARK:
     SELECTED = hex_rgba('#3e4667')
     SUCCESS = hex_rgba('#7dc49c')
     WARNING = hex_rgba('#e7b35f')
-    ERROR = hex_rgba('#e36b65')
+    ERROR = hex_rgba('#f28b86')
     FOCUS = hex_rgba('#91b7ff')
     PAPER, PAPER_2, PAPER_3, PAPER_4 = BG_APP, BG_PANEL, BG_RAISED, BG_CHROME
     INK, INK_2, INK_3 = TEXT, TEXT_2, TEXT_3
@@ -66,7 +66,7 @@ else:
     INK_3 = hex_rgba('#8e8574')
     RULE = hex_rgba('#c6bcaa')
     RULE_STRONG = hex_rgba('#a99d88')
-    RED = hex_rgba('#c23c22')
+    RED = hex_rgba('#a8321b')
     RED_DEEP = hex_rgba('#8e2a17')
     GREEN = hex_rgba('#2e6a4b')
     AMBER = hex_rgba('#a86a1e')

@@ -1152,7 +1152,13 @@ class SessionsView(BoxLayout):
             return
         self._dismiss_share_popup()
         self._selected_index = index
-        self._render_rows()
+        row_widgets = list(reversed(self.rows_grid.children))
+        if len(row_widgets) == len(self._rows):
+            for i, widget in enumerate(row_widgets):
+                if hasattr(widget, 'set_selected'):
+                    widget.set_selected(i == index)
+        else:
+            self._render_rows()
         row = self._rows[index]
         self._selected_target = None
         self._selected_session = None
@@ -1308,16 +1314,9 @@ class SessionsView(BoxLayout):
             except Exception as exc:
                 return {'available': False, 'label': f'Sharing status unavailable: {_safe_text(exc, 120)}'}
         else:
-            getter = getattr(self.app, 'get_share_status', None)
-            if callable(getter):
-                try:
-                    status = getter()
-                except Exception as exc:
-                    return {'available': False, 'label': f'Sharing status unavailable: {_safe_text(exc, 120)}'}
-            else:
-                status = selected_session_share_status(self.app, self._selected_session)
-                if status.get('available'):
-                    status['action'] = self._show_selected_share_popup
+            status = selected_session_share_status(self.app, self._selected_session)
+            if status.get('available'):
+                status['action'] = self._show_selected_share_popup
         if not isinstance(status, dict):
             return {'available': False, 'label': 'Sharing not configured on this booth.'}
         available = bool(status.get('available'))

@@ -796,10 +796,14 @@ class PhotoboothApp(App):
         return None
 
     def launch_booth_from_event_setup(self):
-        """Event preflight passed: activate/reload and show the booth start screen."""
+        """Event preflight passed: activate/reload and show Operator Capture."""
         self.refresh_active_event()
         self.reload_layouts()
-        self.transition_to(ScreenMgr.START)
+        self.transition_to(ScreenMgr.OPERATOR_WORKSPACE)
+        ws = self.sm.get_screen(ScreenMgr.OPERATOR_WORKSPACE)
+        show_page = getattr(ws, 'show_page', None)
+        if callable(show_page):
+            show_page('capture')
 
     def _apply_pending_layout_reload(self):
         if getattr(self, '_pending_layout_reload', False) and not self.has_active_session():

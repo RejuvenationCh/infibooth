@@ -159,10 +159,14 @@ class OperatorHeader(BoxLayout):
 
     def on_parent(self, _instance, parent):
         if parent is None:
+            Window.unbind(size=self._resize)
             if getattr(self, '_clock', None) is not None:
                 self._clock.cancel()
                 self._clock = None
-        elif getattr(self, '_clock', None) is None:
+        else:
+            Window.unbind(size=self._resize)
+            Window.bind(size=self._resize)
+            if getattr(self, '_clock', None) is None:
             self._clock = Clock.schedule_interval(self._tick, 1.0)
 
     def refresh_camera(self, camera=None):

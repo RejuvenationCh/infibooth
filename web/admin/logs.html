@@ -214,7 +214,10 @@
 
                 const logs = data.logs || [];
                 if (!logs.length) {
-                    logList.innerHTML = '<div class="empty-state">No log files found.</div>';
+                    const empty = document.createElement('div');
+                    empty.className = 'empty-state';
+                    empty.textContent = 'No log files found.';
+                    logList.replaceChildren(empty);
                     clearViewer('No log selected.');
                     return;
                 }
@@ -224,18 +227,23 @@
                     button.type = 'button';
                     button.className = 'log-item';
                     button.dataset.filename = log.filename;
-                    button.innerHTML = `
-                        <span class="log-filename"></span>
-                        <span class="log-meta">${log.modified} · ${formatSize(log.size)}</span>
-                    `;
-                    button.querySelector('.log-filename').textContent = log.filename;
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'log-filename';
+                    nameSpan.textContent = log.filename;
+                    const metaSpan = document.createElement('span');
+                    metaSpan.className = 'log-meta';
+                    metaSpan.textContent = `${log.modified} · ${formatSize(log.size)}`;
+                    button.append(nameSpan, metaSpan);
                     button.addEventListener('click', () => openLog(log));
                     return button;
                 }));
 
                 openLog(logs[0]);
             } catch (error) {
-                logList.innerHTML = `<div class="empty-state">${error.message}</div>`;
+                const empty = document.createElement('div');
+                empty.className = 'empty-state';
+                empty.textContent = error.message;
+                logList.replaceChildren(empty);
             }
         }
 
@@ -248,7 +256,10 @@
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.error || 'Unable to delete logs');
 
-                logList.innerHTML = '<div class="empty-state">No log files found.</div>';
+                const empty = document.createElement('div');
+                empty.className = 'empty-state';
+                empty.textContent = 'No log files found.';
+                logList.replaceChildren(empty);
                 clearViewer(`${data.deleted} log file(s) deleted.`);
                 await loadLogs();
             } catch (error) {

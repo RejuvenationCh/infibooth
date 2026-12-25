@@ -915,7 +915,7 @@ class CaptureWorkspaceView(BoxLayout):
             self.preview_placeholder.color = ui_v2.MONITOR_MUTED
             self.preview_placeholder.opacity = 1
             self.preview_caption.text = 'Camera unavailable'
-        self.monitor_camera.text = f'{model} (Control)' if model else 'Camera'
+        self.monitor_camera.text = model or 'Camera'
         try:
             self.workspace._refresh_shell_camera(camera)
         except Exception as exc:
@@ -941,8 +941,7 @@ class CaptureWorkspaceView(BoxLayout):
         marker = saved_id or active_id
         self.session_marker.text = marker[-4:].upper() if marker else 'NEW'
         self._sync_tiles(required, taken, selection, raw_selected)
-        self.retake_button.disabled = not (camera_ready and taken and selected < len(taken)
-                                           and taken[selected] and not snapshot.get('busy'))
+        self.retake_button.disabled = not snapshot.get('can_retake')
         self.primary_button.disabled = not self._primary_enabled(snapshot, camera_ready)
         self.cancel_button.disabled = not snapshot.get('can_cancel')
         self.primary_button.text = self._primary_text(snapshot)
@@ -1027,7 +1026,7 @@ class CaptureWorkspaceView(BoxLayout):
                 self.live_button.opacity = 0
 
         for index, tile in enumerate(self.thumb_tiles):
-            if index == selected and index < len(taken) and taken[index]:
+            if raw_selected is not None and index == raw_selected and index < len(taken) and taken[index]:
                 tile.set_status('SELECTED', ui_v2.RED)
             elif index < len(taken) and taken[index]:
                 tile.set_status('SHOT', ui_v2.GREEN)
@@ -1041,24 +1040,29 @@ class CaptureWorkspaceView(BoxLayout):
         note = self._note_text(snapshot, camera_ready)
         self.note_label.text = note
         error = snapshot.get('error') or snapshot.get('save_error')
+        notice_text = ''
+        notice_is_error = False
         if error:
-            self._set_notice(str(error), error=True)
+            notice_text = str(error)
+            notice_is_error = True
         elif phase == 'save_error':
-            self._set_notice('Session could not be saved. Your photos are still here; Retry save.', error=True)
-        else:
-            self._set_notice('')
+            notice_text = 'Session could not be saved. Your photos are still here; Retry save.'
+            notice_is_error = True
+        elif phase == 'idle' and snapshot.get('saved_session_id'):
+            notice_text = 'Saved: framed photo + camera originals.\nUse Open photos above.'
+        if (notice_text, notice_is_error) != getattr(self, '_last_notice', (None, None)):
+            self._last_notice = (notice_text, notice_is_error)
+            self._set_notice(notice_text, error=notice_is_error)
         self._refresh_event_locks(snapshot)
         self._refresh_frame_detail()
-        if phase == 'idle' and snapshot.get('saved_session_id'):
-            self._set_notice('Saved: framed photo + camera originals.\nUse Open photos above.', error=False)
         try:
             if phase == 'save_error':
                 status = 'Save failed · photos intact · retry preserves every take'
             elif phase in ('countdown', 'capturing'):
-                status = 'Capturing · hold still · Space or Enter repeats the primary action'
+                status = 'Capturing · hold still · Esc to cancel'
             elif phase == 'saving':
                 status = 'Saving the framed collage · keep this session open'
-            elif taken_count and selected < len(taken) and taken[selected]:
+            elif taken_count and raw_selected is not None and raw_selected < len(taken) and taken[raw_selected]:
                 status = 'Review · select a take to retake, or finish the session'
             elif camera_ready:
                 status = f'Ready · {required} photos · selected frame ready'
@@ -1659,6 +1663,9 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
         if getattr(self, '_clock_event', None) is None:
             self._clock_event = Clock.schedule_interval(self._tick_clock, 1.0)
             self._tick_clock(0)
+        Window.unbind(size=self._on_window_resize)
+        Window.bind(size=self._on_window_resize)
+        self._on_window_resize(Window, Window.size)
         self._page = 'capture'
         self._show_capture()
 
@@ -1810,7 +1817,7 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             return False
         if keycode in (13, 32):
             return self.on_keyboard_action()
-        if keycode == 114 and not self._capture_view.retake_button.disabled:
+        if keycode in (114, 82) and not self._capture_view.retake_button.disabled:
             self._capture_view._retake()
             return True
         if keycode == 27 and self.has_unfinished_session():

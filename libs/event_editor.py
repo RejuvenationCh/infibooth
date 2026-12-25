@@ -1334,8 +1334,8 @@ class EventEditorScreen(screens.ColorScreen):
         else:
             transition = getattr(self.app, 'transition_to', None)
             if callable(transition):
-                transition(screens.ScreenMgr.START)
-        self.set_status('Launching booth')
+                transition(screens.ScreenMgr.OPERATOR_WORKSPACE)
+        self.set_status('Opening capture')
         return True
 
     # -- lifecycle ----------------------------------------------------------
