@@ -16,6 +16,17 @@ def framedays_delivery(app, session_id, event_id):
     return 'unavailable'
 
 
+def gdrive_delivery(app, session_id, event_id):
+    outbox = getattr(app, 'delivery_outbox', None)
+    gdrive_cfg = getattr(app, 'GDRIVE_SETTINGS', None) or {}
+    if outbox and gdrive_cfg.get('enabled'):
+        for job in reversed(outbox.jobs()):
+            if (job.get('channel') == 'gdrive' and job.get('session_id') == session_id
+                    and job.get('event_id') == event_id):
+                return job.get('state') or 'unavailable', job.get('provider_ref')
+    return 'unavailable', None
+
+
 def selected_session_share_status(app, session):
     """Resolve a saved token against the guest store; never issue or rotate tokens.
 
@@ -41,6 +52,11 @@ def selected_session_share_status(app, session):
             return unavailable(f'FrameDays upload {state}.')
         return {'available': True, 'kind': 'public', 'url': app.FRAMEDAYS_SHARE_URL,
                 'label': 'FrameDays event gallery', 'session_id': session.id,
+                'event_id': session.event_id, 'token': None}
+    gdrive_state, gdrive_url = gdrive_delivery(app, session.id, session.event_id)
+    if gdrive_state == 'delivered' and gdrive_url:
+        return {'available': True, 'kind': 'public', 'url': gdrive_url,
+                'label': 'Google Drive link (QR available)', 'session_id': session.id,
                 'event_id': session.event_id, 'token': None}
     token = share.get('token') if isinstance(share, dict) else None
     if not token:

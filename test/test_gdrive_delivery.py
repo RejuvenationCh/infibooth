@@ -208,4 +208,3 @@ def test_delivery_outbox_and_config_wire_gdrive_channel(tmp_path):
     assert settings['enabled'] is True
     assert settings['folder_id'] == 'fld123'
     assert settings['public_file_link'] is True
-    assert settings['upload_originals'] is False

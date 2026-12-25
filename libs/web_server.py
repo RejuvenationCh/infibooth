@@ -266,6 +266,7 @@ class WebServer:
         self.server = None
         self._server_lock = threading.Lock()
         self._login_lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._restart_timer = None
         self._watchdog_thread = None
         self._watchdog_stop = threading.Event()
@@ -2388,37 +2389,38 @@ class WebServer:
 
             submitted_form_values = {}
 
-            try:
-                current_config = self._load_config_text()
-                parser = self._load_config_parser(current_config)
-                updates, submitted_form_values = self._collect_config_form_updates(request.form, parser)
-                if request.form.get(self.START_SCREEN_BACKGROUND_REMOVE_FIELD):
-                    self._reset_start_screen_background_settings(updates, submitted_form_values)
-                else:
-                    uploaded_background_path = self._save_start_screen_background_upload(
-                        request.files.get(self.START_SCREEN_BACKGROUND_UPLOAD_FIELD)
-                    )
-                    if uploaded_background_path is not None:
-                        field_name = self._get_form_field_name('StartScreen', 'BACKGROUND_IMAGE')
-                        updates[('StartScreen', 'BACKGROUND_IMAGE')] = uploaded_background_path
-                        submitted_form_values[field_name] = uploaded_background_path
-                updated_config = self._apply_config_updates(current_config, updates)
-            except ValueError as exc:
-                return self._render_admin_page(error_message=str(exc), form_values=submitted_form_values), 400
-            except Exception as exc:
-                Logger.error(f'WebServer: Error while preparing config.ini update: {exc}')
-                return self._render_admin_page(error_message='Error while preparing config.ini.', form_values=request.form), 500
+            with self._config_lock:
+                try:
+                    current_config = self._load_config_text()
+                    parser = self._load_config_parser(current_config)
+                    updates, submitted_form_values = self._collect_config_form_updates(request.form, parser)
+                    if request.form.get(self.START_SCREEN_BACKGROUND_REMOVE_FIELD):
+                        self._reset_start_screen_background_settings(updates, submitted_form_values)
+                    else:
+                        uploaded_background_path = self._save_start_screen_background_upload(
+                            request.files.get(self.START_SCREEN_BACKGROUND_UPLOAD_FIELD)
+                        )
+                        if uploaded_background_path is not None:
+                            field_name = self._get_form_field_name('StartScreen', 'BACKGROUND_IMAGE')
+                            updates[('StartScreen', 'BACKGROUND_IMAGE')] = uploaded_background_path
+                            submitted_form_values[field_name] = uploaded_background_path
+                    updated_config = self._apply_config_updates(current_config, updates)
+                except ValueError as exc:
+                    return self._render_admin_page(error_message=str(exc), form_values=submitted_form_values), 400
+                except Exception as exc:
+                    Logger.error(f'WebServer: Error while preparing config.ini update: {exc}')
+                    return self._render_admin_page(error_message='Error while preparing config.ini.', form_values=request.form), 500
 
-            try:
-                self._save_config_text(updated_config)
-            except Exception:
-                return self._render_admin_page(error_message='Error while saving config.ini.', form_values=submitted_form_values), 500
+                try:
+                    self._save_config_text(updated_config)
+                except Exception:
+                    return self._render_admin_page(error_message='Error while saving config.ini.', form_values=submitted_form_values), 500
 
-            try:
-                updated_config = self._load_config_text()
-                self._refresh_admin_password_from_config(updated_config)
-            except Exception:
-                return self._render_admin_page(success_message='config.ini saved. Restart app to apply all changes.')
+                try:
+                    updated_config = self._load_config_text()
+                    self._refresh_admin_password_from_config(updated_config)
+                except Exception:
+                    return self._render_admin_page(success_message='config.ini saved. Restart app to apply all changes.')
 
             if self.admin_password is None:
                 session.clear()

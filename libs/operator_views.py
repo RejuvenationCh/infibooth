@@ -1353,6 +1353,12 @@ class SessionsView(BoxLayout):
         if not status['available']:
             self._dismiss_share_popup()
 
+    def _on_share_modal_key(self, _window, key, *_args):
+        if key == 27:
+            self._dismiss_share_popup()
+            return True
+        return False
+
     def _show_selected_share_popup(self):
         # Revalidate immediately before revealing a URL, including expiry/revocation
         # since the row was selected. Never reuse the kiosk's last-session state.
@@ -1365,9 +1371,11 @@ class SessionsView(BoxLayout):
         self._share_modal = ModalView(size_hint=(1, 1), auto_dismiss=False,
                                      background_color=(0, 0, 0, 0))
         self._share_modal.add_widget(self.qr_popup)
+        Window.bind(on_keyboard=self._on_share_modal_key)
         self._share_modal.open()
 
     def _dismiss_share_popup(self, *args):
+        Window.unbind(on_keyboard=self._on_share_modal_key)
         modal = getattr(self, '_share_modal', None)
         self.qr_popup = None
         self._share_modal = None
@@ -1796,18 +1804,30 @@ class CameraView(BoxLayout):
         if self._advanced_visible:
             self.body_scroll.scroll_y = 0
 
+    def _clear_retrying(self, *_args):
+        self._retrying = False
+        if getattr(self, 'retry_button', None) is not None:
+            self.retry_button.disabled = False
+
     def on_retry(self, *args):
+        if getattr(self, '_retrying', False):
+            return False
         callback = self.reconnect_callback or getattr(self.app, 'request_camera_reconnect', None)
         if not callable(callback):
             self.status_label.text = 'Retry is not available from the app.'
             self.status_label.color = ERROR_COLOR
             return False
+        self._retrying = True
+        if getattr(self, 'retry_button', None) is not None:
+            self.retry_button.disabled = True
         try:
             callback()
         except Exception as exc:
+            self._clear_retrying()
             self.status_label.text = f'Retry failed: {_safe_text(exc, 160)}'
             self.status_label.color = ERROR_COLOR
             return False
+        Clock.schedule_once(self._clear_retrying, 2.0)
         self.status_label.text = 'Retrying camera connection...'
         self.status_label.color = ui_v2.INK_2
         return True

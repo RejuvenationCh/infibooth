@@ -211,7 +211,6 @@ class Config:
         return {
             'enabled': self._get_boolean(('GoogleDrive',), 'ENABLED', fallback=False),
             'folder_id': self._get_string(('GoogleDrive',), 'FOLDER_ID', fallback='').strip() or None,
-            'upload_originals': self._get_boolean(('GoogleDrive',), 'UPLOAD_ORIGINALS', fallback=False),
             'public_file_link': self._get_boolean(('GoogleDrive',), 'PUBLIC_FILE_LINK', fallback=True),
             'token_file': self._get_string(('GoogleDrive',), 'TOKEN_FILE', fallback='').strip() or None,
         }

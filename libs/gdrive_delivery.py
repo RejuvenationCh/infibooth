@@ -91,12 +91,12 @@ class GDriveTokenStore:
             raise DeliveryError('Google Drive token file must be a JSON object', permanent=True)
         return data
 
-    def get_access_token(self) -> str:
+    def get_access_token(self, *, force_refresh: bool = False) -> str:
         with self._lock:
             data = self.load()
             access = str(data.get('access_token') or '').strip()
             expires_at = float(data.get('expires_at') or 0.0)
-            if access and (expires_at - time.time()) > TOKEN_EXPIRY_MARGIN_S:
+            if not force_refresh and access and (expires_at - time.time()) > TOKEN_EXPIRY_MARGIN_S:
                 return access
             return self._refresh_locked(data)
 
@@ -143,6 +143,8 @@ class GDriveTokenStore:
         updated = dict(data)
         updated['access_token'] = new_token
         updated['expires_at'] = time.time() + max(60.0, expires_in)
+        if payload.get('refresh_token'):
+            updated['refresh_token'] = str(payload['refresh_token']).strip()
         _atomic_write_secret(self.path, updated)
         return new_token
 
@@ -189,7 +191,13 @@ class GoogleDriveAdapter:
 
     def _find_existing(self, token: str, key: str) -> dict | None:
         query = f"appProperties has {{ key='infibooth_key' and value='{key}' }} and trashed=false"
-        params = urllib.parse.urlencode({'q': query, 'fields': 'files(id,webViewLink)', 'pageSize': 1})
+        params = urllib.parse.urlencode({
+            'q': query,
+            'fields': 'files(id,webViewLink)',
+            'pageSize': 1,
+            'supportsAllDrives': 'true',
+            'includeItemsFromAllDrives': 'true',
+        })
         req = urllib.request.Request(
             f'{DRIVE_FILES_URL}?{params}',
             headers={'Authorization': f'Bearer {token}'},
@@ -224,7 +232,7 @@ class GoogleDriveAdapter:
             f'Content-Type: {content_type}\r\n\r\n'
         ).encode('utf-8') + file_path.read_bytes() + f'\r\n--{boundary}--\r\n'.encode('utf-8')
 
-        url = f'{DRIVE_UPLOAD_URL}?uploadType=multipart&fields=id,webViewLink'
+        url = f'{DRIVE_UPLOAD_URL}?uploadType=multipart&fields=id,webViewLink&supportsAllDrives=true'
         req = urllib.request.Request(
             url,
             data=body,
@@ -250,7 +258,7 @@ class GoogleDriveAdapter:
         return data
 
     def _ensure_file_public_reader(self, token: str, file_id: str) -> None:
-        url = f'{DRIVE_FILES_URL}/{urllib.parse.quote(file_id, safe="")}/permissions'
+        url = f'{DRIVE_FILES_URL}/{urllib.parse.quote(file_id, safe="")}/permissions?supportsAllDrives=true'
         body = json.dumps({
             'type': 'anyone',
             'role': 'reader',
@@ -299,15 +307,7 @@ class GoogleDriveAdapter:
         except Exception as exc:
             return {'ok': False, 'message': str(exc)}
 
-    def deliver(self, job: dict) -> DeliveryResult:
-        if not self.available():
-            raise DeliveryError('Google Drive delivery is not configured', permanent=True)
-
-        file_path = Path(str(job.get('output_path') or ''))
-        if not file_path.is_file():
-            raise DeliveryError('photo output is missing', permanent=True)
-
-        token = self.token_store.get_access_token()
+    def _deliver_with_token(self, token: str, job: dict, file_path: Path) -> DeliveryResult:
         key = self._idempotency_key(job)
         existing = self._find_existing(token, key)
         if existing and existing.get('id'):
@@ -322,3 +322,21 @@ class GoogleDriveAdapter:
 
         link = str(file_info.get('webViewLink') or f'https://drive.google.com/file/d/{file_id}/view')
         return DeliveryResult('delivered', provider_ref=link)
+
+    def deliver(self, job: dict) -> DeliveryResult:
+        if not self.available():
+            raise DeliveryError('Google Drive delivery is not configured', permanent=True)
+
+        file_path = Path(str(job.get('output_path') or ''))
+        if not file_path.is_file():
+            raise DeliveryError('photo output is missing', permanent=True)
+
+        token = self.token_store.get_access_token()
+        try:
+            return self._deliver_with_token(token, job, file_path)
+        except DeliveryError as exc:
+            if not (exc.permanent and 'auth rejected' in str(exc).lower()):
+                raise
+            # Cached token may have been revoked early; force one refresh before failing permanently.
+            refreshed = self.token_store.get_access_token(force_refresh=True)
+            return self._deliver_with_token(refreshed, job, file_path)

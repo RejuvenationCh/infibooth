@@ -1342,11 +1342,14 @@ class EventEditorScreen(screens.ColorScreen):
 
     def on_entry(self, kwargs={}):
         screens.Logger.info('EventEditorScreen: on_entry().')
+        Window.unbind(size=self._on_window_resize)
+        Window.bind(size=self._on_window_resize)
         self._refresh_all()
         Clock.schedule_once(self._force_layout, 0)
 
     def on_exit(self, kwargs={}):
         screens.Logger.info('EventEditorScreen: on_exit().')
+        Window.unbind(size=self._on_window_resize)
         for overlay in list(self._overlays):
             self.dismiss_overlay(overlay)
 

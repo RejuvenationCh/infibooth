@@ -200,6 +200,9 @@
                 const response = await fetch(`/api/admin/logs/${encodeURIComponent(log.filename)}`);
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.error || 'Unable to read log file');
+                if (data.truncated) {
+                    selectedLogMeta.textContent = `${log.modified} · ${formatSize(log.size)} · showing last 1 MB`;
+                }
                 logContent.textContent = data.content || '(empty file)';
             } catch (error) {
                 logContent.textContent = error.message;
