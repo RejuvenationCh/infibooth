@@ -163,12 +163,13 @@ def _style_button(button, *, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
 
 
 def _set_toggle_style(button, active):
-    """Ink-solid active state / hairline outline inactive state."""
+    """Quiet borderless pill toggle matching the floating canvas HUD."""
     return _style_button(
         button,
-        fill=ui_v2.INK if active else ui_v2.TRANSPARENT,
-        line=ui_v2.INK if active else ui_v2.RULE_STRONG,
-        text_color=ui_v2.PAPER if active else ui_v2.INK_2,
+        fill=ui_v2.BG_RAISED if active else ui_v2.TRANSPARENT,
+        line=ui_v2.TRANSPARENT,
+        text_color=ui_v2.INK if active else ui_v2.INK_2,
+        font=ui_v2.FONT_STRONG if active else ui_v2.FONT_BODY,
     )
 
 
@@ -1323,18 +1324,28 @@ class EditorCanvas(RelativeLayout):
         return True
 
 
-class _LayerDragHandle(Label):
-    """Large drag grip: drag a layer row up/down to reorder the layer stack."""
+class _LayerDragHandle(Widget):
+    """Clean color-coded type dot that also drags a layer row up/down to reorder."""
 
-    def __init__(self, editor, layer_id, **kwargs):
-        super().__init__(text='::', size_hint=(None, 1), width=dp(38),
-                         color=_tint(ACCENT_COLOR),
-                         font_name=ui_v2.FONT_MONO_STRONG, font_size=FONT_TINY,
-                         bold=False, halign='center', valign='middle', **kwargs)
+    def __init__(self, editor, layer_id, layer_type='image', **kwargs):
+        super().__init__(size_hint=(None, 1), width=dp(20), **kwargs)
         self.editor = editor
         self.layer_id = layer_id
         self._dragging = False
-        self.bind(size=self.setter('text_size'))
+        dot_color = {
+            'photo': ui_v2.ACCENT,
+            'text': ui_v2.SUCCESS,
+            'image': ui_v2.INK_3,
+        }.get(layer_type, ui_v2.INK_3)
+        from kivy.graphics import RoundedRectangle as _RR
+        with self.canvas:
+            Color(*dot_color)
+            self._dot = _RR(pos=self.pos, size=(dp(7), dp(7)), radius=[dp(2)])
+        self.bind(pos=self._sync_dot, size=self._sync_dot)
+        self._sync_dot()
+
+    def _sync_dot(self, *_args):
+        self._dot.pos = (self.center_x - dp(3.5), self.center_y - dp(3.5))
 
     def on_touch_down(self, touch):
         local_x, local_y = self.to_widget(touch.x, touch.y)
@@ -1377,35 +1388,34 @@ class LayerRow(BoxLayout):
     """One compact layer row; secondary operations act on the selection."""
 
     def __init__(self, editor, layer, index, **kwargs):
-        super().__init__(orientation='horizontal', size_hint_y=None, height=dp(46),
-                         spacing=dp(3), padding=(dp(2), dp(5)), **kwargs)
+        super().__init__(orientation='horizontal', size_hint_y=None, height=dp(36),
+                         spacing=dp(4), padding=(dp(4), dp(2)), **kwargs)
         self.editor = editor
         self.layer_id = layer.id
         self.selected = layer.id in editor.model.selected_ids
         self._drag_active = False
         self._drop_target = False
         self._press_pos = None
+        from kivy.graphics import RoundedRectangle as _RR
         with self.canvas.before:
             Color(*SELECTED_FILL[:3], 1.0 if self.selected else 0.0)
-            self._selection_rect = Rectangle(pos=self.pos, size=self.size)
+            self._selection_rect = _RR(pos=self.pos, size=self.size, radius=[dp(6)])
         with self.canvas.after:
-            Color(*RULE_COLOR[:3], 0.45)
+            Color(*ui_v2.TRANSPARENT)
             self._row_rule = Line(points=[], width=1)
         self.bind(pos=self._sync_selection_rect, size=self._sync_selection_rect)
         kind = {'photo': 'PHOTO', 'image': 'ART', 'text': 'TEXT'}.get(
             layer.type, layer.type.upper())
         self.display_text = f'{kind} {_middle_shorten(layer.name, 30)}'
-        self.drag_handle = _LayerDragHandle(editor, layer.id)
-        self.drag_handle.width = dp(18)
-        self.drag_handle.color = FAINT_COLOR
+        self.drag_handle = _LayerDragHandle(editor, layer.id, layer_type=layer.type)
         self.add_widget(self.drag_handle)
         self.name_button = _make_button(
-            _middle_shorten(layer.name, 28), self._on_name_release,
-            height=dp(34), font_size=sp(13),
-            fill=SELECTED_FILL if self.selected else ui_v2.TRANSPARENT,
+            _middle_shorten(layer.name, 26), self._on_name_release,
+            height=dp(30), font_size=sp(12),
+            fill=ui_v2.TRANSPARENT,
             line=ui_v2.TRANSPARENT,
             text_color=TEXT_COLOR if self.selected else MUTED_COLOR,
-            font=ui_v2.FONT_BODY)
+            font=ui_v2.FONT_STRONG if self.selected else ui_v2.FONT_BODY)
         self.name_button.size_hint_x = 1
         self.name_button.halign = 'left'
         self.add_widget(self.name_button)
@@ -1934,9 +1944,9 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.body.add_widget(self.right_pane)
         self.root_layout.add_widget(self.body)
         self.right_grid.remove_widget(self.status_label)
-        self.status_label.height = dp(24)
+        self.status_label.height = 0
+        self.status_label.opacity = 0
         self.status_label.font_name = ui_v2.FONT_BODY
-        self.status_label.padding = (dp(12), 0)
         self.root_layout.add_widget(self.status_label)
 
     @staticmethod
@@ -2169,11 +2179,13 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.layer_up_button = _make_button(
             'Front', lambda *_: self.reorder_selected_layer(
                 self.model.selected_ids[-1] if self.model.selected_ids else None, 1),
-            width=dp(44), height=dp(32), font_size=sp(12))
+            width=dp(44), height=dp(30), font_size=sp(11.5),
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, text_color=TEXT_COLOR)
         self.layer_down_button = _make_button(
             'Back', lambda *_: self.reorder_selected_layer(
                 self.model.selected_ids[-1] if self.model.selected_ids else None, -1),
-            width=dp(44), height=dp(32), font_size=sp(12))
+            width=dp(44), height=dp(30), font_size=sp(11.5),
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, text_color=TEXT_COLOR)
         for button in (self.layer_up_button, self.layer_down_button):
             button.size_hint_x = 1
             actions.add_widget(button)
@@ -2243,8 +2255,8 @@ class LayoutEditorScreen(screens.ColorScreen):
 
         # Floating frosted-glass HUD pill over the bottom of the canvas
         tools = BoxLayout(orientation='horizontal', size_hint=(None, None),
-                          width=dp(448), height=dp(38), spacing=dp(4),
-                          padding=(dp(8), dp(4), dp(8), dp(4)),
+                          width=dp(408), height=dp(38), spacing=dp(4),
+                          padding=(dp(8), dp(5), dp(8), dp(5)),
                           pos_hint={'center_x': 0.5, 'y': 0.025})
         with tools.canvas.before:
             Color(*ui_v2.BG_PANEL[:3], 0.88)
@@ -4144,7 +4156,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         except AttributeError:
             zoom = ''
         self.canvas_info_label.text = (
-            f"{_middle_shorten(summary['name'], 11)}  \u00b7  "
+            f"{_middle_shorten(summary['name'], 36)}  \u00b7  "
             f"{page['width']}\u00d7{page['height']}{zoom}")
         self.capture_info_label.text = (
             f'{placements} placement{"s" if placements != 1 else ""} \u00b7 '
@@ -4162,7 +4174,7 @@ class LayoutEditorScreen(screens.ColorScreen):
         _set_toggle_style(self.dup_v_button,
                           bool(options.get('duplicate_vertical')))
         self.peek_button.text = (
-            'PEEK ON' if not summary['foreground_visible'] else 'FG PEEK')
+            'Peek On' if not summary['foreground_visible'] else 'FG Peek')
         _set_toggle_style(self.peek_button,
                           not summary['foreground_visible'])
 

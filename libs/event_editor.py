@@ -153,8 +153,8 @@ def _button(text, on_release, color=None, width=dp(112), height=dp(38), font_siz
             font=None, fill=None, line=None, text_color=None, halign='center'):
     """Flat dark button: outline by default, solid fill when a colour is given."""
     if color is None:
-        default_fill = ui_v2.TRANSPARENT
-        default_line = ui_v2.RULE_STRONG
+        default_fill = ui_v2.BG_RAISED
+        default_line = ui_v2.TRANSPARENT
         default_text = ui_v2.INK
     else:
         default_fill = color

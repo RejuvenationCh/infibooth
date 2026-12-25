@@ -337,12 +337,16 @@ def _flow(text='', *, size=12.5, color=ui_v2.INK, font=ui_v2.FONT_BODY,
     return widget
 
 
-def _make_button(text, on_release=None, *, fill=ui_v2.TRANSPARENT,
-                 line=ui_v2.RULE_STRONG, color=ui_v2.INK, width=140,
+def _make_button(text, on_release=None, *, fill=None,
+                 line=None, color=None, width=140,
                  height=36, font_size=12.5, halign='center',
                  font=ui_v2.FONT_DISPLAY_STRONG):
     button = ui_v2.PaperButton(
-        str(text), fill=fill, line=line, color=color, font=font,
+        str(text),
+        fill=ui_v2.BG_RAISED if fill is None else fill,
+        line=ui_v2.TRANSPARENT if line is None else line,
+        color=ui_v2.INK if color is None else color,
+        font=font,
         font_size=font_size, size_hint=(None, None),
         size=(dp(width), dp(height)), halign=halign)
     if on_release is not None:

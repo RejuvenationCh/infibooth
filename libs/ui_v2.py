@@ -236,10 +236,10 @@ except Exception:  # bundled/partial environments fall back to package-relative 
     FONT_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'fonts'
 
 FONT_BODY = 'V2UI'
-FONT_MEDIUM = 'V2UI'
+FONT_MEDIUM = 'V2UIMedium'
 FONT_STRONG = 'V2UISemiBold'
 FONT_DISPLAY = 'V2UISemiBold'
-FONT_DISPLAY_MEDIUM = 'V2UISemiBold'
+FONT_DISPLAY_MEDIUM = 'V2UIMedium'
 FONT_DISPLAY_STRONG = 'V2UISemiBold'
 FONT_DISPLAY_BOLD = 'V2UISemiBold'
 FONT_MONO = 'V2PlexMono'
@@ -248,17 +248,17 @@ FONT_MONO_STRONG = 'V2PlexMonoSemiBold'
 
 
 def _register():
-    sf_mac = Path('/System/Library/Fonts/SFNS.ttf')
-    sf_mono_mac = Path('/System/Library/Fonts/SFNSMono.ttf')
-    if sf_mac.is_file():
-        LabelBase.register(name='V2UI', fn_regular=str(sf_mac))
-        LabelBase.register(name='V2UISemiBold', fn_regular=str(sf_mac))
-    else:
-        for name, filename in (('V2UI', 'Barlow-Regular.ttf'),
-                               ('V2UISemiBold', 'Barlow-SemiBold.ttf')):
+    ui_fonts = (
+        ('V2UI', ('PlusJakartaSans-Regular.ttf', 'Barlow-Regular.ttf')),
+        ('V2UIMedium', ('PlusJakartaSans-Medium.ttf', 'Barlow-Medium.ttf')),
+        ('V2UISemiBold', ('PlusJakartaSans-SemiBold.ttf', 'Barlow-SemiBold.ttf')),
+    )
+    for name, candidates in ui_fonts:
+        for filename in candidates:
             path = FONT_DIR / filename
             if path.is_file():
                 LabelBase.register(name=name, fn_regular=str(path))
+                break
     mono_fonts = {
         FONT_MONO: 'IBMPlexMono-Regular.ttf',
         FONT_MONO_MEDIUM: 'IBMPlexMono-Medium.ttf',
@@ -268,8 +268,6 @@ def _register():
         path = FONT_DIR / filename
         if path.is_file():
             LabelBase.register(name=name, fn_regular=str(path))
-        elif sf_mono_mac.is_file():
-            LabelBase.register(name=name, fn_regular=str(sf_mono_mac))
 
 
 _register()
