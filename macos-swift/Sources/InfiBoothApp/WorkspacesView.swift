@@ -317,7 +317,7 @@ struct EventsWorkspaceView: View {
                                 Text(ev.name)
                                     .font(.callout.weight(sel ? .semibold : .regular))
                                     .lineLimit(1)
-                                Text("\(state.store.listTemplates(forEventID: ev.id).count) frames · Updated \(ev.updatedAt.prefix(10))")
+                                Text("\(state.eventStats[ev.id]?.frames ?? 0) frames · Updated \(ev.updatedAt.prefix(10))")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -833,6 +833,41 @@ struct SessionsWorkspaceView: View {
                         .background(Color(studioHex: p.bgPanel))
                     }
                 }
+
+                Divider()
+                HStack(spacing: 10) {
+                    Text("\(state.sessions.count) sessions")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Button { state.zoomOut() } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        Slider(value: $state.browserZoom, in: 0.7...1.8)
+                            .controlSize(.mini)
+                            .frame(width: 96)
+                        Button { state.zoomIn() } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        Button("\(Int(round(state.browserZoom * 100)))%") {
+                            state.resetZoom()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 36, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .background(Color(studioHex: p.bgPanel))
             }
         }
     }

@@ -12,8 +12,8 @@ struct InfiBoothMainApp: App {
                 .environmentObject(state)
                 .frame(minWidth: 680, minHeight: 520)
                 .tint(Color(studioHex: state.palette.accent))
-                .dynamicTypeSize(state.uiDensity.dynamicTypeSize)
-                .controlSize(state.uiDensity.preferredControlSize)
+                .dynamicTypeSize(state.effectiveDynamicTypeSize)
+                .controlSize(state.effectiveControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
         }
         .windowToolbarStyle(.unified(showsTitle: false))

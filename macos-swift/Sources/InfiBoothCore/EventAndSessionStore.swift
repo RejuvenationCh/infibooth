@@ -212,6 +212,25 @@ public struct EventAndSessionStore: Sendable {
             .appendingPathComponent("templates", isDirectory: true)
     }
 
+    /// Fast directory-only counts for UI lists (avoids parsing JSON on render).
+    public func countTemplates(forEventID eventID: String) -> Int {
+        let dir = templatesDir(forEventID: eventID)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return 0
+        }
+        return files.filter { $0.pathExtension.lowercased() == "json" }.count
+    }
+
+    public func countSessions(eventID: String) -> Int {
+        let dir = paths.eventsDir
+            .appendingPathComponent(eventID, isDirectory: true)
+            .appendingPathComponent("sessions", isDirectory: true)
+        guard let dirs = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return 0
+        }
+        return dirs.filter { !$0.lastPathComponent.hasPrefix(".") }.count
+    }
+
     /// Lists shared/global templates in `templates/` (used for one-click import into an event).
     public func listTemplates() -> [(filename: String, url: URL, name: String)] {
         listTemplates(in: paths.templatesDir)

@@ -93,6 +93,32 @@ public final class StudioAppState: ObservableObject {
     @Published public var uiDensity: StudioDensity {
         didSet { prefs.writeValue(section: "Operator", key: "UI_DENSITY", value: uiDensity.rawValue) }
     }
+    /// User-adjustable overall UI zoom/scale (0.90 ... 1.40, default 1.10 for comfortable legibility).
+    @Published public var uiScale: Double {
+        didSet { prefs.writeValue(section: "Operator", key: "UI_SCALE", value: String(format: "%.2f", uiScale)) }
+    }
+
+    public var effectiveScaleFactor: CGFloat {
+        CGFloat(uiScale)
+    }
+
+    public var effectiveDynamicTypeSize: DynamicTypeSize {
+        switch uiScale {
+        case ..<0.95: return .small
+        case 0.95..<1.05: return .medium
+        case 1.05..<1.18: return .large
+        case 1.18..<1.30: return .xLarge
+        default: return .xxLarge
+        }
+    }
+
+    public var effectiveControlSize: ControlSize {
+        switch uiScale {
+        case ..<0.98: return .small
+        case 0.98..<1.22: return .regular
+        default: return .large
+        }
+    }
     @Published public var canvasBackdrop: CanvasBackdropStyle {
         didSet { prefs.writeValue(section: "Operator", key: "CANVAS_BACKDROP", value: canvasBackdrop.rawValue) }
     }
@@ -126,6 +152,8 @@ public final class StudioAppState: ObservableObject {
     }
 
     @Published public var events: [EventRecord] = []
+    /// Cached per-event `(frames, sessions)` counts so SwiftUI views never hit the disk during render.
+    @Published public var eventStats: [String: (frames: Int, sessions: Int)] = [:]
     @Published public var selectedEventID: String? {
         didSet {
             if selectedEventID != oldValue {
@@ -202,7 +230,9 @@ public final class StudioAppState: ObservableObject {
         self.themeID = StudioThemeID.resolve(prefs.readValue(section: "Operator", key: "THEME", default: "studio_stone"))
         self.customAccent = prefs.readValue(section: "Operator", key: "ACCENT", default: "")
         self.studioName = prefs.readValue(section: "Operator", key: "STUDIO_NAME", default: "InfiBooth")
-        self.uiDensity = StudioDensity(rawValue: prefs.readValue(section: "Operator", key: "UI_DENSITY", default: "compact")) ?? .compact
+        self.uiDensity = StudioDensity(rawValue: prefs.readValue(section: "Operator", key: "UI_DENSITY", default: "standard")) ?? .standard
+        let savedScale = Double(prefs.readValue(section: "Operator", key: "UI_SCALE", default: "1.10")) ?? 1.10
+        self.uiScale = min(1.40, max(0.90, savedScale))
         self.canvasBackdrop = CanvasBackdropStyle(rawValue: prefs.readValue(section: "Operator", key: "CANVAS_BACKDROP", default: "dot_grid")) ?? .dotGrid
         self.panelsSwapped = prefs.readValue(section: "Operator", key: "PANELS_SWAPPED", default: "false").lowercased() == "true"
 
@@ -238,6 +268,7 @@ public final class StudioAppState: ObservableObject {
 
     public func reloadLibrary() {
         events = store.listEvents()
+        refreshEventStats()
         if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
             selectedEventID = events.first?.id
         }
@@ -247,6 +278,17 @@ public final class StudioAppState: ObservableObject {
         sharedTemplates = store.listTemplates()
         reloadTemplatesForActiveEvent()
         refreshSessions()
+    }
+
+    public func refreshEventStats() {
+        var next: [String: (frames: Int, sessions: Int)] = [:]
+        for ev in events {
+            next[ev.id] = (
+                frames: store.countTemplates(forEventID: ev.id),
+                sessions: store.countSessions(eventID: ev.id)
+            )
+        }
+        eventStats = next
     }
 
     public func reloadTemplatesForActiveEvent() {
@@ -309,6 +351,7 @@ public final class StudioAppState: ObservableObject {
             activeTemplateURL = target
             if let eventID = selectedEventID {
                 templates = store.listTemplates(forEventID: eventID)
+                refreshEventStats()
             } else {
                 templates = store.listTemplates()
             }
@@ -323,6 +366,7 @@ public final class StudioAppState: ObservableObject {
         if let imported = try? store.importSharedTemplate(url: url, toEventID: eventID) {
             templates = store.listTemplates(forEventID: eventID)
             loadTemplate(url: imported)
+            refreshEventStats()
             statusMessage = "Imported frame into event"
         }
     }
@@ -331,6 +375,7 @@ public final class StudioAppState: ObservableObject {
         if let copyURL = try? store.duplicateTemplate(url: url, forEventID: selectedEventID) {
             reloadTemplatesForActiveEvent()
             loadTemplate(url: copyURL)
+            refreshEventStats()
         }
     }
 
@@ -338,6 +383,7 @@ public final class StudioAppState: ObservableObject {
         try? store.deleteTemplate(url: url)
         if activeTemplateURL == url { activeTemplateURL = nil }
         reloadTemplatesForActiveEvent()
+        refreshEventStats()
         statusMessage = "Deleted frame"
     }
 

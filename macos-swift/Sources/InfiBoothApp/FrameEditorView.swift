@@ -32,7 +32,7 @@ struct FrameEditorView: View {
     @State private var toolTrigger: Int = 0
     @State private var defaultsLoaded: Bool = false
 
-    private var densityScale: CGFloat { state.uiDensity.scaleFactor }
+    private var densityScale: CGFloat { state.effectiveScaleFactor }
     private var toolButtonSize: CGFloat { round(baseToolSize * densityScale) }
     private var handleSize: CGFloat { round(baseHandleSize * densityScale) }
 
@@ -577,33 +577,43 @@ struct FrameEditorView: View {
                         .accessibilityHidden(true)
                     }
 
-                    // Artboard
-                    ZStack(alignment: .topLeading) {
-                        Rectangle()
-                            .fill(Color(red: 0.98, green: 0.98, blue: 0.97))
-                            .shadow(color: .black.opacity(p.isDark ? 0.55 : 0.18), radius: 22, y: 10)
+                    // Scrollable artboard viewport (lets you scroll freely when pinched/zoomed in)
+                    ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                        ZStack {
+                            // Artboard
+                            ZStack(alignment: .topLeading) {
+                                Rectangle()
+                                    .fill(Color(red: 0.98, green: 0.98, blue: 0.97))
+                                    .shadow(color: .black.opacity(p.isDark ? 0.55 : 0.18), radius: 22, y: 10)
 
-                        ForEach(doc.layers) { layer in
-                            if layer.visible && !(overlayHidden && layer.type == .image && layer.x == 0 && layer.y == 0) {
-                                layerCanvasView(layer, doc: doc, scale: scale, p: p)
+                                ForEach(doc.layers) { layer in
+                                    if layer.visible && !(overlayHidden && layer.type == .image && layer.x == 0 && layer.y == 0) {
+                                        layerCanvasView(layer, doc: doc, scale: scale, p: p)
+                                    }
+                                }
+
+                                if gridEnabled {
+                                    pixelGridOverlay(scale: scale)
+                                }
+
+                                if guidesEnabled {
+                                    centerAndSafeGuidesOverlay()
+                                }
+
+                                if measureEnabled, state.editor.selectedIDs.count == 1,
+                                   let sel = doc.layers.first(where: { $0.id == state.editor.selectedIDs[0] }) {
+                                    smartMeasurementsOverlay(layer: sel, doc: doc, scale: scale)
+                                }
                             }
+                            .frame(width: artW, height: artH)
                         }
-
-                        if gridEnabled {
-                            pixelGridOverlay(scale: scale)
-                        }
-
-                        if guidesEnabled {
-                            centerAndSafeGuidesOverlay()
-                        }
-
-                        if measureEnabled, state.editor.selectedIDs.count == 1,
-                           let sel = doc.layers.first(where: { $0.id == state.editor.selectedIDs[0] }) {
-                            smartMeasurementsOverlay(layer: sel, doc: doc, scale: scale)
-                        }
+                        .frame(
+                            width: max(geo.size.width, artW + railClearance + 80),
+                            height: max(geo.size.height, artH + dockClearance + 80)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.editor.selectedIDs = [] }
                     }
-                    .frame(width: artW, height: artH)
-                    .offset(x: railClearance / 2 - 12, y: -dockClearance / 2 + 6)
 
                     // Floating Photoshop/Figma Liquid Glass Tool Rail
                     HStack {
@@ -681,14 +691,17 @@ struct FrameEditorView: View {
                     glassToolButton("minus.magnifyingglass", label: "Zoom Out (⌘-)", active: false, p: p) {
                         setZoom(max(0.35, state.canvasZoom - 0.15))
                     }
+                    Slider(value: $state.canvasZoom, in: 0.35...3.0)
+                        .controlSize(.mini)
+                        .frame(width: 78)
+                    glassToolButton("plus.magnifyingglass", label: "Zoom In (⌘+)", active: false, p: p) {
+                        setZoom(min(3.0, state.canvasZoom + 0.15))
+                    }
                     Text("\(Int(round(state.canvasZoom * 100)))%")
                         .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 34)
                         .contentTransition(.numericText())
-                    glassToolButton("plus.magnifyingglass", label: "Zoom In (⌘+)", active: false, p: p) {
-                        setZoom(min(3.0, state.canvasZoom + 0.15))
-                    }
                     Button("Fit") { setZoom(1.0) }
                         .buttonStyle(.plain)
                         .font(.caption2.weight(.semibold))

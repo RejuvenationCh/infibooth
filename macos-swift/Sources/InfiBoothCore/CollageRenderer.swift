@@ -71,17 +71,29 @@ public enum CollageRenderer {
         return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
     }
 
+    private nonisolated(unsafe) static let decodedImageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 48
+        return cache
+    }()
+
     public static func decodeDataURI(_ uri: String) -> NSImage? {
+        let cacheKey = "\(uri.count):\(uri.prefix(64)):\(uri.suffix(32))" as NSString
+        if let cached = decodedImageCache.object(forKey: cacheKey) {
+            return cached
+        }
         let base64: String
         if let comma = uri.firstIndex(of: ",") {
             base64 = String(uri[uri.index(after: comma)...])
         } else {
             base64 = uri
         }
-        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+              let img = NSImage(data: data) else {
             return nil
         }
-        return NSImage(data: data)
+        decodedImageCache.setObject(img, forKey: cacheKey)
+        return img
     }
 
     public static func qrCodeImage(for urlString: String, size: CGFloat = 240) -> NSImage? {

@@ -204,8 +204,9 @@ struct EventLauncherView: View {
     // Clean Poster Tile: visual preview + title + quiet metadata. No repeated CTAs or decorative dots.
     private func eventPosterTile(_ ev: EventRecord, previewHeight: CGFloat, p: StudioPalette) -> some View {
         let isSelected = selectedEvent?.id == ev.id
-        let frameCount = state.store.listTemplates(forEventID: ev.id).count
-        let sessionCount = state.store.listSessions(eventID: ev.id, limit: 500).count
+        let stats = state.eventStats[ev.id] ?? (frames: 0, sessions: 0)
+        let frameCount = stats.frames
+        let sessionCount = stats.sessions
 
         return VStack(alignment: .leading, spacing: 8) {
             ZStack {
@@ -277,8 +278,9 @@ struct EventLauncherView: View {
     private func inspectorPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
             if let ev = selectedEvent {
-                let frameCount = state.store.listTemplates(forEventID: ev.id).count
-                let sessionCount = state.store.listSessions(eventID: ev.id, limit: 500).count
+                let stats = state.eventStats[ev.id] ?? (frames: 0, sessions: 0)
+                let frameCount = stats.frames
+                let sessionCount = stats.sessions
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {

@@ -201,14 +201,36 @@ struct SettingsWorkspaceView: View {
     // MARK: - 2. Workspace & Canvas
     private func workspaceForm(_ p: StudioPalette) -> some View {
         Form {
-            Section("Interface Scale & Layout") {
-                Picker("UI Density", selection: $state.uiDensity) {
-                    ForEach(StudioDensity.allCases) { d in
-                        Text(d.label).tag(d)
+            Section("UI Zoom & Scale") {
+                HStack(spacing: 10) {
+                    Text("Interface Scale")
+                    Slider(value: $state.uiScale, in: 0.90...1.40, step: 0.05)
+                    Text("\(Int(round(state.uiScale * 100)))%")
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                        .frame(minWidth: 44, alignment: .trailing)
+                        .contentTransition(.numericText())
+                }
+
+                HStack(spacing: 6) {
+                    ForEach([0.90, 1.00, 1.15, 1.25, 1.40], id: \.self) { preset in
+                        let active = abs(state.uiScale - preset) < 0.03
+                        Button {
+                            state.uiScale = preset
+                        } label: {
+                            Text("\(Int(round(preset * 100)))%").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(active ? Color(studioHex: p.accent) : nil)
                     }
                 }
-                .pickerStyle(.segmented)
 
+                Text("Scales text, buttons, toolbars, and panels across the entire app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Panel Layout") {
                 Picker("Panel Arrangement", selection: $state.panelsSwapped) {
                     Text("Layers Left / Inspector Right").tag(false)
                     Text("Inspector Left / Layers Right").tag(true)
