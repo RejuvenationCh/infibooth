@@ -1736,7 +1736,6 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             try:
                 from libs.operator_views import SessionsView
                 view = SessionsView(self.app, size_hint=(1, 1))
-                view.refresh()
             except Exception as exc:
                 self.status_label.text = f'Session history unavailable: {exc}'
                 view = SessionsWorkspaceView(self, size_hint=(1, 1))

@@ -41,6 +41,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import subprocess
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line, Rectangle
+from kivy.graphics.texture import Texture
 from kivy.metrics import dp, sp
 from kivy.properties import (AliasProperty, BooleanProperty, ListProperty,
                              NumericProperty)
@@ -112,9 +114,9 @@ CAMERA_BACKEND_HELP = {
         'of field. Never switches to a webcam if unplugged.'
     ),
     'auto': (
-        'Auto (recommended): uses a tethered DSLR/mirrorless camera via gPhoto2 '
-        'when plugged in over USB, or falls back to a Mac webcam or USB capture card '
-        '(OpenCV) when no tethered camera is connected.'
+        'Auto (recommended): automatically connects to any plugged-in DSLR or '
+        'mirrorless camera over USB (gPhoto2). Never switches to the built-in webcam; '
+        'pick OpenCV explicitly if you want a webcam or capture card.'
     ),
     'opencv': (
         'OpenCV (webcam & HDMI capture card): uses the built-in Mac camera, a USB '
@@ -587,11 +589,14 @@ class _SessionRow(ButtonBehavior, BoxLayout):
     def apply(self, index, row, selected, texture=None):
         self._primary.text = f"Session {_short_code(row.get('id'))}"
         self._secondary.text = f"{_fmt_when(row.get('created_at'))} · {row.get('status_label')}"
+        self.set_thumbnail(texture, legacy=bool(row.get('legacy')))
+        self.set_selected(selected)
+
+    def set_thumbnail(self, texture, legacy=False):
         self.preview.texture = texture
         self.placeholder.opacity = 0 if texture is not None else 1
-        if row.get('legacy') and texture is None:
+        if legacy and texture is None:
             self.placeholder.text = 'Legacy folder'
-        self.set_selected(selected)
 
     def set_selected(self, selected):
         self._selected = bool(selected)
@@ -714,9 +719,9 @@ class _StatusWash(BoxLayout):
     def _sync(self, *args):
         self._wash.pos = self.pos
         self._wash.size = self.size
-        self._wash_color.rgba = _tint(self._tone, 0.10)
+        self._wash_color.rgba = ui_v2.BG_PANEL
         self._bar.pos = self.pos
-        self._bar.size = (dp(2), self.height)
+        self._bar.size = (dp(3), self.height)
         self._bar_color.rgba = self._tone
 
 
@@ -842,6 +847,10 @@ class SessionsView(BoxLayout):
         self._collection_limit = max(self.limit, 200)
         self._rows = []
         self._total_rows = 0
+        self._page_size = 24
+        self._visible_count = self._page_size
+        self._initial_event_selected = False
+        self._thumb_generation = 0
         self._selected_index = -1
         self._selected_session = None
         self._selected_target = None
@@ -901,10 +910,22 @@ class SessionsView(BoxLayout):
         caption.add_widget(self.list_hint)
         sheet.add_widget(caption)
         self.list_scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
+        list_wrap = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(10))
+        list_wrap.bind(minimum_height=list_wrap.setter('height'))
         self.rows_grid = GridLayout(cols=3, size_hint_y=None, spacing=dp(12),
                                     padding=(0, dp(2)))
         self.rows_grid.bind(minimum_height=self.rows_grid.setter('height'))
-        self.list_scroll.add_widget(self.rows_grid)
+        list_wrap.add_widget(self.rows_grid)
+        self.load_more_button = _make_button(
+            'Load more sessions', self.load_more_sessions, width=220, height=34,
+            font_size=12.5, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE_STRONG,
+            color=ui_v2.INK)
+        self.load_more_button.size_hint_x = 1
+        self.load_more_button.opacity = 0
+        self.load_more_button.disabled = True
+        self.load_more_button.height = 0
+        list_wrap.add_widget(self.load_more_button)
+        self.list_scroll.add_widget(list_wrap)
         sheet.add_widget(self.list_scroll)
         body.add_widget(sheet)
 
@@ -967,33 +988,72 @@ class SessionsView(BoxLayout):
     def _resize_contact_sheet(self, *_args):
         self.rows_grid.cols = 2 if self.width < dp(1120) else 3
 
-    def _thumbnail(self, row):
-        """Decode a bounded display texture; never write to the session library."""
+    def _resolve_thumbnail_path(self, row):
         if row.get('legacy') or self.session_store is None:
             return None
-        from PIL import Image
-        try:
-            session = self.session_store.get(row.get('event_id'), row.get('id'))
-            directory = Path(session.directory)
-            candidates = [directory / 'outputs' / 'collage.jpg']
-            candidates.extend(directory / output['path']
-                              for output in session.data.get('outputs', [])
-                              if isinstance(output, dict) and isinstance(output.get('path'), str))
-            path = next((path for path in candidates if path.is_file()), None)
-            if path is None:
-                return None
-            stat = path.stat()
-            key = (str(path), stat.st_mtime_ns, stat.st_size)
-            if key not in self._thumbnail_cache:
-                with Image.open(path) as original:
-                    original.thumbnail((240, 360))
-                    data = io.BytesIO()
-                    original.convert('RGB').save(data, format='PNG')
-                    data.seek(0)
-                    self._thumbnail_cache[key] = CoreImage(data, ext='png').texture
-            return self._thumbnail_cache[key]
-        except (OSError, ValueError, TypeError, KeyError, Image.DecompressionBombError):
+        event_id = row.get('event_id')
+        session_id = row.get('id')
+        root = getattr(self.session_store, 'root', None)
+        if not (root and event_id and session_id):
             return None
+        directory = Path(root) / str(event_id) / 'sessions' / str(session_id)
+        candidates = [
+            directory / 'outputs' / 'collage_small.jpg',
+            directory / 'outputs' / 'collage.jpg',
+        ]
+        for output in row.get('outputs') or []:
+            if isinstance(output, dict) and isinstance(output.get('path'), str):
+                candidates.append(directory / output['path'])
+        return next((path for path in candidates if path.is_file()), None)
+
+    def _cached_thumbnail(self, row):
+        """Return (key, path, cached_texture) without blocking the UI thread."""
+        path = self._resolve_thumbnail_path(row)
+        if path is None:
+            return None, None, None
+        try:
+            st = path.stat()
+        except OSError:
+            return None, None, None
+        key = (str(path), st.st_mtime_ns, st.st_size)
+        return key, path, self._thumbnail_cache.get(key)
+
+    def _schedule_thumbnails(self, pending):
+        if not pending:
+            return
+        generation = self._thumb_generation
+
+        def worker():
+            from PIL import Image
+            for widget, key, path in pending:
+                if generation != self._thumb_generation:
+                    return
+                try:
+                    with Image.open(path) as original:
+                        original.thumbnail((240, 360))
+                        rgb = original.convert('RGB')
+                        size = rgb.size
+                        raw = rgb.tobytes()
+                except Exception:
+                    continue
+
+                def _apply(_dt, w=widget, k=key, sz=size, buf=raw, gen=generation):
+                    if gen != self._thumb_generation:
+                        return
+                    if len(self._thumbnail_cache) >= 256:
+                        self._thumbnail_cache.pop(next(iter(self._thumbnail_cache)))
+                    tex = Texture.create(size=sz, colorfmt='rgb')
+                    tex.blit_buffer(buf, colorfmt='rgb', bufferfmt='ubyte')
+                    tex.flip_vertical()
+                    self._thumbnail_cache[k] = tex
+                    if w.parent is self.rows_grid:
+                        w.set_thumbnail(tex)
+
+                Clock.schedule_once(_apply, 0)
+
+        threading.Thread(
+            target=worker, name='infibooth-session-thumbs', daemon=True
+        ).start()
 
     # -- data ----------------------------------------------------------
 
@@ -1075,7 +1135,14 @@ class SessionsView(BoxLayout):
         self._dismiss_share_popup()
         self._diagnostics = []
         options = self._event_options()
-        current = self.event_filter.text if self.event_filter.text in options else 'All events'
+        if not self._initial_event_selected:
+            self._initial_event_selected = True
+            active_event = getattr(self.app, 'active_event', None)
+            active_name = (active_event.get('name')
+                           if isinstance(active_event, dict) else None)
+            current = active_name if active_name in options else 'All events'
+        else:
+            current = self.event_filter.text if self.event_filter.text in options else 'All events'
         self._suppress_filter_refresh = True
         try:
             self.event_filter.values = options
@@ -1086,7 +1153,7 @@ class SessionsView(BoxLayout):
         self._diagnostics.extend(diagnostics)
         self._total_rows = len(rows)
         self._rows = rows[: self.limit]
-        self._thumbnail_cache.clear()
+        self._visible_count = self._page_size
         self._selected_index = -1
         self._selected_session = None
         self._selected_target = None
@@ -1137,14 +1204,44 @@ class SessionsView(BoxLayout):
             text += f' - {len(self._diagnostics)} read problem(s)'
         return text
 
-    def _render_rows(self):
-        self.rows_grid.clear_widgets()
-        for index, row in enumerate(self._rows):
+    def _sync_load_more(self):
+        remaining = max(0, len(self._rows) - self._visible_count)
+        if remaining > 0:
+            self.load_more_button.text = f'Load more sessions ({remaining} remaining)'
+            self.load_more_button.opacity = 1
+            self.load_more_button.disabled = False
+            self.load_more_button.height = dp(34)
+        else:
+            self.load_more_button.opacity = 0
+            self.load_more_button.disabled = True
+            self.load_more_button.height = 0
+
+    def _append_rows(self, start, end):
+        pending = []
+        for index in range(start, min(end, len(self._rows))):
+            row = self._rows[index]
+            key, path, cached = self._cached_thumbnail(row)
             widget = _SessionRow()
-            widget.apply(index, row, index == self._selected_index, self._thumbnail(row))
+            widget.apply(index, row, index == self._selected_index, cached)
             widget.bind(on_release=lambda _instance, row_index=index:
                         self.select_row(row_index))
             self.rows_grid.add_widget(widget)
+            if cached is None and key is not None and path is not None:
+                pending.append((widget, key, path))
+        self._schedule_thumbnails(pending)
+        self._sync_load_more()
+
+    def _render_rows(self):
+        self._thumb_generation += 1
+        self.rows_grid.clear_widgets()
+        self._append_rows(0, self._visible_count)
+
+    def load_more_sessions(self, *_args):
+        if self._visible_count >= len(self._rows):
+            return
+        start = self._visible_count
+        self._visible_count = min(len(self._rows), self._visible_count + self._page_size)
+        self._append_rows(start, self._visible_count)
 
     def _render_empty_state(self):
         self.rows_grid.clear_widgets()
@@ -1176,11 +1273,12 @@ class SessionsView(BoxLayout):
         self._dismiss_share_popup()
         self._selected_index = index
         row_widgets = list(reversed(self.rows_grid.children))
-        if len(row_widgets) == len(self._rows):
+        if index < len(row_widgets):
             for i, widget in enumerate(row_widgets):
                 if hasattr(widget, 'set_selected'):
                     widget.set_selected(i == index)
         else:
+            self._visible_count = max(self._visible_count, index + 1)
             self._render_rows()
         row = self._rows[index]
         self._selected_target = None
@@ -1564,7 +1662,8 @@ class CameraView(BoxLayout):
         self.selected_label = _flow('Configured camera: any tethered camera', size=14,
                                     bold=True, color=ui_v2.INK)
         self.normal_panel.add_widget(self.selected_label)
-        self.detail_label = _flow('', size=12.5, color=ui_v2.INK_2)
+        self.detail_label = _flow('', size=12.5, color=ui_v2.INK)
+        self.detail_label.line_height = 1.28
         self.normal_panel.add_widget(self.detail_label)
         self.body.add_widget(self.normal_panel)
 
@@ -1750,10 +1849,16 @@ class CameraView(BoxLayout):
                                     else 'Configured model: any connected camera')
         connection = ' · '.join(str(description[key]) for key in ('backend', 'port')
                                 if description.get(key))
-        backend_key = (backend or 'auto').strip().lower()
-        backend_note = CAMERA_BACKEND_HELP.get(backend_key, '')
-        self.detail_label.text = '\n'.join(part for part in (
-            connection, backend_note, description['detail']) if part)
+        summary_detail = str(description.get('detail') or '').strip()
+        if not available and 'no tethered' in summary_detail.lower():
+            summary_detail = (
+                'No tethered USB camera detected.\n'
+                'Plug in a DSLR/mirrorless camera and click Retry, or open '
+                'Advanced connection settings and switch Backend to opencv '
+                'to use a webcam or capture card.'
+            )
+        self.detail_label.text = '\n\n'.join(part for part in (
+            connection, summary_detail) if part)
         self.status_label.text = 'Camera ready' if available else 'Camera not available'
         tone = ui_v2.GREEN if available else ERROR_COLOR
         self.status_label.color = tone

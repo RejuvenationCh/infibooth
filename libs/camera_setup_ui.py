@@ -74,9 +74,9 @@ class CameraSetupOverlay(FloatLayout):
                                color=screens.hex_to_rgba('#f0b84b'), halign='center'))
         status = self.app.get_camera_status() if hasattr(self.app, 'get_camera_status') else {}
         card.add_widget(_label(
-            'gphoto2 = USB tethering for DSLR/mirrorless (full-res sensor stills, real flash). '
-            'opencv = webcam/capture card (video frames). auto = tethered camera if plugged in, '
-            'otherwise webcam.', height=dp(58), color=TEXT_COLOR))
+            'gphoto2 / auto = USB tethering for DSLR/mirrorless (full-res sensor stills, real flash; '
+            'never switches to webcam). opencv = Mac webcam or HDMI capture card (video frames).',
+            height=dp(58), color=TEXT_COLOR))
 
         values = read_camera_settings(app_paths.config_path())
         current = getattr(self.app, '_camera_settings', None)
