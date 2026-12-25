@@ -144,10 +144,13 @@ class KivyCamera(Image):
 
     def _update(self, args):
         try:
-            frame_id = self._app.devices.get_preview_frame_id()
+            device = getattr(self._app, 'devices', None)
+            if device is None:
+                return
+            frame_id = device.get_preview_frame_id()
             if frame_id == self._last_frame_id:
                 return
-            im = self._app.devices.get_preview(self._aspect_ratio)
+            im = device.get_preview(self._aspect_ratio)
             if im is None:
                 return
             self._last_frame_id = frame_id

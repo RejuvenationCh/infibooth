@@ -74,9 +74,9 @@ class CameraSetupOverlay(FloatLayout):
                                color=screens.hex_to_rgba('#f0b84b'), halign='center'))
         status = self.app.get_camera_status() if hasattr(self.app, 'get_camera_status') else {}
         card.add_widget(_label(
-            'Selected Sony is used for preview AND capture. The built-in camera is never '
-            'substituted when gphoto2/model/port is configured. Authoring/events keep working '
-            'without a camera.', height=dp(52), color=TEXT_COLOR))
+            'gphoto2 = USB tethering for DSLR/mirrorless (full-res sensor stills, real flash). '
+            'opencv = webcam/capture card (video frames). auto = tethered camera if plugged in, '
+            'otherwise webcam.', height=dp(58), color=TEXT_COLOR))
 
         values = read_camera_settings(app_paths.config_path())
         current = getattr(self.app, '_camera_settings', None)

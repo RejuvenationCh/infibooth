@@ -1495,8 +1495,8 @@ class SessionsWorkspaceView(BoxLayout):
             with row.canvas.before:
                 Color(*PANEL)
                 row._bg = Rectangle(pos=row.pos, size=row.size)
-            row.bind(pos=lambda inst: setattr(inst._bg, 'pos', inst.pos),
-                     size=lambda inst: setattr(inst._bg, 'size', inst.size))
+            row.bind(pos=lambda inst, *_: setattr(inst._bg, 'pos', inst.pos),
+                     size=lambda inst, *_: setattr(inst._bg, 'size', inst.size))
             created = str(session.get('created_at') or '').replace('T', ' ')[:19]
             row.add_widget(_label(created, height=dp(40), size=(dp(150), 1), color=MUTED,
                                   font_size=ui_v2.fs(11)))

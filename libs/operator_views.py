@@ -47,6 +47,7 @@ from pathlib import Path
 
 from kivy.clock import Clock
 from kivy.core.image import Image as CoreImage
+from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line, Rectangle
 from kivy.metrics import dp, sp
 from kivy.properties import (AliasProperty, BooleanProperty, ListProperty,
@@ -103,6 +104,28 @@ OPTION_LABELS = {
     'stay': 'STAY',
 }
 CAMERA_BACKENDS = ('gphoto2', 'auto', 'opencv', 'picamera2')
+CAMERA_BACKEND_HELP = {
+    'gphoto2': (
+        'gPhoto2 (USB tethering for DSLR & mirrorless): connects directly to Sony, '
+        'Canon, Nikon, or Fujifilm bodies over USB. Best photo quality: captures '
+        'full-resolution stills from the camera sensor with real flash and lens depth '
+        'of field. Never switches to a webcam if unplugged.'
+    ),
+    'auto': (
+        'Auto (recommended): uses a tethered DSLR/mirrorless camera via gPhoto2 '
+        'when plugged in over USB, or falls back to a Mac webcam or USB capture card '
+        '(OpenCV) when no tethered camera is connected.'
+    ),
+    'opencv': (
+        'OpenCV (webcam & HDMI capture card): uses the built-in Mac camera, a USB '
+        'webcam, or a capture card. Easy plug-and-play, but captures lower-resolution '
+        'video frames instead of full-resolution DSLR stills.'
+    ),
+    'picamera2': (
+        'Picamera2 (Raspberry Pi camera module): only for Raspberry Pi hardware; '
+        'use gPhoto2, Auto, or OpenCV on macOS.'
+    ),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1538,7 +1561,7 @@ class CameraView(BoxLayout):
         self.add_widget(split)
 
         self.normal_panel = _StatusWash()
-        self.selected_label = _flow('Configured camera: any Sony camera', size=14,
+        self.selected_label = _flow('Configured camera: any tethered camera', size=14,
                                     bold=True, color=ui_v2.INK)
         self.normal_panel.add_widget(self.selected_label)
         self.detail_label = _flow('', size=12.5, color=ui_v2.INK_2)
@@ -1557,17 +1580,21 @@ class CameraView(BoxLayout):
             shorten_from='right')
         ui_v2.style_spinner(self.backend_spinner, height=34, font_size=13)
         self.backend_spinner.font_name = ui_v2.FONT_MONO
+        self.backend_spinner.bind(text=self._sync_backend_help)
         self.backend_row = field_row('Backend', self.backend_spinner, label_width=88)
+        self.backend_help = _flow(
+            CAMERA_BACKEND_HELP['gphoto2'], size=12, color=ui_v2.INK_2)
 
         self.model_input = _input(height=34, font_size=13)
         self.model_row = field_row('Model', self.model_input, label_width=88)
         self.body.add_widget(self.model_row)
         self.model_hint = _flow(
-            'Any gPhoto2-detected Sony model works. Leave Model empty to use '
-            'the only Sony camera found.', size=12, color=ui_v2.INK_3)
+            'Works with gPhoto2-supported DSLR/mirrorless cameras (Sony, Canon, Nikon, Fuji). '
+            'Leave Model blank to automatically use whichever tethered camera is plugged in.',
+            size=12, color=ui_v2.INK_3)
         self.body.add_widget(self.model_hint)
         self.any_sony_button = _make_button(
-            'Use any Sony camera', self._clear_model, width=200, height=30,
+            'Use any tethered camera', self._clear_model, width=200, height=30,
             font_size=12.5, fill=ui_v2.TRANSPARENT, line=ui_v2.RULE,
             color=ui_v2.INK_2)
         self.any_sony_button.size_hint_x = 1
@@ -1591,16 +1618,21 @@ class CameraView(BoxLayout):
         self.advanced_panel.bind(
             minimum_height=self.advanced_panel.setter('height'))
         self.advanced_panel.add_widget(self.backend_row)
+        self.advanced_panel.add_widget(self.backend_help)
         self.advanced_panel.add_widget(self.port_row)
+        self.advanced_panel.add_widget(_flow(
+            'USB port: leave blank so replugging the camera into another port still connects.',
+            size=11.5, color=ui_v2.INK_3))
         self.advanced_panel.add_widget(_line(
             'Diagnostics', size=13, color=ui_v2.INK, height=20,
             bold=True))
-        self.advanced_panel.add_widget(_flow(
-            'Advanced selection (used for preview AND capture; never falls '
-            'back to a webcam):', size=12, color=ui_v2.INK_3))
         self.opencv_input = _input(height=36, font_size=13)
         self.advanced_panel.add_widget(
-            _field_block('Webcam index', self.opencv_input))
+            _field_block('Webcam index (OpenCV only)', self.opencv_input))
+        self.advanced_panel.add_widget(_flow(
+            'Only used in OpenCV/Auto webcam mode: -1 picks the first webcam automatically, '
+            'or enter 0, 1, 2 to pick a specific webcam or capture card.',
+            size=11.5, color=ui_v2.INK_3))
         error_row, self.diag_error = _diag_row('Last error', stack=True)
         self.advanced_panel.add_widget(error_row)
         port_row, self.diag_port = _diag_row('Configured port', width=140)
@@ -1656,11 +1688,16 @@ class CameraView(BoxLayout):
         self.live_preview.opacity = 1 if ready else 0
         self.preview_placeholder.opacity = 0 if ready else 1
 
+    def _sync_backend_help(self, _spinner, value):
+        key = (value or '').strip().lower()
+        self.backend_help.text = CAMERA_BACKEND_HELP.get(
+            key, CAMERA_BACKEND_HELP['auto'])
+
     def _clear_model(self, *_args):
         self.model_input.text = ''
         self.model_input.focus = True
-        self.detail_label.text = ('Model cleared. Save + reconnect to accept the '
-                                  'first gPhoto2-detected Sony camera.')
+        self.detail_label.text = ('Model cleared. Save & reconnect to use any '
+                                  'connected USB camera automatically.')
 
     # -- status ---------------------------------------------------------
 
@@ -1710,13 +1747,13 @@ class CameraView(BoxLayout):
         backend = settings.get('backend') or description.get('backend') or ''
         port = settings.get('port') or description.get('port') or ''
         self.selected_label.text = (f"Configured model: {model}" if model
-                                    else 'Configured model: any Sony camera')
+                                    else 'Configured model: any connected camera')
         connection = ' · '.join(str(description[key]) for key in ('backend', 'port')
                                 if description.get(key))
+        backend_key = (backend or 'auto').strip().lower()
+        backend_note = CAMERA_BACKEND_HELP.get(backend_key, '')
         self.detail_label.text = '\n'.join(part for part in (
-            connection, 'Any gPhoto2-detected Sony model is accepted; '
-            'Clear the Model field to use any Sony camera.',
-            description['detail']) if part)
+            connection, backend_note, description['detail']) if part)
         self.status_label.text = 'Camera ready' if available else 'Camera not available'
         tone = ui_v2.GREEN if available else ERROR_COLOR
         self.status_label.color = tone
@@ -1753,8 +1790,8 @@ class CameraView(BoxLayout):
             self._preview_running = True
             self.live_preview.start()
         self._preview_received(self.live_preview, self.live_preview.texture)
-        self.glyph_caption.text = ('Sony camera  ·  ready' if available
-                                   else 'Sony camera  ·  not detected')
+        self.glyph_caption.text = ('Camera  ·  ready' if available
+                                   else 'Camera  ·  not detected')
         self.stage_copy.text = (
             f'Preview and stills come from {model or "this camera"}'
             f'{" on " + port if port else ""}. The booth never switches to a '
