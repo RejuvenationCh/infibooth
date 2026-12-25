@@ -31,6 +31,18 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(engine.document.layers[0].x, 200, accuracy: 0.01)
         XCTAssertTrue(engine.redo())
         XCTAssertEqual(engine.document.layers[0].x, 400, accuracy: 0.01)
+
+        // Continuous drag/resize gesture uses a single undo transaction
+        engine.beginUndoTransaction()
+        engine.updateLayer(id: p1.id, recordUndo: false) { $0.x = 410 }
+        engine.updateLayer(id: p1.id, recordUndo: false) { $0.x = 435; $0.width = 240 }
+        XCTAssertEqual(engine.document.layers[0].x, 435, accuracy: 0.01)
+        XCTAssertTrue(engine.undo())
+        XCTAssertEqual(engine.document.layers[0].x, 400, accuracy: 0.01)
+        XCTAssertEqual(engine.document.layers[0].width, 200, accuracy: 0.01)
+        XCTAssertTrue(engine.redo())
+        XCTAssertEqual(engine.document.layers[0].x, 435, accuracy: 0.01)
+        XCTAssertEqual(engine.document.layers[0].width, 240, accuracy: 0.01)
     }
 
     func testEventSessionStoreAndCoreGraphicsRenderer() throws {

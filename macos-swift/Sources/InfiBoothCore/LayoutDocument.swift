@@ -230,6 +230,11 @@ public struct LayoutEditorEngine: Sendable {
         self.document = document
     }
 
+    /// Records a single undo checkpoint before a continuous gesture (drag, resize, slider).
+    public mutating func beginUndoTransaction() {
+        pushUndo()
+    }
+
     private mutating func pushUndo() {
         undoStack.append(document)
         if undoStack.count > 60 { undoStack.removeFirst() }

@@ -7,8 +7,8 @@ struct FrameEditorView: View {
     @EnvironmentObject var state: StudioAppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @ScaledMetric(relativeTo: .body) private var toolButtonSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .caption) private var handleSize: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption) private var toolButtonSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption2) private var handleSize: CGFloat = 6.5
 
     @State private var zoom: CGFloat = 1.0
     @State private var snapEnabled: Bool = true
@@ -29,13 +29,13 @@ struct FrameEditorView: View {
 
             HSplitView {
                 if state.panelsSwapped {
-                    propertiesPane(p).frame(minWidth: 260, idealWidth: 288, maxWidth: 360)
+                    propertiesPane(p).frame(minWidth: 215, idealWidth: 238, maxWidth: 300)
                     canvasPane(p).frame(minWidth: 460)
-                    layersPane(p).frame(minWidth: 215, idealWidth: 245, maxWidth: 320)
+                    layersPane(p).frame(minWidth: 180, idealWidth: 202, maxWidth: 260)
                 } else {
-                    layersPane(p).frame(minWidth: 215, idealWidth: 245, maxWidth: 320)
+                    layersPane(p).frame(minWidth: 180, idealWidth: 202, maxWidth: 260)
                     canvasPane(p).frame(minWidth: 460)
-                    propertiesPane(p).frame(minWidth: 260, idealWidth: 288, maxWidth: 360)
+                    propertiesPane(p).frame(minWidth: 215, idealWidth: 238, maxWidth: 300)
                 }
             }
         }
@@ -107,7 +107,7 @@ struct FrameEditorView: View {
             }
             .controlSize(.small)
 
-            Divider().frame(height: 16)
+            Divider().frame(height: 14)
 
             Button("Save") { state.saveCurrentTemplate(asCopy: false) }
                 .buttonStyle(.bordered)
@@ -124,8 +124,8 @@ struct FrameEditorView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
         .background(Color(studioHex: p.bgChrome))
     }
 
@@ -141,8 +141,8 @@ struct FrameEditorView: View {
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(Color(studioHex: p.bgChrome))
             Divider()
 
@@ -266,10 +266,10 @@ struct FrameEditorView: View {
             .help(layer.locked ? "Unlock layer" : "Lock layer")
             .accessibilityLabel(layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)")
         }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSel ? Color(studioHex: p.selected) : .clear)
         )
         .contentShape(Rectangle())
@@ -382,8 +382,8 @@ struct FrameEditorView: View {
     }
 
     private func floatingToolRail(_ p: StudioPalette) -> some View {
-        AdaptiveGlassContainer(spacing: 8) {
-            VStack(spacing: 4) {
+        AdaptiveGlassContainer(spacing: 6) {
+            VStack(spacing: 2) {
                 glassToolButton("photo.badge.plus", label: "Add Photo Slot", active: false, p: p) {
                     _ = state.editor.addPhotoLayer()
                     toolTrigger += 1
@@ -395,20 +395,20 @@ struct FrameEditorView: View {
                     _ = state.editor.addTextLayer()
                     toolTrigger += 1
                 }
-                Divider().frame(width: 20).padding(.vertical, 2)
+                Divider().frame(width: 16).padding(.vertical, 2)
                 glassToolButton("crop", label: "Toggle Crop Mode", active: cropMode, p: p) {
                     cropMode.toggle()
                     toolTrigger += 1
                 }
             }
-            .padding(6)
-            .adaptiveGlassRoundedRect(cornerRadius: 14, interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
+            .padding(4)
+            .adaptiveGlassRoundedRect(cornerRadius: 10, interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
         }
     }
 
     private func floatingBottomDock(_ p: StudioPalette) -> some View {
-        AdaptiveGlassContainer(spacing: 8) {
-            HStack(spacing: 4) {
+        AdaptiveGlassContainer(spacing: 6) {
+            HStack(spacing: 2) {
                 glassToolButton("scope", label: "Smart Snap", active: snapEnabled, p: p) {
                     snapEnabled.toggle()
                     toolTrigger += 1
@@ -426,15 +426,15 @@ struct FrameEditorView: View {
                     toolTrigger += 1
                 }
 
-                Divider().frame(height: 18).padding(.horizontal, 3)
+                Divider().frame(height: 14).padding(.horizontal, 3)
 
                 glassToolButton("minus.magnifyingglass", label: "Zoom Out", active: false, p: p) {
                     setZoom(max(0.35, zoom - 0.15))
                 }
                 Text("\(Int(round(zoom * 100)))%")
-                    .font(.caption.weight(.medium).monospacedDigit())
+                    .font(.caption2.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 38)
+                    .frame(minWidth: 34)
                     .contentTransition(.numericText())
                 glassToolButton("plus.magnifyingglass", label: "Zoom In", active: false, p: p) {
                     setZoom(min(3.0, zoom + 0.15))
@@ -443,14 +443,14 @@ struct FrameEditorView: View {
                     setZoom(1.0)
                 }
                 .buttonStyle(.plain)
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .frame(height: toolButtonSize)
                 .help("Reset Zoom to Fit")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
             .adaptiveGlassCapsule(interactive: true, fallbackColor: Color(studioHex: p.bgPanel))
         }
     }
@@ -464,12 +464,12 @@ struct FrameEditorView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.callout.weight(.medium))
+                .font(.caption.weight(.medium))
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(active ? Color(studioHex: p.accent) : .primary)
                 .frame(width: toolButtonSize, height: toolButtonSize)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(active ? Color(studioHex: p.accent).opacity(0.16) : .clear)
                 )
         }
@@ -542,6 +542,7 @@ struct FrameEditorView: View {
                 .onChanged { value in
                     guard !layer.locked else { return }
                     if dragStartPos == nil {
+                        state.editor.beginUndoTransaction()
                         dragStartPos = CGPoint(x: layer.x, y: layer.y)
                         state.editor.selectedIDs = [layer.id]
                     }
@@ -598,6 +599,7 @@ struct FrameEditorView: View {
                 DragGesture()
                     .onChanged { value in
                         if resizeStartRect == nil {
+                            state.editor.beginUndoTransaction()
                             resizeStartRect = CGRect(x: layer.x, y: layer.y, width: layer.width, height: layer.height)
                         }
                         guard let start = resizeStartRect else { return }
@@ -727,20 +729,20 @@ struct FrameEditorView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(Color(studioHex: p.bgChrome))
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 11) {
                     if let layer = selectedLayer {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text("Position & Size")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
 
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
                                 liveNumberField("X", value: layer.x, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.x = v } }
                                 liveNumberField("Y", value: layer.y, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.y = v } }
                                 liveNumberField("W", value: layer.width, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.width = max(16, v) } }
@@ -748,17 +750,20 @@ struct FrameEditorView: View {
                                 liveNumberField("∠", value: layer.rotation, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.rotation = v } }
                             }
 
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 Text("Opacity")
-                                    .font(.caption)
+                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Slider(value: Binding(
                                     get: { layer.opacity },
                                     set: { v in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.opacity = v } }
-                                ), in: 0...1)
+                                ), in: 0...1, onEditingChanged: { editing in
+                                    if editing { state.editor.beginUndoTransaction() }
+                                })
+                                .controlSize(.small)
                                 Text("\(Int(round(layer.opacity * 100)))%")
-                                    .font(.caption.monospacedDigit())
-                                    .frame(minWidth: 34, alignment: .trailing)
+                                    .font(.caption2.monospacedDigit())
+                                    .frame(minWidth: 30, alignment: .trailing)
                                     .contentTransition(.numericText())
                             }
                         }
@@ -826,7 +831,7 @@ struct FrameEditorView: View {
                         }
                     }
                 }
-                .padding(14)
+                    .padding(10)
             }
         }
         .background(Color(studioHex: p.bgPanel))
@@ -838,25 +843,25 @@ struct FrameEditorView: View {
             toolTrigger += 1
         }
         .buttonStyle(.bordered)
-        .controlSize(.small)
+        .controlSize(.mini)
         .frame(maxWidth: .infinity)
         .disabled(state.editor.selectedIDs.isEmpty)
     }
 
     private func liveNumberField(_ label: String, value: Double, p: StudioPalette, onChange: @escaping (Double) -> Void) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Text(label)
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
-                .frame(width: 20, alignment: .leading)
+                .frame(width: 16, alignment: .leading)
             TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number)
                 .labelsHidden()
                 .textFieldStyle(.plain)
-                .font(.callout.monospacedDigit())
+                .font(.caption.monospacedDigit())
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3.5)
+        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 
     // MARK: - Helpers
@@ -872,12 +877,14 @@ struct FrameEditorView: View {
 
     private func toggleVisibility(_ id: String) {
         if let idx = state.editor.document.layers.firstIndex(where: { $0.id == id }) {
+            state.editor.beginUndoTransaction()
             state.editor.document.layers[idx].visible.toggle()
         }
     }
 
     private func toggleLock(_ id: String) {
         if let idx = state.editor.document.layers.firstIndex(where: { $0.id == id }) {
+            state.editor.beginUndoTransaction()
             state.editor.document.layers[idx].locked.toggle()
         }
     }

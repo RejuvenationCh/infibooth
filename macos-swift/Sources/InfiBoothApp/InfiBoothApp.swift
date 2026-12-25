@@ -19,10 +19,8 @@ struct InfiBoothMainApp: App {
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { _ = state.editor.undo() }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(state.editor.undoStack.isEmpty)
                 Button("Redo") { _ = state.editor.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(state.editor.redoStack.isEmpty)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save Layout") { state.saveCurrentTemplate(asCopy: false) }
@@ -38,10 +36,8 @@ struct InfiBoothMainApp: App {
                 Divider()
                 Button("Duplicate Selected Layer") { state.editor.duplicateSelected() }
                     .keyboardShortcut("d", modifiers: .command)
-                    .disabled(state.editor.selectedIDs.isEmpty)
                 Button("Delete Selected Layer") { state.editor.deleteSelected() }
                     .keyboardShortcut(.delete, modifiers: [])
-                    .disabled(state.editor.selectedIDs.isEmpty)
             }
         }
 
