@@ -802,17 +802,31 @@ class SessionStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             raise ValueError('limit must be a non-negative integer')
 
+        if limit == 0:
+            return []
+
         sessions_directory = self.root / event_id / 'sessions'
         summaries = []
         if sessions_directory.is_dir():
-            for entry in sorted(sessions_directory.iterdir(), key=lambda item: item.name):
+            candidates = []
+            for entry in sessions_directory.iterdir():
                 if not entry.is_dir() or not SESSION_ID_PATTERN.fullmatch(entry.name):
                     continue
+                manifest_path = entry / 'session.json'
                 try:
-                    manifest = self.get(event_id, entry.name).data
+                    mtime_ns = manifest_path.stat().st_mtime_ns
+                except OSError:
+                    mtime_ns = -1
+                candidates.append((mtime_ns, entry.name))
+            candidates.sort(reverse=True)
+            for _mtime_ns, session_name in candidates:
+                if len(summaries) >= limit:
+                    break
+                try:
+                    manifest = self.get(event_id, session_name).data
                 except (FileNotFoundError, ValueError) as exc:
                     logger.warning(
-                        'SessionStore: skipping unreadable session %s: %s', entry.name, exc
+                        'SessionStore: skipping unreadable session %s: %s', session_name, exc
                     )
                     continue
                 summaries.append({

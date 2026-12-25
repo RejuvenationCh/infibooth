@@ -1372,6 +1372,27 @@ class CaptureWorkspaceView(BoxLayout):
         else:
             controller.capture_next()
 
+    def cycle_take(self, delta):
+        snapshot = self._snapshot()
+        taken = list(snapshot.get('taken') or [])
+        indices = [i for i, flag in enumerate(taken) if flag]
+        if not indices or snapshot.get('busy'):
+            return False
+        current = snapshot.get('selected_source')
+        if current in indices:
+            next_index = indices[(indices.index(current) + delta) % len(indices)]
+        else:
+            next_index = indices[0] if delta >= 0 else indices[-1]
+        controller = self.workspace.controller
+        if controller is None:
+            return False
+        try:
+            controller.select_source(next_index)
+            self._refresh()
+            return True
+        except Exception:
+            return False
+
     def _show_live(self):
         snapshot = self._snapshot()
         controller = self.workspace.controller
@@ -1819,6 +1840,13 @@ class OperatorWorkspaceScreen(screens.ColorScreen):
             return self.on_keyboard_action()
         if keycode in (114, 82) and not self._capture_view.retake_button.disabled:
             self._capture_view._retake()
+            return True
+        if keycode == 275:
+            return self._capture_view.cycle_take(1)
+        if keycode == 276:
+            return self._capture_view.cycle_take(-1)
+        if keycode in (108, 76):
+            self._capture_view._show_live()
             return True
         if keycode == 27 and self.has_unfinished_session():
             self._capture_view._cancel()
