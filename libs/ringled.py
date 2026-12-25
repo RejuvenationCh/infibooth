@@ -14,10 +14,10 @@ class WS2812:
     def __init__(self, spi, nb_leds=12):
         self._spi = spi
         self._nb_leds = nb_leds
-        self._pixels = [[0,0,0]]*self._nb_leds
+        self._pixels = [[0, 0, 0] for _ in range(self._nb_leds)]
 
     def write(self, rgb, brightness=1.0):
-        self._pixels = rgb
+        self._pixels = [list(color) for color in rgb]
         scaled_rgb = [[int(c * brightness) for c in color] for color in rgb]
         grb = [[arr[1], arr[0], arr[2]] for arr in scaled_rgb]
         d = np.array(grb).ravel()
@@ -27,7 +27,7 @@ class WS2812:
         self._spi.xfer(tx.tolist(), int(4/1.25e-6))
 
     def fill(self, color, brightness=1.0):
-        self.write([color]*self._nb_leds)
+        self.write([list(color) for _ in range(self._nb_leds)], brightness=brightness)
 
     def set(self, pixel, color, brightness=1.0):
         self._pixels[pixel] = [int(c * brightness) for c in color]
@@ -82,13 +82,12 @@ class RingLed:
         with self._lock:
             self._stop_worker()
             self._stop.clear()
+            if not stop:
+                self._leds.fill([255, 255, 255])
+            else:
+                self._leds.fill([0, 0, 0])
         if not stop:
-            self._leds.fill([255,255,255])
             time.sleep(0.1)
-        else:
-            self._leds.fill([0,0,0])
-        #self._proc = threading.Thread(target=self._flash)
-        #self._proc.start()
 
     def blink(self, color):
         Logger.info('RingLed: blink().')
@@ -109,50 +108,52 @@ class RingLed:
             self._leds.fill([0,0,0])
 
     def _blink(self, color):
-        while True:
+        while not self._stop.is_set():
             self._leds.fill(color)
-            time.sleep(0.1)
-            self._leds.fill([0,0,0])
-            time.sleep(0.1)
-            if self._stop.is_set(): return
+            if self._stop.wait(0.1):
+                return
+            self._leds.fill([0, 0, 0])
+            if self._stop.wait(0.1):
+                return
 
     def _wave(self, color):
         wave_intensity = 0.5
         wave_length = self._num_pixels
-        while True:
+        while not self._stop.is_set():
             for step in range(self._num_pixels):
                 for i in range(self._num_pixels):
-                    # Calculate intensity based on a sine wave
                     intensity = (math.sin(2 * math.pi * ((i + step) % wave_length) / wave_length) + 1) / 2
-                    intensity = wave_intensity * intensity  # Scale intensity to desired range
+                    intensity = wave_intensity * intensity
                     self._leds.set(i, color, brightness=intensity)
-                    if self._stop.is_set(): return
-                time.sleep(0.1)
+                    if self._stop.is_set():
+                        return
+                if self._stop.wait(0.1):
+                    return
 
     def _countdown(self, time_seconds):
         time_between_pixels = time_seconds / self._num_pixels
         p1 = reversed(range(0, self._top_pixel+1))
         p2 = reversed(range(self._top_pixel, self._num_pixels))
 
-        self._leds.fill([255,255,255])
-        time.sleep(0.1)
+        self._leds.fill([255, 255, 255])
+        if self._stop.wait(0.1):
+            return
         for i in [*p1, *p2]:
-            self._leds.set(i, [0,0,0])
-            time.sleep(time_between_pixels)
-            if self._stop.is_set(): return
+            self._leds.set(i, [0, 0, 0])
+            if self._stop.wait(time_between_pixels):
+                return
 
     def _rainbow(self):
         hue_step = 1.0 / self._num_pixels
 
-        while True:
+        while not self._stop.is_set():
             for step in range(self._num_pixels):
                 for i in range(self._num_pixels):
-                    # Calculate hue for the current LED, with an offset for rotation
                     hue = (hue_step * ((i + step) % self._num_pixels)) % 1.0
-                    # Convert HSV to RGB
                     rgb = colorsys.hsv_to_rgb(hue, 1.0, 1.0)
-                    # Scale the RGB values to 0-255
                     rgb_scaled = [int(255 * x) for x in rgb]
                     self._leds.set(i, rgb_scaled)
-                    if self._stop.is_set(): return
-                time.sleep(0.1)
+                    if self._stop.is_set():
+                        return
+                if self._stop.wait(0.1):
+                    return

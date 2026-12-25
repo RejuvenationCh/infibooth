@@ -500,12 +500,19 @@ def _wrap_line(line, font, max_width):
     return wrapped
 
 
-from functools import lru_cache
-
-
-@lru_cache(maxsize=64)
 def _load_truetype_font(path, pixel_size):
-    return ImageFont.truetype(path, pixel_size)
+    cache = getattr(_STATE, 'font_cache', None)
+    if cache is None:
+        cache = {}
+        _STATE.font_cache = cache
+    key = (path, pixel_size)
+    font = cache.get(key)
+    if font is None:
+        if len(cache) >= 64:
+            cache.clear()
+        font = ImageFont.truetype(path, pixel_size)
+        cache[key] = font
+    return font
 
 
 def _text_tile(layer, box, warnings, label):

@@ -49,6 +49,8 @@ class FileUtils:
                 raise ValueError(f'Cannot write empty image to {path}')
             if not cv2.imwrite(tmp_path, image):
                 raise IOError(f'cv2.imwrite failed for {path}')
+            with open(tmp_path, 'rb') as written:
+                os.fsync(written.fileno())
             os.replace(tmp_path, path)
         except Exception:
             try:

@@ -1186,25 +1186,32 @@ class CaptureWorkspaceView(BoxLayout):
         self.proof_overlay.set_slots(self._proof_slot_cache, snapshot.get('selected_source'))
         self._proof_seq = getattr(self, '_proof_seq', 0) + 1
         seq = self._proof_seq
-        self._proof_pending = (seq, key, template, list(images))
-        if not getattr(self, '_proof_worker_running', False):
-            self._proof_worker_running = True
-            threading.Thread(
-                target=self._run_proof_worker,
-                name='infibooth-proof-worker',
-                daemon=True,
-            ).start()
+        lock = getattr(self, '_proof_lock', None)
+        if lock is None:
+            lock = threading.Lock()
+            self._proof_lock = lock
+        with lock:
+            self._proof_pending = (seq, key, template, list(images))
+            if not getattr(self, '_proof_worker_running', False):
+                self._proof_worker_running = True
+                threading.Thread(
+                    target=self._run_proof_worker,
+                    name='infibooth-proof-worker',
+                    daemon=True,
+                ).start()
 
     def _run_proof_worker(self):
         from PIL import Image as PILImage
         directory = Path(tempfile.gettempdir()) / 'infibooth-v2-proof'
         directory.mkdir(parents=True, exist_ok=True)
+        lock = self._proof_lock
         while True:
-            job = getattr(self, '_proof_pending', None)
-            self._proof_pending = None
-            if job is None:
-                self._proof_worker_running = False
-                return
+            with lock:
+                job = getattr(self, '_proof_pending', None)
+                self._proof_pending = None
+                if job is None:
+                    self._proof_worker_running = False
+                    return
             seq, key, template, images = job
             path = None
             error = None
@@ -1239,12 +1246,7 @@ class CaptureWorkspaceView(BoxLayout):
                     pass
         else:
             self._proof_key = None
-            try:
-                preview = template.get_preview() or ''
-                self.proof_image.source = preview
-                self.proof_image.reload()
-            except Exception:
-                self.proof_image.source = ''
+            Logger.warning('CaptureWorkspaceView: proof render failed: %s', error)
         self._proof_slot_cache = self._proof_slots(template)
         snapshot = getattr(self, '_last_snapshot', None) or {}
         self.proof_overlay.set_slots(self._proof_slot_cache, snapshot.get('selected_source'))

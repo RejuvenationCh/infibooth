@@ -213,6 +213,8 @@ class UsbTransfer:
                     if not chunk:
                         break
                     dst.write(chunk)
+                dst.flush()
+                os.fsync(dst.fileno())
             shutil.copystat(source, partial)
             os.replace(partial, destination)
         finally:

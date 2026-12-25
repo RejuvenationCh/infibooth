@@ -721,6 +721,14 @@ class EmailAdapter:
 # Public link adapter (configured base URL + optional urllib PUT upload)
 # ---------------------------------------------------------------------------
 
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class PublicLink:
     """Off-venue public link; optionally upload the file to configured hosting."""
 
@@ -769,6 +777,15 @@ class PublicLink:
             return None
         return raw
 
+    def _get_opener(self):
+        if urllib.request.urlopen is not _STDLIB_URLOPEN:
+            return urllib.request.urlopen
+        opener = getattr(self, '_no_redirect_opener', None)
+        if opener is None:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            self._no_redirect_opener = opener
+        return opener.open
+
     def upload_file(
         self,
         path: str,
@@ -802,7 +819,7 @@ class PublicLink:
         if folder:
             request.add_header('X-Photo-Folder', str(folder))
         timeout = float(self._setting('timeout', 30.0) or 30.0)
-        opener = self._urlopen or urllib.request.urlopen
+        opener = self._urlopen or self._get_opener()
         try:
             with opener(request, timeout=timeout) as response:
                 status = getattr(response, 'status', None)

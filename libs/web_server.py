@@ -265,6 +265,8 @@ class WebServer:
         self.server_thread = None
         self.server = None
         self._server_lock = threading.Lock()
+        self._login_lock = threading.Lock()
+        self._restart_timer = None
         self._watchdog_thread = None
         self._watchdog_stop = threading.Event()
         self.config_file = str(app_paths.config_path())
@@ -954,9 +956,14 @@ class WebServer:
         return redirect('/admin/login')
 
     def _refresh_admin_password_from_config(self, content):
-        """Refresh in-memory admin password from config text."""
-        match = re.search(r'^[ \t]*ADMIN_PASSWORD[ \t]*=([^\r\n]*)', content, re.MULTILINE)
-        password = match.group(1).strip() if match else ''
+        """Refresh in-memory admin password from [Global] in config text."""
+        password = ''
+        try:
+            parser = self._load_config_parser(content)
+            password = parser.get('Global', 'ADMIN_PASSWORD', fallback='').strip()
+        except Exception:
+            match = re.search(r'^[ \t]*ADMIN_PASSWORD[ \t]*=([^\r\n]*)', content, re.MULTILINE)
+            password = match.group(1).strip() if match else ''
         if not password or password.upper() == 'NONE':
             password = None
         if self.admin_password != password:
@@ -1885,14 +1892,23 @@ class WebServer:
             if log_path is None:
                 return jsonify({'error': 'Log file not found'}), 404
 
+            max_bytes = 1024 * 1024
             try:
-                with open(log_path, 'r', encoding='utf-8', errors='replace') as handle:
-                    content = handle.read()
+                file_size = os.path.getsize(log_path)
+                truncated = file_size > max_bytes
+                with open(log_path, 'rb') as handle:
+                    if truncated:
+                        handle.seek(file_size - max_bytes)
+                    content = handle.read(max_bytes).decode('utf-8', errors='replace')
             except Exception as e:
                 Logger.error(f'WebServer: Error reading log file {filename}: {e}')
                 return jsonify({'error': 'Unable to read log file'}), 500
 
-            return jsonify({'filename': os.path.basename(log_path), 'content': content})
+            return jsonify({
+                'filename': os.path.basename(log_path),
+                'content': content,
+                'truncated': truncated,
+            })
 
         @self.app.route('/api/admin/startscreen-preview-image', methods=['GET'])
         def startscreen_preview_image():
@@ -2434,7 +2450,10 @@ class WebServer:
                     except Exception as e:
                         Logger.error(f'WebServer: Delayed restart failed: {e}')
 
-                threading.Timer(0.5, request_restart_after_response).start()
+                timer = threading.Timer(0.5, request_restart_after_response)
+                timer.daemon = True
+                self._restart_timer = timer
+                timer.start()
             except Exception as e:
                 Logger.error(f'WebServer: Error restarting app: {e}')
                 return self._render_admin_page(error_message='Error while restarting app.'), 500
@@ -2954,6 +2973,8 @@ class WebServer:
     def start(self, force_restart=False):
         """Start the web server in a separate thread."""
         with self._server_lock:
+            if force_restart and self._watchdog_stop.is_set():
+                return False
             if self.server_thread and self.server_thread.is_alive() and not force_restart:
                 Logger.warning('WebServer: Server already running')
                 return True
@@ -3010,33 +3031,46 @@ class WebServer:
     
     def _admin_login_retry_after(self, client_key):
         now = time.monotonic()
-        attempts = getattr(self, '_admin_login_failures', None)
-        if attempts is None:
+        with self._login_lock:
+            attempts = getattr(self, '_admin_login_failures', None)
+            if attempts is None:
+                return 0
+            window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
+            if window:
+                attempts[client_key] = window
+            else:
+                attempts.pop(client_key, None)
+            if len(window) >= 8:
+                return max(1, int(60.0 - (now - window[0])))
             return 0
-        window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
-        attempts[client_key] = window
-        if len(window) >= 8:
-            return max(1, int(60.0 - (now - window[0])))
-        return 0
 
     def _record_failed_admin_login(self, client_key):
-        attempts = getattr(self, '_admin_login_failures', None)
-        if attempts is None:
-            attempts = {}
-            self._admin_login_failures = attempts
         now = time.monotonic()
-        window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
-        window.append(now)
-        attempts[client_key] = window
+        with self._login_lock:
+            attempts = getattr(self, '_admin_login_failures', None)
+            if attempts is None:
+                attempts = {}
+                self._admin_login_failures = attempts
+            stale = [k for k, v in attempts.items() if not any(now - ts < 60.0 for ts in v)]
+            for k in stale:
+                attempts.pop(k, None)
+            window = [ts for ts in attempts.get(client_key, []) if now - ts < 60.0]
+            window.append(now)
+            attempts[client_key] = window
 
     def _clear_failed_admin_logins(self, client_key):
-        attempts = getattr(self, '_admin_login_failures', None)
-        if attempts is not None:
-            attempts.pop(client_key, None)
+        with self._login_lock:
+            attempts = getattr(self, '_admin_login_failures', None)
+            if attempts is not None:
+                attempts.pop(client_key, None)
 
     def stop(self):
         """Stop the web server."""
         self._watchdog_stop.set()
+        timer = getattr(self, '_restart_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self._restart_timer = None
         with self._server_lock:
             server = self.server
             server_thread = self.server_thread

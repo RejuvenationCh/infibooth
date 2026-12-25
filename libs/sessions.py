@@ -413,6 +413,17 @@ class Session:
 
     # -- persistence ---------------------------------------------------
 
+    def set_share(self, updates):
+        """Atomically merge ``updates`` into ``share`` under the session lock and persist."""
+        if not isinstance(updates, dict):
+            raise ValueError('share updates must be a dict')
+        with self._lock:
+            def _apply(data):
+                share = data.setdefault('share', {})
+                share.update(updates)
+            self._mutate_and_save(_apply)
+            return self
+
     def save(self):
         """Validate and atomically persist the manifest; returns the session."""
         with self._lock:

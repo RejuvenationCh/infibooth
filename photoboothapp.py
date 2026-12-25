@@ -1006,7 +1006,12 @@ class PhotoboothApp(App):
 
     def _authorize_delivery(self, job):
         from libs.guest_access import sharing_allowed
-        session = self.session_store.find(job['session_id'])
+        event_id = job.get('event_id')
+        try:
+            session = (self.session_store.get(event_id, job['session_id'])
+                       if event_id else self.session_store.find(job['session_id']))
+        except (FileNotFoundError, ValueError):
+            session = None
         if (session is None or session.status != 'completed'
                 or session.event_id != job.get('event_id') or not sharing_allowed(session)
                 or session.data.get('share', {}).get('revoked')):
@@ -1796,13 +1801,11 @@ class PhotoboothApp(App):
             # Best-effort manifest copy for operator/session inspection; the token store
             # above remains the source of truth for guest resolution.
             try:
-                share = session.data.setdefault('share', {})
-                share.update({
+                session.set_share({
                     'token': token,
                     'created_at': datetime.now(timezone.utc).isoformat(timespec='microseconds'),
                     'revoked': False,
                 })
-                session.save()
             except Exception as exc:
                 Logger.warning('PhotoboothApp: could not persist session share info: %s', exc)
             Logger.info('PhotoboothApp: share link ready kind=%s session=%s', state['kind'], session.id)

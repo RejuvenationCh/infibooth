@@ -257,6 +257,8 @@ class TemplateCollage:
                 nparr = np.frombuffer(img_bytes, np.uint8)
                 # Decode image
                 img = cv2.imdecode(nparr, imread_flags)
+                if img is None:
+                    return None
                 
                 # Cache if requested
                 if cache_key == 'background':
@@ -273,6 +275,9 @@ class TemplateCollage:
             path = os.path.join(self._template_dir, image_data)
             if os.path.exists(path):
                 img = cv2.imread(path, imread_flags)
+                if img is None:
+                    Logger.warning(f'Could not decode image file: {path}')
+                    return None
                 
                 # Cache if requested
                 if cache_key == 'background':
@@ -444,7 +449,8 @@ class TemplateCollage:
             
             # Save print version if different from base
             if output_path and (self._duplicate_horizontal or self._duplicate_vertical):
-                print_path = output_path.replace('.jpg', '_print.jpg')
+                base, ext = os.path.splitext(output_path)
+                print_path = f'{base}_print{ext or ".jpg"}'
                 FileUtils.write_image(print_path, canvas)
                 Logger.info(f'TemplateCollage: Saved print version to {print_path}')
         
@@ -484,7 +490,8 @@ class TemplateCollage:
 
             # Save print version if different from base
             if output_path and (self._duplicate_horizontal or self._duplicate_vertical):
-                print_path = output_path.replace('.jpg', '_print.jpg')
+                base, ext = os.path.splitext(output_path)
+                print_path = f'{base}_print{ext or ".jpg"}'
                 FileUtils.write_image(print_path, canvas)
                 Logger.info(f'TemplateCollage: Saved print version to {print_path}')
 
@@ -499,7 +506,7 @@ class TemplateCollage:
             self._foreground_resized_cache = cv2.resize(
                 overlay, (self._page_width, self._page_height), interpolation=cv2.INTER_AREA
             )
-            if self._foreground_resized_cache.shape[2] == 4:
+            if self._foreground_resized_cache.ndim == 3 and self._foreground_resized_cache.shape[2] == 4:
                 self._foreground_alpha_cache = self._foreground_resized_cache[:, :, 3].astype(np.float32) / 255.0
         return self._foreground_resized_cache, self._foreground_alpha_cache
 
@@ -514,7 +521,9 @@ class TemplateCollage:
         Returns:
             Image with overlay applied
         """
-        if overlay.shape[2] == 4:  # If overlay has alpha channel
+        if overlay.ndim == 2:
+            overlay = cv2.cvtColor(overlay, cv2.COLOR_GRAY2BGR)
+        if overlay.ndim == 3 and overlay.shape[2] == 4:  # If overlay has alpha channel
             if alpha_overlay is None:
                 alpha_overlay = overlay[:, :, 3].astype(np.float32) / 255.0
             alpha_image = 1.0 - alpha_overlay

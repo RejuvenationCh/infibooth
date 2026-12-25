@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files
 
-sys.path.insert(0, str(Path(SPECPATH).resolve().parent.parent))
+sys.path.insert(0, str(Path(SPECPATH).resolve().parent))
 from libs.version import APP_NAME, APP_VERSION, BUNDLE_ID, default_build_id  # noqa: E402
 
 SPEC_DIR = Path(SPECPATH).resolve()

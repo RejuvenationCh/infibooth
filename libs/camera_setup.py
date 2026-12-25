@@ -13,7 +13,7 @@ from pathlib import Path
 
 from libs.camera_settings import CameraSettings, validate_camera_settings
 
-CAMERA_FIELDS = ('BACKEND', 'MODEL', 'PORT', 'OPENCV_INDEX')
+CAMERA_FIELDS = ('BACKEND', 'MODEL', 'PORT', 'OPENCV_INDEX', 'SERIAL', 'CAPTURE_ONLY', 'PREVIEW_ROTATION')
 DEFAULT_BACKEND = 'gphoto2'
 
 
@@ -56,11 +56,20 @@ def read_camera_settings(config_path):
         opencv_index = int(values.get('OPENCV_INDEX') or -1)
     except ValueError:
         opencv_index = -1
+    serial = values.get('SERIAL') or ''
+    capture_only = (values.get('CAPTURE_ONLY') or '').lower() in ('1', 'true', 'yes', 'on')
+    try:
+        preview_rotation = int(values.get('PREVIEW_ROTATION') or 0)
+    except ValueError:
+        preview_rotation = 0
     return {
         'backend': backend,
         'model': model,
         'port': port,
         'opencv_index': opencv_index,
+        'serial': serial,
+        'capture_only': capture_only,
+        'preview_rotation': preview_rotation,
     }
 
 

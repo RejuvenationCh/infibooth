@@ -57,6 +57,8 @@ class StatsStore:
                 with open(temp_stats_file, 'w', encoding='utf-8') as handle:
                     json.dump(stats, handle, indent=2)
                     handle.write('\n')
+                    handle.flush()
+                    os.fsync(handle.fileno())
 
                 os.replace(temp_stats_file, self.stats_file)
         except Exception as exc:
@@ -99,6 +101,8 @@ class StatsStore:
                 with open(temp_stats_file, 'w', encoding='utf-8') as handle:
                     json.dump(stats, handle, indent=2)
                     handle.write('\n')
+                    handle.flush()
+                    os.fsync(handle.fileno())
 
                 os.replace(temp_stats_file, self.stats_file)
         except Exception as exc:

@@ -365,7 +365,8 @@ class Cv2Camera(CaptureDevice):
             # Raw frame, before any crop or zoom, as requested by the caller.
             _preserve_original_image(preserve_original_path, im)
         im = self._crop_to_aspect_ratio(im, aspect_ratio)
-        if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
+        if zoom and zoom[0] > 1.0:
+            im = FileUtils.zoom(im, zoom)
 
         # Dump to file
         FileUtils.write_image(output_name, im)
@@ -375,11 +376,14 @@ class Cv2Camera(CaptureDevice):
 
     def _submit_small_async(self, image, output_name):
         from concurrent.futures import ThreadPoolExecutor
-        executor = getattr(self, '_small_executor', None)
-        if executor is None:
-            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
-            self._small_executor = executor
-        executor.submit(self._create_small_async, image, output_name)
+        with self._preview_lock:
+            if getattr(self, '_close_requested', False):
+                return
+            executor = getattr(self, '_small_executor', None)
+            if executor is None:
+                executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+                self._small_executor = executor
+            executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -392,6 +396,11 @@ class Cv2Camera(CaptureDevice):
     def close(self):
         self._close_requested = True
         self._preview_stop = True
+        with self._preview_lock:
+            executor = getattr(self, '_small_executor', None)
+            self._small_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         if self._preview_thread is not None and self._preview_thread.is_alive():
             self._preview_thread.join(timeout=1)
         if not self._camera_lock.acquire(timeout=1):
@@ -655,7 +664,7 @@ class Gphoto2Camera(CaptureDevice):
                     if self._close_requested:
                         break
                     native_file = self._instance.capture_preview()
-                data = native_file.get_data()
+                    data = native_file.get_data()
                 if self._close_requested:
                     break
                 buf = np.frombuffer(data, dtype=np.uint8)
@@ -750,7 +759,6 @@ class Gphoto2Camera(CaptureDevice):
         if diagnostics:
             Logger.debug('Gphoto2Camera: DSLR setting diagnostics: %s', diagnostics)
 
-        # Owned bytes: the native file can no longer be touched after this.
         self._preview_failures = 0
         self._preview_unhealthy = False
         try:
@@ -768,10 +776,10 @@ class Gphoto2Camera(CaptureDevice):
         from io import BytesIO
         from PIL import Image
         try:
+            # Header-only size check avoids decoding full-res pixels twice.
             with Image.open(BytesIO(data)) as still:
                 if still.format != 'JPEG' or still.width * still.height > 100_000_000:
                     raise CameraBackendError(_RAW_TRANSFER_HINT)
-                still.load()
         except (OSError, Image.DecompressionBombError) as exc:
             raise CameraBackendError('Camera JPEG is incomplete or unreadable. Check USB and retry.') from exc
         im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -785,7 +793,8 @@ class Gphoto2Camera(CaptureDevice):
             _preserve_original_bytes(preserve_original_path, data)
 
         im = self._crop_to_aspect_ratio(im, aspect_ratio)
-        if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
+        if zoom and zoom[0] > 1.0:
+            im = FileUtils.zoom(im, zoom)
 
         # Dump to file
         FileUtils.write_image(output_name, im)
@@ -795,11 +804,14 @@ class Gphoto2Camera(CaptureDevice):
 
     def _submit_small_async(self, image, output_name):
         from concurrent.futures import ThreadPoolExecutor
-        executor = getattr(self, '_small_executor', None)
-        if executor is None:
-            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
-            self._small_executor = executor
-        executor.submit(self._create_small_async, image, output_name)
+        with self._preview_lock:
+            if getattr(self, '_close_requested', False) or getattr(self, '_closed', False):
+                return
+            executor = getattr(self, '_small_executor', None)
+            if executor is None:
+                executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+                self._small_executor = executor
+            executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -816,6 +828,11 @@ class Gphoto2Camera(CaptureDevice):
         self._close_requested = True
         self._state_generation += 1
         self._preview_stop = True
+        with self._preview_lock:
+            executor = getattr(self, '_small_executor', None)
+            self._small_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         thread = self._preview_thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=self._PREVIEW_JOIN_TIMEOUT)
@@ -956,7 +973,8 @@ class Picamera2Camera(CaptureDevice):
         if preserve_original_path is not None:
             # Raw sensor frame, before any crop or zoom.
             _preserve_original_image(preserve_original_path, original)
-        if zoom and zoom[0] < 1.0: im = FileUtils.zoom(im, zoom)
+        if zoom and zoom[0] > 1.0:
+            im = FileUtils.zoom(im, zoom)
 
         # Dump to file
         FileUtils.write_image(output_name, im)
@@ -966,11 +984,14 @@ class Picamera2Camera(CaptureDevice):
 
     def _submit_small_async(self, image, output_name):
         from concurrent.futures import ThreadPoolExecutor
-        executor = getattr(self, '_small_executor', None)
-        if executor is None:
-            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
-            self._small_executor = executor
-        executor.submit(self._create_small_async, image, output_name)
+        with self._preview_lock:
+            if getattr(self, '_preview_stop', False):
+                return
+            executor = getattr(self, '_small_executor', None)
+            if executor is None:
+                executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='photobooth-thumb')
+                self._small_executor = executor
+            executor.submit(self._create_small_async, image, output_name)
 
     def _create_small_async(self, image, output_name):
         """Create small preview image asynchronously to avoid blocking capture."""
@@ -982,6 +1003,11 @@ class Picamera2Camera(CaptureDevice):
 
     def close(self):
         self._preview_stop = True
+        with self._preview_lock:
+            executor = getattr(self, '_small_executor', None)
+            self._small_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         if self._preview_thread is not None and self._preview_thread.is_alive():
             self._preview_thread.join(timeout=1)
         if self._instance is not None:
@@ -1404,7 +1430,7 @@ class DeviceUtils:
             return False
         try:
             found = subprocess.run(
-                ['pgrep', '-f', '/usr/libexec/ptpcamerad'],
+                ['pgrep', '-x', 'ptpcamerad'],
                 capture_output=True, text=True, timeout=5)
             pids = [int(value) for value in found.stdout.split() if value.isdigit()]
         except Exception as exc:
