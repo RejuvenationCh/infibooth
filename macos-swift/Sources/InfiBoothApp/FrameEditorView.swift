@@ -98,8 +98,7 @@ struct FrameEditorView: View {
             } label: {
                 Image(systemName: "sidebar.left")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .studioButton(p, variant: .subtle, compact: true)
             .help("Toggle Frames & Layers Sidebar")
             .accessibilityLabel("Toggle Left Sidebar")
 
@@ -138,39 +137,37 @@ struct FrameEditorView: View {
                         .padding(.vertical, 2)
                         .background(Color(studioHex: p.bgRaised), in: Capsule())
 
-                    Toggle(isOn: $overlayHidden) {
+                    Button {
+                        overlayHidden.toggle()
+                    } label: {
                         Label(overlayHidden ? "Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
                     }
-                    .toggleStyle(.button)
-                    .controlSize(.small)
+                    .studioButton(p, variant: overlayHidden ? .primary : .secondary, compact: true)
                     .fixedSize()
 
-                    undoRedoControlGroup
+                    undoRedoControlGroup(p)
 
-                    Divider().frame(height: 14)
+                    Divider().frame(height: 16)
 
                     Button("Save") { state.saveCurrentTemplate(asCopy: false) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .studioButton(p, variant: .secondary, compact: true)
                         .fixedSize()
 
                     Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .studioButton(p, variant: .secondary, compact: true)
                         .fixedSize()
 
                     Button("Save & Use") {
                         state.saveCurrentTemplate(asCopy: false)
                         state.activeTab = .capture
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .primary, compact: true)
                     .fixedSize()
                 }
 
                 // Compact layout: narrow windows
                 HStack(spacing: 5) {
-                    undoRedoControlGroup
+                    undoRedoControlGroup(p)
 
                     Menu {
                         Button(overlayHidden ? "Show Overlay" : "Hide Overlay") { overlayHidden.toggle() }
@@ -181,15 +178,15 @@ struct FrameEditorView: View {
                             state.activeTab = .capture
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Color(studioHex: p.text))
                     }
-                    .menuStyle(.borderedButton)
-                    .controlSize(.small)
+                    .menuStyle(.borderlessButton)
+                    .studioMenuChrome(p)
                     .fixedSize()
 
                     Button("Save") { state.saveCurrentTemplate(asCopy: false) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .studioButton(p, variant: .primary, compact: true)
                         .fixedSize()
                 }
             }
@@ -199,24 +196,24 @@ struct FrameEditorView: View {
             } label: {
                 Image(systemName: "sidebar.right")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .studioButton(p, variant: .subtle, compact: true)
             .help("Toggle Properties Inspector")
             .accessibilityLabel("Toggle Right Inspector")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .background(Color(studioHex: p.bgChrome))
     }
 
-    private var undoRedoControlGroup: some View {
-        ControlGroup {
+    private func undoRedoControlGroup(_ p: StudioPalette) -> some View {
+        HStack(spacing: 3) {
             Button {
                 _ = state.editor.undo()
                 toolTrigger += 1
             } label: {
                 Image(systemName: "arrow.uturn.backward")
             }
+            .studioButton(p, variant: .secondary, compact: true)
             .disabled(state.editor.undoStack.isEmpty)
             .help("Undo (⌘Z)")
             .accessibilityLabel("Undo")
@@ -227,11 +224,11 @@ struct FrameEditorView: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
             }
+            .studioButton(p, variant: .secondary, compact: true)
             .disabled(state.editor.redoStack.isEmpty)
             .help("Redo (⇧⌘Z)")
             .accessibilityLabel("Redo")
         }
-        .controlSize(.small)
         .fixedSize()
     }
 
@@ -407,22 +404,16 @@ struct FrameEditorView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 5) {
-                    Button {
+                    Button("Front") {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: 1) }
-                    } label: {
-                        Text("Front").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
 
-                    Button {
+                    Button("Back") {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: -1) }
-                    } label: {
-                        Text("Back").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
 
                     Button {
@@ -431,20 +422,18 @@ struct FrameEditorView: View {
                     } label: {
                         Image(systemName: "plus.square.on.square")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .secondary, compact: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
                     .help("Duplicate Layer (⌘D)")
                     .accessibilityLabel("Duplicate layer")
 
-                    Button(role: .destructive) {
+                    Button {
                         state.editor.deleteSelected()
                         toolTrigger += 1
                     } label: {
                         Image(systemName: "trash")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .destructive, compact: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
                     .help("Delete Layer")
                     .accessibilityLabel("Delete layer")
@@ -1059,24 +1048,18 @@ struct FrameEditorView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, 2)
                         HStack(spacing: 5) {
-                            Button {
+                            Button("Space Across") {
                                 state.editor.distributeSelected(.horizontal)
                                 toolTrigger += 1
-                            } label: {
-                                Text("Space Across").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                             .disabled(state.editor.selectedIDs.count < 3)
 
-                            Button {
+                            Button("Space Down") {
                                 state.editor.distributeSelected(.vertical)
                                 toolTrigger += 1
-                            } label: {
-                                Text("Space Down").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                             .disabled(state.editor.selectedIDs.count < 3)
                         }
                     }
@@ -1263,29 +1246,23 @@ struct FrameEditorView: View {
     }
 
     private func paperPresetBtn(_ title: String, w: Int, h: Int) -> some View {
+        let p = state.palette
         let active = state.editor.document.page.width == w && state.editor.document.page.height == h
-        return Button {
+        return Button(title) {
             state.editor.beginUndoTransaction()
             state.editor.document.page.width = w
             state.editor.document.page.height = h
             toolTrigger += 1
-        } label: {
-            Text(title).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
-        .tint(active ? Color(studioHex: state.palette.accent) : nil)
+        .studioButton(p, variant: active ? .primary : .secondary, compact: true, fullWidth: true)
     }
 
     private func alignBtn(_ title: String, _ edge: AlignEdge) -> some View {
-        Button {
+        Button(title) {
             state.editor.alignSelected(edge)
             toolTrigger += 1
-        } label: {
-            Text(title).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.mini)
+        .studioButton(state.palette, variant: .secondary, compact: true, fullWidth: true)
         .disabled(state.editor.selectedIDs.isEmpty)
     }
 

@@ -195,8 +195,7 @@ struct EventLauncherView: View {
             } label: {
                 Label("New Event", systemImage: "plus")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .studioButton(p, variant: .secondary, compact: true)
             .fixedSize()
         }
     }
@@ -322,25 +321,19 @@ struct EventLauncherView: View {
                             state.enterEvent(ev, openTab: .capture)
                         } label: {
                             Label("Open Booth", systemImage: "camera.fill")
-                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .studioButton(p, variant: .primary, compact: false, fullWidth: true)
 
                         HStack(spacing: 8) {
-                            Button {
+                            Button("Edit Frames") {
                                 state.enterEvent(ev, openTab: .frames)
-                            } label: {
-                                Text("Edit Frames").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
 
-                            Button {
+                            Button("Modify Event") {
                                 state.enterEvent(ev, openTab: .events)
-                            } label: {
-                                Text("Modify Event").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                         }
 
                         Divider()
@@ -357,24 +350,18 @@ struct EventLauncherView: View {
                         Divider()
 
                         HStack(spacing: 8) {
-                            Button {
+                            Button("Duplicate") {
                                 if let copy = try? state.store.duplicateEvent(ev) {
                                     state.reloadLibrary()
                                     state.selectedEventID = copy.id
                                 }
-                            } label: {
-                                Text("Duplicate").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
 
-                            Button(role: .destructive) {
+                            Button("Delete") {
                                 pendingDeleteEvent = ev
-                            } label: {
-                                Text("Delete").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .studioButton(p, variant: .destructive, compact: true, fullWidth: true)
                         }
                     }
                     .padding(16)

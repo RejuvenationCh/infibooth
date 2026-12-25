@@ -214,14 +214,10 @@ struct SettingsWorkspaceView: View {
                 HStack(spacing: 6) {
                     ForEach([0.90, 1.00, 1.15, 1.25, 1.40], id: \.self) { preset in
                         let active = abs(state.uiScale - preset) < 0.03
-                        Button {
+                        Button("\(Int(round(preset * 100)))%") {
                             state.uiScale = preset
-                        } label: {
-                            Text("\(Int(round(preset * 100)))%").frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(active ? Color(studioHex: p.accent) : nil)
+                        .studioButton(p, variant: active ? .primary : .secondary, compact: true, fullWidth: true)
                     }
                 }
 

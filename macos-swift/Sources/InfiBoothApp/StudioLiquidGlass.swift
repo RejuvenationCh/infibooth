@@ -84,3 +84,119 @@ extension View {
         )
     }
 }
+
+/// Tactile, theme-matched macOS Studio button style with comfortable vertical breathing room,
+/// hover/press states, and zero harsh pure-white AppKit bezels.
+enum StudioButtonVariant {
+    case primary
+    case secondary
+    case destructive
+    case subtle
+}
+
+struct StudioButtonStyle: ButtonStyle {
+    let palette: StudioPalette
+    var variant: StudioButtonVariant = .secondary
+    var compact: Bool = false
+    var fullWidth: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        StudioButtonBody(
+            configuration: configuration,
+            palette: palette,
+            variant: variant,
+            compact: compact,
+            fullWidth: fullWidth
+        )
+    }
+}
+
+private struct StudioButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let palette: StudioPalette
+    let variant: StudioButtonVariant
+    let compact: Bool
+    let fullWidth: Bool
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    private var hPad: CGFloat { compact ? 10 : 14 }
+    private var vPad: CGFloat { compact ? 5.5 : 8 }
+    private var radius: CGFloat { compact ? 7 : 9 }
+
+    private var fillColor: Color {
+        switch variant {
+        case .primary:
+            return Color(studioHex: isHovering ? palette.accentHover : palette.accent)
+        case .secondary:
+            return Color(studioHex: isHovering ? palette.selected : palette.bgRaised)
+        case .destructive:
+            return Color(studioHex: palette.error).opacity(isHovering ? 0.18 : 0.10)
+        case .subtle:
+            return isHovering ? Color(studioHex: palette.bgRaised) : .clear
+        }
+    }
+
+    private var strokeColor: Color {
+        switch variant {
+        case .primary:
+            return Color.black.opacity(palette.isDark ? 0.25 : 0.08)
+        case .secondary:
+            return Color(studioHex: isHovering ? palette.borderStrong : palette.border)
+        case .destructive:
+            return Color(studioHex: palette.error).opacity(isHovering ? 0.55 : 0.28)
+        case .subtle:
+            return isHovering ? Color(studioHex: palette.border) : .clear
+        }
+    }
+
+    private var foregroundColor: Color {
+        switch variant {
+        case .primary:
+            return Color(studioHex: palette.accentForegroundHex)
+        case .secondary, .subtle:
+            return Color(studioHex: palette.text)
+        case .destructive:
+            return Color(studioHex: palette.error)
+        }
+    }
+
+    var body: some View {
+        configuration.label
+            .font(compact ? .callout.weight(variant == .primary ? .semibold : .medium) : .callout.weight(.semibold))
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(fillColor, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(strokeColor, lineWidth: 1)
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1.0) : 0.45)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .onHover { hovering in isHovering = hovering }
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+extension View {
+    func studioButton(_ palette: StudioPalette, variant: StudioButtonVariant = .secondary, compact: Bool = false, fullWidth: Bool = false) -> some View {
+        buttonStyle(StudioButtonStyle(palette: palette, variant: variant, compact: compact, fullWidth: fullWidth))
+    }
+
+    /// Clean theme-matched pill chrome for Menus and Pickers (replaces harsh white NSPopUpButton bezels).
+    func studioMenuChrome(_ palette: StudioPalette) -> some View {
+        self
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(Color(studioHex: palette.border), lineWidth: 1)
+            )
+    }
+}

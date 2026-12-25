@@ -45,30 +45,53 @@ struct CaptureWorkspaceView: View {
 
     @ViewBuilder
     private var captureContextControls: some View {
+        let p = state.palette
         HStack(spacing: 6) {
             Text("Event")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker("Event", selection: $state.selectedEventID) {
+            Menu {
                 ForEach(state.events) { ev in
-                    Text(ev.name).tag(Optional(ev.id))
+                    Button(ev.name) { state.selectedEventID = ev.id }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(state.activeEvent?.name ?? "Select Event")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Color(studioHex: p.text))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
             }
-            .labelsHidden()
-            .frame(minWidth: 110, maxWidth: 180)
+            .menuStyle(.borderlessButton)
+            .studioMenuChrome(p)
+            .frame(maxWidth: 200, alignment: .leading)
         }
 
         HStack(spacing: 6) {
             Text("Frame")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Menu(state.editor.document.name) {
+            Menu {
                 ForEach(state.templates, id: \.filename) { t in
                     Button(t.name) { state.loadTemplate(url: t.url) }
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(state.editor.document.name)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Color(studioHex: p.text))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
             .menuStyle(.borderlessButton)
-            .frame(maxWidth: 160, alignment: .leading)
+            .studioMenuChrome(p)
+            .frame(maxWidth: 200, alignment: .leading)
         }
 
         Toggle("Auto", isOn: $state.captureModeAutomatic)
@@ -208,20 +231,16 @@ struct CaptureWorkspaceView: View {
                     state.countdownValue != nil ? "Capturing..." : "Start Sequence",
                     systemImage: "camera.shutter.button.fill"
                 )
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .studioButton(p, variant: .primary, compact: false, fullWidth: true)
             .disabled(!state.camera.status.available || state.countdownValue != nil)
 
             Button {
                 if !state.capturedPhotos.isEmpty { state.capturedPhotos.removeLast() }
             } label: {
                 Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
+            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
             .disabled(state.capturedPhotos.isEmpty)
 
             Button(role: .destructive) {
@@ -276,10 +295,8 @@ struct EventsWorkspaceView: View {
                         state.selectedEventID = ev.id
                     } label: {
                         Label("New Event", systemImage: "plus")
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
@@ -381,21 +398,18 @@ struct EventsWorkspaceView: View {
                                         state.selectedEventID = copy.id
                                     }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .studioButton(p, variant: .secondary, compact: true)
 
-                                Button("Delete", role: .destructive) {
+                                Button("Delete") {
                                     pendingDeleteEvent = state.events[idx]
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .studioButton(p, variant: .destructive, compact: true)
 
                                 Button("Open in Capture") {
                                     try? state.store.saveEvent(state.events[idx])
                                     state.activeTab = .capture
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .studioButton(p, variant: .secondary, compact: true)
 
                                 Button("Save") {
                                     try? state.store.saveEvent(state.events[idx])
@@ -405,8 +419,7 @@ struct EventsWorkspaceView: View {
                                         savedBannerVisible = false
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .studioButton(p, variant: .primary, compact: true)
                             }
 
                             HStack(spacing: 6) {
@@ -426,10 +439,11 @@ struct EventsWorkspaceView: View {
                                         pendingDeleteEvent = state.events[idx]
                                     }
                                 } label: {
-                                    Image(systemName: "ellipsis.circle")
+                                    Image(systemName: "ellipsis")
+                                        .foregroundStyle(Color(studioHex: p.text))
                                 }
-                                .menuStyle(.borderedButton)
-                                .controlSize(.small)
+                                .menuStyle(.borderlessButton)
+                                .studioMenuChrome(p)
                                 .fixedSize()
 
                                 Button("Save") {
@@ -440,8 +454,7 @@ struct EventsWorkspaceView: View {
                                         savedBannerVisible = false
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .studioButton(p, variant: .primary, compact: true)
                             }
                         }
                     }
