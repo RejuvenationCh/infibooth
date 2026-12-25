@@ -16,7 +16,7 @@ struct InfiBoothMainApp: App {
                 .controlSize(state.effectiveControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { state.activeTab = .settings }
@@ -72,47 +72,62 @@ struct StudioRootView: View {
 
     var body: some View {
         let p = state.palette
-        Group {
-            if state.activeTab == .settings {
-                SettingsWorkspaceView()
-            } else if !state.hasEnteredEvent {
-                EventLauncherView()
-            } else {
-                switch state.activeTab {
-                case .capture: CaptureWorkspaceView()
-                case .frames: FrameEditorView()
-                case .events: EventsWorkspaceView()
-                case .sessions: SessionsWorkspaceView()
-                case .sharing: SharingWorkspaceView()
-                case .camera: CameraWorkspaceView()
-                case .settings: SettingsWorkspaceView()
+        VStack(spacing: 0) {
+            unifiedTopNavbar(p)
+            Divider()
+
+            Group {
+                if state.activeTab == .settings {
+                    SettingsWorkspaceView()
+                } else if !state.hasEnteredEvent {
+                    EventLauncherView()
+                } else {
+                    switch state.activeTab {
+                    case .capture: CaptureWorkspaceView()
+                    case .frames: FrameEditorView()
+                    case .events: EventsWorkspaceView()
+                    case .sessions: SessionsWorkspaceView()
+                    case .sharing: SharingWorkspaceView()
+                    case .camera: CameraWorkspaceView()
+                    case .settings: SettingsWorkspaceView()
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(studioHex: p.bgApp))
         .foregroundStyle(Color(studioHex: p.text))
-        .navigationTitle(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                HStack(spacing: 8) {
-                    if state.hasEnteredEvent || state.activeTab == .settings {
-                        Button {
-                            state.returnToEventLauncher()
-                            if state.activeTab == .settings {
-                                state.activeTab = .capture
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                    .font(.caption.weight(.semibold))
-                                Text(state.activeEvent?.name ?? "All Events")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                            }
+    }
+
+    // True-centered navbar: workspace tabs mathematically centered; comfortable Back pill on left;
+    // Folder & Settings pinned to the far right edge.
+    private func unifiedTopNavbar(_ p: StudioPalette) -> some View {
+        ZStack {
+            // Left + Right edge controls
+            HStack(spacing: 8) {
+                // Clearance for macOS window traffic lights
+                Spacer().frame(width: 68)
+
+                if state.hasEnteredEvent || state.activeTab == .settings {
+                    Button {
+                        state.returnToEventLauncher()
+                        if state.activeTab == .settings {
+                            state.activeTab = .capture
                         }
-                        .help("Return to Event Launcher (⌘0)")
-                    } else {
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.left")
+                                .font(.callout.weight(.semibold))
+                            Text(state.activeEvent?.name ?? "All Events")
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: 220, alignment: .leading)
+                    }
+                    .studioButton(p, variant: .secondary, compact: true)
+                    .help("Return to Event Launcher (⇧⌘E)")
+                } else {
+                    HStack(spacing: 6) {
                         Text(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
                             .font(.headline)
                         if state.showVersionInToolbar {
@@ -122,78 +137,93 @@ struct StudioRootView: View {
                         }
                     }
                 }
-            }
 
-            ToolbarItem(placement: .principal) {
-                if state.hasEnteredEvent {
-                    Picker("Workspace", selection: Binding(
-                        get: { state.activeTab },
-                        set: { tab in switchTab(tab) }
-                    )) {
-                        ForEach(StudioTab.primaryTabs) { tab in
-                            Text(tab.rawValue).tag(tab)
+                Spacer(minLength: 12)
+
+                // Rightmost cluster: Camera chip + Folder + Settings pinned to far right
+                HStack(spacing: 6) {
+                    if state.showCameraChipInToolbar {
+                        Button {
+                            state.hasEnteredEvent = true
+                            switchTab(.camera)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
+                                    .frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
+                                Text(state.camera.status.available ? state.camera.status.model : "Camera unavailable")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .studioButton(p, variant: .subtle, compact: true)
+                        .help("Open Camera settings")
+                    }
+
+                    if state.showPhotosInToolbar {
+                        Button {
+                            state.openPhotosFolder()
+                        } label: {
+                            Image(systemName: "folder")
+                                .symbolRenderingMode(.hierarchical)
+                        }
+                        .studioButton(p, variant: .subtle, compact: true)
+                        .help("Open PhotoExports folder in Finder")
+                        .accessibilityLabel("Open PhotoExports folder")
+                    }
+
+                    Button {
+                        if state.activeTab == .settings {
+                            switchTab(.capture)
+                        } else {
+                            switchTab(.settings)
+                        }
+                    } label: {
+                        if state.showSettingsLabel {
+                            Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                                .symbolRenderingMode(.hierarchical)
+                        } else {
+                            Image(systemName: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                                .symbolRenderingMode(.hierarchical)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
+                    .studioButton(p, variant: state.activeTab == .settings ? .primary : .subtle, compact: true)
+                    .help("Open Settings (⌘,)")
+                    .accessibilityLabel("Settings")
                 }
             }
+            .padding(.horizontal, 12)
 
-            ToolbarItemGroup(placement: .automatic) {
-                if state.showCameraChipInToolbar {
-                    Button {
-                        state.hasEnteredEvent = true
-                        switchTab(.camera)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Text(state.camera.status.available ? state.camera.status.model : "Camera unavailable")
-                                .font(.callout)
-                                .lineLimit(1)
+            // Dead-center workspace tabs
+            if state.hasEnteredEvent {
+                HStack(spacing: 2) {
+                    ForEach(StudioTab.primaryTabs) { tab in
+                        let active = state.activeTab == tab
+                        Button {
+                            switchTab(tab)
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.callout.weight(active ? .semibold : .medium))
+                                .foregroundStyle(Color(studioHex: active ? p.text : p.text2))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(active ? Color(studioHex: p.bgPanel) : .clear)
+                                        .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 1, y: 1)
+                                )
                         }
-                    }
-                    .help("Open Camera settings")
-                    .accessibilityLabel(state.camera.status.available ? "Camera connected: \(state.camera.status.model)" : "Camera unavailable")
-                }
-
-                if state.showPhotosInToolbar {
-                    Button {
-                        state.openPhotosFolder()
-                    } label: {
-                        Label("Photos", systemImage: "folder")
-                            .symbolRenderingMode(.hierarchical)
-                    }
-                    .help("Open PhotoExports folder in Finder")
-                }
-
-                // Dedicated Settings tab trigger on the rightmost area
-                Button {
-                    if state.activeTab == .settings {
-                        switchTab(.capture)
-                    } else {
-                        switchTab(.settings)
-                    }
-                } label: {
-                    if state.showSettingsLabel {
-                        Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(state.activeTab == .settings ? Color(studioHex: p.accent) : .primary)
-                    } else {
-                        Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
-                            .labelStyle(.iconOnly)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(state.activeTab == .settings ? Color(studioHex: p.accent) : .primary)
+                        .buttonStyle(.plain)
                     }
                 }
-                .help("Open Settings (⌘,)")
-                .accessibilityLabel("Settings")
-                .accessibilityAddTraits(state.activeTab == .settings ? .isSelected : [])
+                .padding(3)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
             }
         }
+        .frame(height: 46)
+        .background(Color(studioHex: p.bgPanel))
     }
 
     private func switchTab(_ tab: StudioTab) {

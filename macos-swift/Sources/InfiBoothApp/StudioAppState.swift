@@ -80,6 +80,7 @@ public final class StudioAppState: ObservableObject {
     public let store: EventAndSessionStore
     public let prefs: StudioPreferencesStore
     public let drive: GoogleDriveClient
+    public let watchlistScanner: SessionWatchlistScanner
     public let camera: CameraEngine
 
     @Published public var hasEnteredEvent: Bool = false
@@ -183,12 +184,32 @@ public final class StudioAppState: ObservableObject {
     @Published public var selectedSessionID: String?
     @Published public var sessionsEventFilterID: String?
 
-    // Google Drive & Sharing preferences
+    // Google Drive Multi-Account & Watchlist Sharing
+    @Published public var driveOAuthClient: DriveOAuthClientConfig = DriveOAuthClientConfig()
+    @Published public var driveAccounts: [DriveAccount] = []
+    @Published public var selectedDriveAccountID: String {
+        didSet { prefs.writeValue(section: "Sharing", key: "DRIVE_ACCOUNT_ID", value: selectedDriveAccountID) }
+    }
     @Published public var driveFolderInput: String {
         didSet { prefs.writeValue(section: "Sharing", key: "DRIVE_FOLDER", value: driveFolderInput) }
     }
     @Published public var driveAutoUpload: Bool {
-        didSet { prefs.writeValue(section: "Sharing", key: "AUTO_UPLOAD", value: driveAutoUpload ? "true" : "false") }
+        didSet {
+            prefs.writeValue(section: "Sharing", key: "AUTO_UPLOAD", value: driveAutoUpload ? "true" : "false")
+            restartWatchlistTimer()
+        }
+    }
+    @Published public var watchIntervalSeconds: Int {
+        didSet {
+            prefs.writeValue(section: "Sharing", key: "WATCH_INTERVAL", value: String(watchIntervalSeconds))
+            restartWatchlistTimer()
+        }
+    }
+    @Published public var uploadOriginalsToRaw: Bool {
+        didSet { prefs.writeValue(section: "Sharing", key: "UPLOAD_RAW", value: uploadOriginalsToRaw ? "true" : "false") }
+    }
+    @Published public var customWatchFolderPath: String {
+        didSet { prefs.writeValue(section: "Sharing", key: "CUSTOM_WATCH_FOLDER", value: customWatchFolderPath) }
     }
     @Published public var driveMakePublic: Bool {
         didSet { prefs.writeValue(section: "Sharing", key: "MAKE_PUBLIC", value: driveMakePublic ? "true" : "false") }
@@ -199,6 +220,15 @@ public final class StudioAppState: ObservableObject {
     @Published public var lastUploadedShareURL: String?
     @Published public var driveUploadStatus: String = ""
     @Published public var isUploadingToDrive: Bool = false
+    @Published public var isSigningInDrive: Bool = false
+    @Published public var watchlistUploadedCount: Int = 0
+    @Published public var watchlistPendingCount: Int = 0
+    @Published public var watchlistLogs: [String] = []
+    private var watchlistTimerTask: Task<Void, Never>?
+
+    public var activeDriveAccount: DriveAccount? {
+        driveAccounts.first(where: { $0.id == selectedDriveAccountID }) ?? driveAccounts.first
+    }
 
     /// Extracts a clean Google Drive folder ID from either a full Drive URL or a raw ID.
     public var resolvedDriveFolderID: String {
@@ -264,6 +294,7 @@ public final class StudioAppState: ObservableObject {
         self.store = EventAndSessionStore(paths: paths)
         self.prefs = StudioPreferencesStore(paths: paths)
         self.drive = GoogleDriveClient(paths: paths)
+        self.watchlistScanner = SessionWatchlistScanner(paths: paths)
         self.camera = CameraEngine()
 
         try? paths.ensureDirectories()
@@ -285,16 +316,175 @@ public final class StudioAppState: ObservableObject {
         self.defaultGuides = prefs.readValue(section: "Operator", key: "DEFAULT_GUIDES", default: "true").lowercased() != "false"
         self.defaultMeasurements = prefs.readValue(section: "Operator", key: "DEFAULT_MEASUREMENTS", default: "true").lowercased() != "false"
 
+        self.selectedDriveAccountID = prefs.readValue(section: "Sharing", key: "DRIVE_ACCOUNT_ID", default: "")
         self.driveFolderInput = prefs.readValue(section: "Sharing", key: "DRIVE_FOLDER", default: "")
         self.driveAutoUpload = prefs.readValue(section: "Sharing", key: "AUTO_UPLOAD", default: "false").lowercased() == "true"
+        self.watchIntervalSeconds = Int(prefs.readValue(section: "Sharing", key: "WATCH_INTERVAL", default: "10")) ?? 10
+        self.uploadOriginalsToRaw = prefs.readValue(section: "Sharing", key: "UPLOAD_RAW", default: "false").lowercased() == "true"
+        self.customWatchFolderPath = prefs.readValue(section: "Sharing", key: "CUSTOM_WATCH_FOLDER", default: "")
         self.driveMakePublic = prefs.readValue(section: "Sharing", key: "MAKE_PUBLIC", default: "true").lowercased() != "false"
         self.qrCaption = prefs.readValue(section: "Sharing", key: "QR_CAPTION", default: "Scan to download your photos")
 
         let savedBackend = prefs.readValue(section: "Camera", key: "BACKEND", default: "auto").lowercased()
         self.cameraBackend = CameraBackendMode(rawValue: savedBackend) ?? .auto
 
+        reloadDriveAccounts()
         reloadLibrary()
         camera.connect(backend: cameraBackend)
+        restartWatchlistTimer()
+    }
+
+    public func reloadDriveAccounts() {
+        driveOAuthClient = drive.loadOAuthClient()
+        driveAccounts = drive.loadAccounts()
+        if selectedDriveAccountID.isEmpty || !driveAccounts.contains(where: { $0.id == selectedDriveAccountID }) {
+            selectedDriveAccountID = driveAccounts.first?.id ?? ""
+        }
+    }
+
+    public func saveDriveOAuthClient(clientID: String, clientSecret: String) {
+        let cfg = DriveOAuthClientConfig(
+            clientID: clientID.trimmingCharacters(in: .whitespacesAndNewlines),
+            clientSecret: clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        do {
+            try drive.saveOAuthClient(cfg)
+            driveOAuthClient = cfg
+            driveUploadStatus = "Saved Google OAuth Client credentials."
+        } catch {
+            driveUploadStatus = error.localizedDescription
+        }
+    }
+
+    public func importDriveOAuthClientJSON(url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            let cfg = try DriveOAuthClientConfig.parse(data: data)
+            try drive.saveOAuthClient(cfg)
+            driveOAuthClient = cfg
+            driveUploadStatus = "Imported OAuth client (\(cfg.clientID.prefix(18))…)."
+        } catch {
+            driveUploadStatus = error.localizedDescription
+        }
+    }
+
+    public func signInNewGoogleAccount() {
+        guard !isSigningInDrive else { return }
+        isSigningInDrive = true
+        driveUploadStatus = "Waiting for Google sign-in in your browser…"
+        let driveClient = drive
+        Task {
+            do {
+                let account = try await driveClient.signInNewAccount()
+                reloadDriveAccounts()
+                selectedDriveAccountID = account.id
+                driveUploadStatus = "Signed in as \(account.email)"
+            } catch {
+                driveUploadStatus = error.localizedDescription
+            }
+            isSigningInDrive = false
+        }
+    }
+
+    public func signOutGoogleAccount(id: String) {
+        _ = try? drive.removeAccount(id: id)
+        reloadDriveAccounts()
+        driveUploadStatus = "Removed Google account."
+    }
+
+    public func restartWatchlistTimer() {
+        watchlistTimerTask?.cancel()
+        watchlistTimerTask = nil
+        guard driveAutoUpload && watchIntervalSeconds > 0 else { return }
+        let interval = max(5, watchIntervalSeconds)
+        watchlistTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+                if Task.isCancelled { break }
+                await self?.runWatchlistScanOnce()
+            }
+        }
+    }
+
+    public func runWatchlistScanOnce() async {
+        guard !isUploadingToDrive else { return }
+        guard let eventID = selectedEventID else { return }
+        let customURL: URL? = customWatchFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil
+            : URL(fileURLWithPath: customWatchFolderPath)
+        let pending = watchlistScanner.pendingCandidates(
+            eventID: eventID,
+            customFolderURL: customURL,
+            includeRawOriginals: uploadOriginalsToRaw
+        )
+        let ledgerCount = watchlistScanner.loadLedger(forEventID: eventID).count
+        watchlistUploadedCount = ledgerCount
+        watchlistPendingCount = pending.count
+
+        guard !pending.isEmpty else { return }
+        guard drive.isConfigured else {
+            driveUploadStatus = "\(pending.count) pending — sign in to Google Drive to upload."
+            return
+        }
+
+        isUploadingToDrive = true
+        let fid = resolvedDriveFolderID
+        let accID = activeDriveAccount?.id
+        let makePub = driveMakePublic
+        let driveClient = drive
+        let scanner = watchlistScanner
+        var ledger = scanner.loadLedger(forEventID: eventID)
+        var rawSubfolderID: String?
+
+        for item in pending {
+            do {
+                var targetFolderID = fid
+                if item.isRawOriginal {
+                    if rawSubfolderID == nil {
+                        let rawFolder = try await driveClient.ensureSubfolder(
+                            named: "raw",
+                            inParentID: fid.isEmpty ? "root" : fid,
+                            accountID: accID
+                        )
+                        rawSubfolderID = rawFolder.id
+                    }
+                    targetFolderID = rawSubfolderID ?? fid
+                }
+                let data = try Data(contentsOf: item.fileURL)
+                driveUploadStatus = "Uploading \(item.uploadFilename)…"
+                let res = try await driveClient.uploadJPEG(
+                    data: data,
+                    filename: item.uploadFilename,
+                    folderID: targetFolderID.isEmpty ? nil : targetFolderID,
+                    makePublic: makePub,
+                    accountID: accID
+                )
+                let size = Int64(data.count)
+                ledger[item.ledgerKey] = WatchlistLedgerEntry(
+                    key: item.ledgerKey,
+                    fileSize: size,
+                    driveFileID: res.fileID,
+                    shareURL: res.shareURL
+                )
+                try? scanner.saveLedger(ledger, forEventID: eventID)
+                if !item.isRawOriginal {
+                    lastUploadedShareURL = res.shareURL
+                }
+                watchlistUploadedCount = ledger.count
+                watchlistPendingCount = max(0, watchlistPendingCount - 1)
+                let prefix = item.isRawOriginal ? "[raw/] " : ""
+                watchlistLogs.insert("\(prefix)Uploaded \(item.uploadFilename)", at: 0)
+                if watchlistLogs.count > 25 { watchlistLogs.removeLast() }
+            } catch {
+                driveUploadStatus = "Upload error: \(error.localizedDescription)"
+                watchlistLogs.insert("Failed \(item.uploadFilename): \(error.localizedDescription)", at: 0)
+                break
+            }
+        }
+        if watchlistPendingCount == 0 {
+            driveUploadStatus = "All \(watchlistUploadedCount) files synced to Google Drive."
+        }
+        isUploadingToDrive = false
     }
 
     public func enterEvent(_ event: EventRecord, openTab: StudioTab = .capture) {
@@ -510,25 +700,14 @@ public final class StudioAppState: ObservableObject {
             if capturedPhotos.count >= needed, let ev = activeEvent,
                let finalImg = CollageRenderer.render(document: editor.document, photos: capturedPhotos, scale: 1.0),
                let collageData = CollageRenderer.jpegData(from: finalImg) {
-                var uploadedURL: String?
-                if driveAutoUpload && drive.isConfigured {
-                    let fname = "\(ev.name)-\(Int(Date().timeIntervalSince1970)).jpg"
-                    let fid = resolvedDriveFolderID
-                    if let res = try? await drive.uploadJPEG(
-                        data: collageData,
-                        filename: fname,
-                        folderID: fid.isEmpty ? nil : fid,
-                        makePublic: driveMakePublic
-                    ) {
-                        uploadedURL = res.shareURL
-                        lastUploadedShareURL = res.shareURL
-                    }
-                }
                 let rawDatas = capturedPhotos.compactMap { CollageRenderer.jpegData(from: $0) }
-                if let saved = try? store.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData, shareURL: uploadedURL) {
+                if let saved = try? store.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData) {
                     statusMessage = "Saved session \(saved.id.prefix(8).uppercased())"
                     refreshEventStats()
                     refreshSessions()
+                    if driveAutoUpload {
+                        await runWatchlistScanOnce()
+                    }
                 }
             }
         }

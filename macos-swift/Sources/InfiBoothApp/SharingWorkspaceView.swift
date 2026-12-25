@@ -1,6 +1,7 @@
 import AppKit
 import InfiBoothCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SharingWorkspaceView: View {
     @EnvironmentObject var state: StudioAppState
@@ -14,6 +15,8 @@ struct SharingWorkspaceView: View {
     @State private var qrMode: QRTargetMode = .eventFolder
     @State private var copiedNotice: Bool = false
     @State private var exportedNotice: String = ""
+    @State private var showOAuthSheet: Bool = false
+    @State private var showFolderBrowser: Bool = false
 
     private var activeShareURL: String? {
         switch qrMode {
@@ -29,47 +32,69 @@ struct SharingWorkspaceView: View {
     var body: some View {
         let p = state.palette
         HSplitView {
-            // Left: Google Drive & Delivery Configuration
+            // Left: Per-App Accounts, Drive Folder Browser, and Watchlist Auto-Uploader
             Form {
-                Section("Google Drive Connection") {
-                    let connected = state.drive.isConfigured
-                    LabeledContent("Status") {
-                        HStack(spacing: 6) {
+                // 1. Multi-Account Google Drive Switcher
+                Section("Google Drive Account (Per-App)") {
+                    if state.driveAccounts.isEmpty {
+                        HStack(spacing: 8) {
                             Circle()
-                                .fill(Color(studioHex: connected ? p.success : p.warning))
+                                .fill(Color(studioHex: p.warning))
                                 .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
-                            Text(connected ? "Connected" : "Not Signed In")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(Color(studioHex: connected ? p.success : p.warning))
+                            Text("No Google account signed in yet.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ForEach(state.driveAccounts) { acc in
+                            let isSelected = state.activeDriveAccount?.id == acc.id
+                            HStack(spacing: 10) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : .secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(acc.displayName)
+                                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                                    Text(acc.email)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    state.signOutGoogleAccount(id: acc.id)
+                                } label: {
+                                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                                }
+                                .studioButton(p, variant: .subtle, compact: true)
+                                .help("Sign out \(acc.email)")
+                            }
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                state.selectedDriveAccountID = acc.id
+                            }
                         }
                     }
 
-                    LabeledContent("Token File") {
-                        Text(state.paths.driveTokensFile.lastPathComponent)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            state.openDataRootFolder()
-                        } label: {
-                            Label("Reveal Credentials Folder", systemImage: "folder")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            oauthActionButtons(p)
                         }
-                        .studioButton(p, variant: .secondary, compact: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            oauthActionButtons(p)
+                        }
                     }
 
-                    if !connected {
-                        Text("To sign in, run `tools/gdrive_auth.py` once so `gdrive_tokens.json` is saved in the data folder. Even without signing in, you can paste any public Google Drive folder link below to display a live Guest QR.")
+                    if !state.driveOAuthClient.isValid {
+                        Text("First time? Click \"OAuth Setup\" to import your Google Cloud Desktop `client_secret.json` (or paste Client ID & Secret) once.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                Section("Google Drive Folder Location") {
+                // 2. Drive Destination Folder
+                Section("Google Drive Destination Folder") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Paste a Google Drive folder URL or Folder ID")
+                        Text("Paste a Drive folder URL / ID, or browse your signed-in Google Drive")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
@@ -82,71 +107,146 @@ struct SharingWorkspaceView: View {
                             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
                     }
 
-                    if !state.resolvedDriveFolderID.isEmpty {
-                        LabeledContent("Detected Folder ID") {
-                            Text(state.resolvedDriveFolderID)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                    HStack(spacing: 8) {
+                        Button {
+                            showFolderBrowser = true
+                        } label: {
+                            Label("Browse Drive Folders", systemImage: "folder.badge.person.crop")
                         }
+                        .studioButton(p, variant: .secondary, compact: true)
+                        .disabled(!state.drive.isConfigured)
 
-                        HStack(spacing: 8) {
-                            if let urlStr = state.resolvedDriveFolderURL, let url = URL(string: urlStr) {
-                                Button {
-                                    NSWorkspace.shared.open(url)
-                                } label: {
-                                    Label("Open in Browser", systemImage: "safari")
-                                }
-                                .studioButton(p, variant: .secondary, compact: true)
-
-                                Button {
-                                    copyToClipboard(urlStr)
-                                } label: {
-                                    Label(copiedNotice ? "Copied" : "Copy Link", systemImage: copiedNotice ? "checkmark" : "doc.on.doc")
-                                }
-                                .studioButton(p, variant: .secondary, compact: true)
+                        if let urlStr = state.resolvedDriveFolderURL, let url = URL(string: urlStr) {
+                            Button {
+                                NSWorkspace.shared.open(url)
+                            } label: {
+                                Label("Open", systemImage: "safari")
                             }
+                            .studioButton(p, variant: .secondary, compact: true)
+
+                            Button {
+                                copyToClipboard(urlStr)
+                            } label: {
+                                Label(copiedNotice ? "Copied" : "Copy", systemImage: copiedNotice ? "checkmark" : "doc.on.doc")
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
                         }
                     }
                 }
 
-                Section("Upload & Guest QR Options") {
-                    Toggle("Auto-upload completed sessions to Drive", isOn: $state.driveAutoUpload)
-                    Toggle("Make uploaded photos public (anyone with link)", isOn: $state.driveMakePublic)
+                // 3. Watchlist Auto-Uploader + Optional raw/ Subfolder
+                Section("Watchlist Auto-Upload") {
+                    Toggle("Watch & Auto-Upload New Exports", isOn: $state.driveAutoUpload)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Guest QR Caption")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("Scan to download your photos", text: $state.qrCaption)
-                            .textFieldStyle(.plain)
-                            .font(.callout)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+                    HStack {
+                        Text("Scan Schedule")
+                        Spacer()
+                        Menu {
+                            Button("On session finish only") { state.watchIntervalSeconds = 0 }
+                            Button("Every 5 seconds + on session finish") { state.watchIntervalSeconds = 5 }
+                            Button("Every 10 seconds + on session finish") { state.watchIntervalSeconds = 10 }
+                            Button("Every 30 seconds + on session finish") { state.watchIntervalSeconds = 30 }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(watchIntervalLabel)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(Color(studioHex: p.text))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .studioMenuChrome(p)
                     }
 
-                    HStack(spacing: 8) {
+                    Toggle("Also upload camera originals to raw/ subfolder", isOn: $state.uploadOriginalsToRaw)
+                    Toggle("Public guest links (anyone with link can view)", isOn: $state.driveMakePublic)
+
+                    // Local watched folder (Event sessions by default, optional custom override)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Watched Local Folder")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !state.customWatchFolderPath.isEmpty {
+                                Button("Reset to Event Sessions") {
+                                    state.customWatchFolderPath = ""
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Text(state.customWatchFolderPath.isEmpty
+                                 ? "Active Event Sessions (\(state.activeEvent?.name ?? "None"))"
+                                 : state.customWatchFolderPath)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            Button("Choose Folder…") {
+                                pickCustomWatchFolder()
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
+                        }
+                    }
+
+                    // Live Watchlist Status & Trigger
+                    HStack(spacing: 10) {
                         Button {
-                            state.uploadLatestSessionToDrive()
+                            Task { await state.runWatchlistScanOnce() }
                         } label: {
                             Label(
-                                state.isUploadingToDrive ? "Uploading…" : "Upload Latest Session Now",
-                                systemImage: "icloud.and.arrow.up"
+                                state.isUploadingToDrive ? "Syncing…" : "Scan & Sync Now",
+                                systemImage: "arrow.triangle.2.circlepath"
                             )
                         }
                         .studioButton(p, variant: .primary, compact: true)
-                        .disabled(state.isUploadingToDrive || !state.drive.isConfigured || state.sessions.isEmpty)
+                        .disabled(state.isUploadingToDrive)
 
-                        if !state.driveUploadStatus.isEmpty {
-                            Text(state.driveUploadStatus)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Uploaded: \(state.watchlistUploadedCount) · Pending: \(state.watchlistPendingCount)")
+                                .font(.caption.weight(.medium).monospacedDigit())
+                            if !state.driveUploadStatus.isEmpty {
+                                Text(state.driveUploadStatus)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
                         }
                     }
+
+                    if !state.watchlistLogs.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(state.watchlistLogs.prefix(5), id: \.self) { line in
+                                Text(line)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+
+                // 4. Guest QR Caption
+                Section("Guest QR Caption") {
+                    TextField("Scan to download your photos", text: $state.qrCaption)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
                 }
             }
             .formStyle(.grouped)
@@ -156,13 +256,52 @@ struct SharingWorkspaceView: View {
 
             // Right: Live Guest QR Preview & Export Station
             qrStationPane(p)
-                .frame(minWidth: 270, idealWidth: 340, maxWidth: 440)
+                .frame(minWidth: 260, idealWidth: 330, maxWidth: 430)
+        }
+        .sheet(isPresented: $showOAuthSheet) {
+            DriveOAuthSetupSheet()
+                .environmentObject(state)
+        }
+        .sheet(isPresented: $showFolderBrowser) {
+            DriveFolderBrowserSheet()
+                .environmentObject(state)
+        }
+    }
+
+    @ViewBuilder
+    private func oauthActionButtons(_ p: StudioPalette) -> some View {
+        Button {
+            if state.driveOAuthClient.isValid {
+                state.signInNewGoogleAccount()
+            } else {
+                showOAuthSheet = true
+            }
+        } label: {
+            Label(
+                state.isSigningInDrive ? "Waiting for Browser…" : "Add Google Account",
+                systemImage: "person.badge.plus"
+            )
+        }
+        .studioButton(p, variant: .primary, compact: true)
+        .disabled(state.isSigningInDrive)
+
+        Button {
+            showOAuthSheet = true
+        } label: {
+            Label("OAuth Setup", systemImage: "key")
+        }
+        .studioButton(p, variant: .secondary, compact: true)
+    }
+
+    private var watchIntervalLabel: String {
+        switch state.watchIntervalSeconds {
+        case 0: return "On session finish only"
+        default: return "Every \(state.watchIntervalSeconds)s + on finish"
         }
     }
 
     private func qrStationPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            // Mode Switcher Header
             HStack(spacing: 3) {
                 ForEach(QRTargetMode.allCases) { mode in
                     let active = qrMode == mode
@@ -199,7 +338,6 @@ struct SharingWorkspaceView: View {
                                 .font(.headline)
                                 .multilineTextAlignment(.center)
 
-                            // High-contrast white quiet zone for reliable phone camera scanning
                             Image(nsImage: qr)
                                 .interpolation(.none)
                                 .resizable()
@@ -265,7 +403,7 @@ struct SharingWorkspaceView: View {
                         ContentUnavailableView {
                             Label("No Drive Link Yet", systemImage: "qrcode")
                         } description: {
-                            Text("Paste a Google Drive folder URL or Folder ID on the left to generate a live scannable QR code for guests.")
+                            Text("Sign in & pick a Drive folder or paste a public Google Drive folder URL on the left to generate a live Guest QR.")
                         }
                         .padding(.vertical, 36)
                     }
@@ -274,6 +412,16 @@ struct SharingWorkspaceView: View {
             }
         }
         .background(Color(studioHex: p.bgPanel))
+    }
+
+    private func pickCustomWatchFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            state.customWatchFolderPath = url.path
+        }
     }
 
     private func copyToClipboard(_ text: String) {
@@ -295,6 +443,204 @@ struct SharingWorkspaceView: View {
         if (try? png.write(to: target, options: .atomic)) != nil {
             exportedNotice = "Saved to PhotoExports/\(target.lastPathComponent)"
             NSWorkspace.shared.activateFileViewerSelecting([target])
+        }
+    }
+}
+
+// MARK: - OAuth Client Setup Sheet
+private struct DriveOAuthSetupSheet: View {
+    @EnvironmentObject var state: StudioAppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var clientID: String = ""
+    @State private var clientSecret: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Import Google Cloud JSON") {
+                    Button {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.json]
+                        if panel.runModal() == .OK, let url = panel.url {
+                            state.importDriveOAuthClientJSON(url: url)
+                            clientID = state.driveOAuthClient.clientID
+                            clientSecret = state.driveOAuthClient.clientSecret
+                        }
+                    } label: {
+                        Label("Import client_secret.json…", systemImage: "doc.badge.plus")
+                    }
+                    Text("Download a Desktop App OAuth client JSON from Google Cloud Console (with Google Drive API enabled) and import it here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Or Enter Manually") {
+                    TextField("Client ID", text: $clientID)
+                        .font(.callout.monospaced())
+                    SecureField("Client Secret", text: $clientSecret)
+                        .font(.callout.monospaced())
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Google OAuth Setup")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save & Sign In") {
+                        state.saveDriveOAuthClient(clientID: clientID, clientSecret: clientSecret)
+                        dismiss()
+                        if state.driveOAuthClient.isValid {
+                            state.signInNewGoogleAccount()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .frame(minWidth: 460, minHeight: 340)
+        .onAppear {
+            clientID = state.driveOAuthClient.clientID
+            clientSecret = state.driveOAuthClient.clientSecret
+        }
+    }
+}
+
+// MARK: - Interactive Google Drive Folder Browser Sheet
+private struct DriveFolderBrowserSheet: View {
+    @EnvironmentObject var state: StudioAppState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var breadcrumb: [DriveFolderItem] = [DriveFolderItem(id: "root", name: "My Drive")]
+    @State private var folders: [DriveFolderItem] = []
+    @State private var loading: Bool = false
+    @State private var errorMsg: String = ""
+    @State private var newFolderName: String = ""
+
+    private var currentFolder: DriveFolderItem {
+        breadcrumb.last ?? DriveFolderItem(id: "root", name: "My Drive")
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                // Breadcrumb bar
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(breadcrumb.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button(item.name) {
+                                breadcrumb = Array(breadcrumb.prefix(idx + 1))
+                                loadCurrent()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.callout.weight(idx == breadcrumb.count - 1 ? .semibold : .regular))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                Divider()
+
+                if loading {
+                    ProgressView("Loading folders…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !errorMsg.isEmpty {
+                    ContentUnavailableView("Could Not Load Folders", systemImage: "exclamationmark.triangle", description: Text(errorMsg))
+                } else if folders.isEmpty {
+                    ContentUnavailableView("No Subfolders Here", systemImage: "folder", description: Text("You can select this folder or create a new subfolder below."))
+                } else {
+                    List(folders) { folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(.secondary)
+                            Text(folder.name)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            breadcrumb.append(folder)
+                            loadCurrent()
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Quick create subfolder
+                HStack(spacing: 8) {
+                    TextField("New folder name (e.g. \(state.activeEvent?.name ?? "Event"))", text: $newFolderName)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Create Folder") {
+                        createSubfolder()
+                    }
+                    .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || loading)
+                }
+                .padding(12)
+            }
+            .navigationTitle("Choose Google Drive Folder")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use \"\(currentFolder.name)\"") {
+                        if currentFolder.id != "root" {
+                            state.driveFolderInput = "https://drive.google.com/drive/folders/\(currentFolder.id)"
+                        }
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(currentFolder.id == "root")
+                }
+            }
+        }
+        .frame(minWidth: 480, minHeight: 420)
+        .onAppear { loadCurrent() }
+    }
+
+    private func loadCurrent() {
+        loading = true
+        errorMsg = ""
+        let parent = currentFolder.id
+        let accID = state.activeDriveAccount?.id
+        let driveClient = state.drive
+        Task {
+            do {
+                folders = try await driveClient.listFolders(parentID: parent, accountID: accID)
+            } catch {
+                errorMsg = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+
+    private func createSubfolder() {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        loading = true
+        let parent = currentFolder.id
+        let accID = state.activeDriveAccount?.id
+        let driveClient = state.drive
+        Task {
+            do {
+                let created = try await driveClient.ensureSubfolder(named: name, inParentID: parent, accountID: accID)
+                newFolderName = ""
+                breadcrumb.append(created)
+                folders = try await driveClient.listFolders(parentID: created.id, accountID: accID)
+            } catch {
+                errorMsg = error.localizedDescription
+            }
+            loading = false
         }
     }
 }

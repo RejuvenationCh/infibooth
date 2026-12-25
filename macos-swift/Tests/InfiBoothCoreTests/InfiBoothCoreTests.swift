@@ -109,4 +109,54 @@ final class InfiBoothCoreTests: XCTestCase {
         let raw = try String(contentsOf: paths.configFile, encoding: .utf8)
         XCTAssertTrue(raw.contains("# keep this comment"))
     }
+
+    func testDriveAccountsAndWatchlistDeduplication() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-drive-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+
+        // OAuth installed client JSON parsing
+        let googleJSON = """
+        {"installed":{"client_id":"12345.apps.googleusercontent.com","client_secret":"secret-xyz"}}
+        """.data(using: .utf8)!
+        let parsed = try DriveOAuthClientConfig.parse(data: googleJSON)
+        XCTAssertEqual(parsed.clientID, "12345.apps.googleusercontent.com")
+        XCTAssertEqual(parsed.clientSecret, "secret-xyz")
+
+        let drive = GoogleDriveClient(paths: paths)
+        try drive.saveOAuthClient(parsed)
+        XCTAssertEqual(drive.loadOAuthClient(), parsed)
+
+        // Multi-account persistence
+        let a1 = DriveAccount(email: "studio@example.com", displayName: "Studio", accessToken: "t1", refreshToken: "r1", expiresAt: Date().addingTimeInterval(3600))
+        let a2 = DriveAccount(email: "client@example.com", displayName: "Client", accessToken: "t2", refreshToken: "r2", expiresAt: Date().addingTimeInterval(3600))
+        _ = try drive.upsertAccount(a1)
+        _ = try drive.upsertAccount(a2)
+        XCTAssertEqual(drive.loadAccounts().count, 2)
+        _ = try drive.removeAccount(id: a1.id)
+        XCTAssertEqual(drive.loadAccounts().count, 1)
+
+        // Watchlist scanner + raw/ routing + ledger deduplication
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "Gala")
+        try store.saveEvent(ev)
+        let dummyJPG = Data(repeating: 0xAB, count: 128)
+        _ = try store.saveCompletedSession(event: ev, captureImages: [dummyJPG, dummyJPG], collageJPEG: dummyJPG)
+
+        let scanner = SessionWatchlistScanner(paths: paths)
+        let finalsOnly = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false)
+        XCTAssertEqual(finalsOnly.count, 1)
+        XCTAssertFalse(finalsOnly[0].isRawOriginal)
+
+        let withRaw = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true)
+        XCTAssertEqual(withRaw.count, 3)
+        XCTAssertEqual(withRaw.filter(\.isRawOriginal).count, 2)
+
+        // Mark first item uploaded in ledger -> should be skipped on next scan
+        let entry = WatchlistLedgerEntry(key: finalsOnly[0].ledgerKey, fileSize: 128, driveFileID: "fid1", shareURL: "https://drive.google.com/file/d/fid1/view")
+        try scanner.saveLedger([entry.key: entry], forEventID: ev.id)
+        XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false).count, 0)
+        XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true).count, 2)
+    }
 }
