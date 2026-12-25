@@ -12,7 +12,10 @@ import re
 
 from libs import app_paths
 
-THEMES = ('light', 'dark', 'obsidian', 'midnight', 'espresso', 'daylight')
+THEMES = (
+    'studio_stone', 'archival_print', 'darkroom_olive', 'smoked_graphite',
+    'light', 'dark', 'obsidian', 'midnight', 'espresso', 'daylight',
+)
 _HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
@@ -103,8 +106,8 @@ def theme():
     override = os.environ.get('INFIBOOTH_THEME', '').strip().lower()
     if override in THEMES:
         return override
-    value = _get('Operator', 'THEME', 'dark').strip().lower()
-    return value if value in THEMES else 'dark'
+    value = _get('Operator', 'THEME', 'studio_stone').strip().lower()
+    return value if value in THEMES else 'studio_stone'
 
 
 def set_theme(value):

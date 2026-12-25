@@ -83,13 +83,13 @@ class WorkspaceLayoutStore:
 
 
 class _DockGrip(BoxLayout):
-    """Compact Premiere-style panel title bar that initiates drag-to-swap."""
+    """Quiet Premiere-style panel tab bar that initiates drag-to-swap."""
 
     def __init__(self, panel: 'DockPanel', title: str, **kwargs):
         kwargs.setdefault('orientation', 'horizontal')
         kwargs.setdefault('size_hint', (1, None))
-        kwargs.setdefault('height', dp(26))
-        kwargs.setdefault('padding', (dp(10), 0, dp(10), 0))
+        kwargs.setdefault('height', dp(28))
+        kwargs.setdefault('padding', (dp(12), 0, dp(12), 0))
         kwargs.setdefault('spacing', dp(6))
         super().__init__(**kwargs)
         self._panel = panel
@@ -101,27 +101,13 @@ class _DockGrip(BoxLayout):
             self._rule = Rectangle(pos=self.pos, size=(self.width, dp(1)))
         self.bind(pos=self._sync, size=self._sync)
 
-        grip = Label(
-            text='::', size_hint=(None, 1), width=dp(16),
-            color=ui_v2.TEXT_3, font_name=ui_v2.FONT_MONO_STRONG,
-            font_size=ui_v2.fs(11), halign='left', valign='middle')
-        grip.bind(size=grip.setter('text_size'))
-        self.add_widget(grip)
-
         self.title_label = Label(
             text=str(title), size_hint=(1, 1),
-            color=ui_v2.TEXT_2, font_name=ui_v2.FONT_STRONG,
+            color=ui_v2.TEXT, font_name=ui_v2.FONT_STRONG,
             font_size=ui_v2.fs(11.5), halign='left', valign='middle',
             shorten=True, shorten_from='right')
         self.title_label.bind(size=self.title_label.setter('text_size'))
         self.add_widget(self.title_label)
-
-        hint = Label(
-            text='Drag to reorder', size_hint=(None, 1), width=dp(96),
-            color=ui_v2.TEXT_3, font_name=ui_v2.FONT_BODY,
-            font_size=ui_v2.fs(10), halign='right', valign='middle')
-        hint.bind(size=hint.setter('text_size'))
-        self.add_widget(hint)
 
     def _sync(self, *_args):
         self._bg.pos = self.pos
@@ -343,89 +329,122 @@ class DockWorkspace(BoxLayout):
             self.swap_panels(source.panel_id, target.panel_id)
 
 
+class _AccentDot(Widget):
+    """Clean circular accent color swatch (no noisy rainbow text bars)."""
+
+    def __init__(self, hex_val: str, on_pick, active: bool = False, **kwargs):
+        kwargs.setdefault('size_hint', (None, None))
+        kwargs.setdefault('size', (dp(26), dp(26)))
+        super().__init__(**kwargs)
+        self.hex_val = hex_val
+        self._on_pick = on_pick
+        self._active = active
+        from kivy.graphics import Ellipse
+        with self.canvas:
+            self._ring_color = Color(*(ui_v2.TEXT if active else ui_v2.BORDER_STRONG))
+            self._ring = Line(circle=(self.center_x, self.center_y, dp(11)), width=1.6)
+            self._dot_color = Color(*ui_v2.hex_rgba(hex_val))
+            self._dot = Ellipse(pos=(self.x + dp(4), self.y + dp(4)), size=(dp(18), dp(18)))
+        self.bind(pos=self._sync, size=self._sync)
+
+    def _sync(self, *_args):
+        self._ring.circle = (self.center_x, self.center_y, dp(11))
+        self._dot.pos = (self.center_x - dp(9), self.center_y - dp(9))
+        self._dot.size = (dp(18), dp(18))
+
+    def set_active(self, active: bool):
+        self._active = active
+        self._ring_color.rgba = ui_v2.TEXT if active else ui_v2.BORDER_STRONG
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            self._on_pick(self.hex_val)
+            return True
+        return super().on_touch_down(touch)
+
+
 class StudioCustomizeModal(ModalView):
-    """In-app appearance & Premiere workspace preset customizer (Esc to close)."""
+    """Frosted desktop appearance & workspace layout popover (Esc to close)."""
 
     def __init__(self, *, on_apply=None, on_preset=None, **kwargs):
-        super().__init__(size_hint=(None, None), size=(dp(480), dp(430)),
-                         auto_dismiss=True, background='', background_color=(0, 0, 0, 0), **kwargs)
+        super().__init__(size_hint=(None, None), size=(dp(440), dp(410)),
+                         auto_dismiss=True, background='', background_color=(0, 0, 0, 0.24), **kwargs)
         self._on_apply = on_apply
         self._on_preset = on_preset
         self._selected_theme = ui_v2.THEME
         self._selected_accent = display_settings.accent()
 
-        card = BoxLayout(orientation='vertical', padding=dp(20), spacing=dp(14))
+        card = BoxLayout(orientation='vertical', padding=dp(18), spacing=dp(12))
         with card.canvas.before:
-            Color(*ui_v2.BG_PANEL)
-            self._bg = RoundedRectangle(pos=card.pos, size=card.size, radius=[dp(10)])
-            Color(*ui_v2.BORDER_STRONG)
-            self._edge = Line(rounded_rectangle=(card.x, card.y, card.width, card.height, dp(10)), width=1.2)
+            Color(*ui_v2.BG_PANEL[:3], 0.94)
+            self._bg = RoundedRectangle(pos=card.pos, size=card.size, radius=[dp(12)])
+            rim = (1, 1, 1, 0.55) if not ui_v2.IS_DARK else (1, 1, 1, 0.16)
+            Color(*rim)
+            self._edge = Line(rounded_rectangle=(card.x, card.y, card.width, card.height, dp(12)), width=1.1)
         card.bind(pos=self._sync, size=self._sync)
         self._card = card
 
         head = BoxLayout(size_hint=(1, None), height=dp(28))
-        head.add_widget(ui_v2.label('Customize Studio', font=ui_v2.FONT_STRONG, size=16, color=ui_v2.TEXT))
-        close_btn = ui_v2.PaperButton('Close', size_hint=(None, None), size=(dp(64), dp(28)),
-                                      line=ui_v2.BORDER, color=ui_v2.TEXT_2, font_size=12)
+        head.add_widget(ui_v2.label('Appearance & Workspace', font=ui_v2.FONT_STRONG, size=15, color=ui_v2.TEXT))
+        close_btn = ui_v2.PaperButton('Close', size_hint=(None, None), size=(dp(60), dp(26)),
+                                      fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT, color=ui_v2.TEXT_2, font_size=11.5)
         close_btn.bind(on_release=lambda *_: self.dismiss())
         head.add_widget(close_btn)
         card.add_widget(head)
 
-        card.add_widget(ui_v2.label('Theme', font=ui_v2.FONT_STRONG, size=12.5, color=ui_v2.TEXT_2, height=20))
-        theme_grid = GridLayout(cols=2, size_hint=(1, None), height=dp(76), spacing=dp(8))
+        card.add_widget(ui_v2.label('Palette', font=ui_v2.FONT_STRONG, size=12, color=ui_v2.TEXT_2, height=18))
+        theme_grid = GridLayout(cols=2, size_hint=(1, None), height=dp(74), spacing=dp(8))
         self._theme_buttons = {}
         for key, spec in ui_v2.THEME_PRESETS.items():
             btn = ui_v2.PaperButton(
-                spec['label'], size_hint=(1, None), height=dp(34),
-                fill=ui_v2.BG_RAISED, line=ui_v2.BORDER_STRONG,
+                spec['label'], size_hint=(1, None), height=dp(33),
+                fill=ui_v2.BG_RAISED, line=ui_v2.BORDER,
                 color=ui_v2.TEXT, font_size=12, active=(key == self._selected_theme))
             btn.bind(on_release=lambda _b, k=key: self._pick_theme(k))
             self._theme_buttons[key] = btn
             theme_grid.add_widget(btn)
         card.add_widget(theme_grid)
 
-        card.add_widget(ui_v2.label('Accent color', font=ui_v2.FONT_STRONG, size=12.5, color=ui_v2.TEXT_2, height=20))
-        swatch_row = BoxLayout(size_hint=(1, None), height=dp(32), spacing=dp(6))
-        for label_text, hex_val in ui_v2.ACCENT_SWATCHES:
-            sw = ui_v2.PaperButton(
-                label_text, size_hint=(1, 1),
-                fill=ui_v2.hex_rgba(hex_val), line=ui_v2.BORDER,
-                color=ui_v2.hex_rgba('#121316'), font_size=11)
-            sw.bind(on_release=lambda _b, hv=hex_val: self._pick_accent(hv))
-            swatch_row.add_widget(sw)
+        card.add_widget(ui_v2.label('Focal accent', font=ui_v2.FONT_STRONG, size=12, color=ui_v2.TEXT_2, height=18))
+        swatch_row = BoxLayout(size_hint=(1, None), height=dp(30), spacing=dp(10))
+        self._accent_dots = {}
+        for _label_text, hex_val in ui_v2.ACCENT_SWATCHES:
+            dot = _AccentDot(hex_val, self._pick_accent, active=(self._selected_accent.upper() == hex_val.upper()))
+            self._accent_dots[hex_val.upper()] = dot
+            swatch_row.add_widget(dot)
+        swatch_row.add_widget(Widget(size_hint=(1, 1)))
         card.add_widget(swatch_row)
 
         custom_row = BoxLayout(size_hint=(1, None), height=dp(34), spacing=dp(8))
         self.accent_input = TextInput(text=self._selected_accent or '', multiline=False,
-                                      hint_text='#E5A93B (leave blank for theme default)')
+                                      hint_text='#D9462F (blank = palette default)')
         ui_v2.style_input(self.accent_input, height=34, font_size=12)
         custom_row.add_widget(self.accent_input)
-        apply_btn = ui_v2.PaperButton('Apply theme', size_hint=(None, None), size=(dp(116), dp(34)),
+        apply_btn = ui_v2.PaperButton('Apply', size_hint=(None, None), size=(dp(92), dp(34)),
                                       fill=ui_v2.ACCENT, line=ui_v2.ACCENT,
-                                      color=ui_v2.BG_APP, font_size=12.5)
+                                      color=ui_v2.INK, font_size=12.5)
         apply_btn.bind(on_release=self._apply_appearance)
         custom_row.add_widget(apply_btn)
         card.add_widget(custom_row)
 
         card.add_widget(ui_v2.rule())
-        card.add_widget(ui_v2.label('Workspace layout (or drag any panel :: grip / resize splitter)',
-                                    font=ui_v2.FONT_STRONG, size=12, color=ui_v2.TEXT_2, height=22))
-        preset_row = BoxLayout(size_hint=(1, None), height=dp(34), spacing=dp(8))
-        for preset_key, title in (('standard', 'Standard'), ('swapped', 'Swapped'), ('focus', 'Wide Stage')):
+        card.add_widget(ui_v2.label('Workspace layout', font=ui_v2.FONT_STRONG, size=12, color=ui_v2.TEXT_2, height=18))
+        preset_row = BoxLayout(size_hint=(1, None), height=dp(32), spacing=dp(8))
+        for preset_key, title in (('standard', 'Default'), ('swapped', 'Swapped'), ('focus', 'Wide Stage')):
             pbtn = ui_v2.PaperButton(title, size_hint=(1, 1), fill=ui_v2.BG_RAISED,
-                                     line=ui_v2.BORDER_STRONG, color=ui_v2.TEXT, font_size=12)
+                                     line=ui_v2.TRANSPARENT, color=ui_v2.TEXT, font_size=12)
             pbtn.bind(on_release=lambda _b, pk=preset_key: self._trigger_preset(pk))
             preset_row.add_widget(pbtn)
         card.add_widget(preset_row)
 
-        self.feedback = ui_v2.label('', size=11.5, color=ui_v2.TEXT_3, height=20)
+        self.feedback = ui_v2.label('', size=11.5, color=ui_v2.TEXT_3, height=18)
         card.add_widget(self.feedback)
         self.add_widget(card)
 
     def _sync(self, *_args):
         self._bg.pos = self._card.pos
         self._bg.size = self._card.size
-        self._edge.rounded_rectangle = (self._card.x, self._card.y, self._card.width, self._card.height, dp(10))
+        self._edge.rounded_rectangle = (self._card.x, self._card.y, self._card.width, self._card.height, dp(12))
 
     def _pick_theme(self, key):
         self._selected_theme = key
@@ -435,6 +454,8 @@ class StudioCustomizeModal(ModalView):
     def _pick_accent(self, hex_val):
         self._selected_accent = hex_val
         self.accent_input.text = hex_val
+        for hv, dot in self._accent_dots.items():
+            dot.set_active(hv == hex_val.upper())
 
     def _apply_appearance(self, *_args):
         accent_val = (self.accent_input.text or '').strip()

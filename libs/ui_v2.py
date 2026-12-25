@@ -28,108 +28,115 @@ def hex_rgba(value, alpha=1.0):
 
 
 THEME_PRESETS = {
-    'obsidian': {
-        'label': 'Obsidian (Pro Studio)',
-        'dark': True,
-        'BG_CANVAS': '#0d0e11',
-        'BG_APP': '#121316',
-        'BG_CHROME': '#16181c',
-        'BG_PANEL': '#1b1d22',
-        'BG_RAISED': '#24272e',
-        'BORDER': '#2a2e38',
-        'BORDER_STRONG': '#5c6375',
-        'TEXT': '#f4f5f7',
-        'TEXT_2': '#a9b0be',
-        'TEXT_3': '#8890a0',
-        'ACCENT': '#e5a93b',
-        'ACCENT_HOVER': '#f0bc59',
-        'SELECTED': '#2b2619',
-        'SUCCESS': '#4cc38a',
-        'WARNING': '#e5a93b',
-        'ERROR': '#f28482',
-        'FOCUS': '#e5a93b',
-    },
-    'midnight': {
-        'label': 'Midnight (macOS Pro)',
-        'dark': True,
-        'BG_CANVAS': '#0b0d12',
-        'BG_APP': '#12151d',
-        'BG_CHROME': '#161a24',
-        'BG_PANEL': '#1c212e',
-        'BG_RAISED': '#252c3d',
-        'BORDER': '#2d3548',
-        'BORDER_STRONG': '#5e6880',
-        'TEXT': '#f2f4f8',
-        'TEXT_2': '#a7b0c2',
-        'TEXT_3': '#8893a8',
-        'ACCENT': '#7aa2f7',
-        'ACCENT_HOVER': '#99b8ff',
-        'SELECTED': '#25314d',
-        'SUCCESS': '#56c795',
-        'WARNING': '#e7b35f',
-        'ERROR': '#f28b86',
-        'FOCUS': '#7aa2f7',
-    },
-    'espresso': {
-        'label': 'Espresso (Warm Studio)',
-        'dark': True,
-        'BG_CANVAS': '#0f0d0c',
-        'BG_APP': '#161311',
-        'BG_CHROME': '#1c1815',
-        'BG_PANEL': '#231e1b',
-        'BG_RAISED': '#2d2723',
-        'BORDER': '#38302b',
-        'BORDER_STRONG': '#6d625a',
-        'TEXT': '#f5f1ec',
-        'TEXT_2': '#b8afa6',
-        'TEXT_3': '#998f86',
-        'ACCENT': '#e07a5f',
-        'ACCENT_HOVER': '#eb927a',
-        'SELECTED': '#35241e',
-        'SUCCESS': '#65c493',
-        'WARNING': '#e7b35f',
-        'ERROR': '#f28b86',
-        'FOCUS': '#e07a5f',
-    },
-    'daylight': {
-        'label': 'Daylight (Bright Venue)',
+    'studio_stone': {
+        'label': 'Studio Stone',
         'dark': False,
-        'BG_CANVAS': '#e2e0da',
-        'BG_APP': '#efede8',
-        'BG_CHROME': '#e6e4de',
-        'BG_PANEL': '#faf9f6',
-        'BG_RAISED': '#f0eee9',
-        'BORDER': '#d0cdc5',
-        'BORDER_STRONG': '#736f66',
-        'TEXT': '#181a1f',
-        'TEXT_2': '#4b4f58',
-        'TEXT_3': '#666a73',
-        'ACCENT': '#b45309',
-        'ACCENT_HOVER': '#92400e',
-        'SELECTED': '#f5e6d3',
-        'SUCCESS': '#1e6f43',
+        'BG_CANVAS': '#d6d9df',
+        'BG_APP': '#dce0e6',
+        'BG_CHROME': '#e4e6eb',
+        'BG_PANEL': '#eef0f3',
+        'BG_RAISED': '#dfe2e8',
+        'BORDER': '#cfd4dd',
+        'BORDER_STRONG': '#697282',
+        'TEXT': '#181b21',
+        'TEXT_2': '#4b5260',
+        'TEXT_3': '#656e7f',
+        'ACCENT': '#d9462f',
+        'ACCENT_HOVER': '#c03923',
+        'SELECTED': '#d3d7e0',
+        'SUCCESS': '#1f7a4c',
         'WARNING': '#9a5a12',
-        'ERROR': '#a82820',
-        'FOCUS': '#b45309',
+        'ERROR': '#a8291f',
+        'FOCUS': '#d9462f',
+    },
+    'archival_print': {
+        'label': 'Archival Print',
+        'dark': False,
+        'BG_CANVAS': '#dfd9c8',
+        'BG_APP': '#e5dfd0',
+        'BG_CHROME': '#e9e4d6',
+        'BG_PANEL': '#f1ede2',
+        'BG_RAISED': '#e3decb',
+        'BORDER': '#d2cab6',
+        'BORDER_STRONG': '#6d6553',
+        'TEXT': '#1c2c5c',
+        'TEXT_2': '#485478',
+        'TEXT_3': '#6c748f',
+        'ACCENT': '#d9433b',
+        'ACCENT_HOVER': '#bf342d',
+        'SELECTED': '#d7d0ba',
+        'SUCCESS': '#1f7a4c',
+        'WARNING': '#9a5a12',
+        'ERROR': '#a32620',
+        'FOCUS': '#d9433b',
+    },
+    'darkroom_olive': {
+        'label': 'Darkroom Olive',
+        'dark': True,
+        'BG_CANVAS': '#141614',
+        'BG_APP': '#171a17',
+        'BG_CHROME': '#1b1e1b',
+        'BG_PANEL': '#222622',
+        'BG_RAISED': '#2b302b',
+        'BORDER': '#333a33',
+        'BORDER_STRONG': '#6b786b',
+        'TEXT': '#ebe7dd',
+        'TEXT_2': '#b2b3a8',
+        'TEXT_3': '#8a8d82',
+        'ACCENT': '#b8d84e',
+        'ACCENT_HOVER': '#c6e363',
+        'SELECTED': '#353b35',
+        'SUCCESS': '#58c484',
+        'WARNING': '#d8b24e',
+        'ERROR': '#f28b86',
+        'FOCUS': '#b8d84e',
+    },
+    'smoked_graphite': {
+        'label': 'Smoked Graphite',
+        'dark': True,
+        'BG_CANVAS': '#161517',
+        'BG_APP': '#1a191c',
+        'BG_CHROME': '#1e1d20',
+        'BG_PANEL': '#262529',
+        'BG_RAISED': '#302f34',
+        'BORDER': '#38373e',
+        'BORDER_STRONG': '#72707d',
+        'TEXT': '#f0ede8',
+        'TEXT_2': '#b5b0aa',
+        'TEXT_3': '#8f8a85',
+        'ACCENT': '#e06d4c',
+        'ACCENT_HOVER': '#ea7e5f',
+        'SELECTED': '#3b3a40',
+        'SUCCESS': '#58c484',
+        'WARNING': '#e0b05c',
+        'ERROR': '#f28b86',
+        'FOCUS': '#e06d4c',
     },
 }
 
 ACCENT_SWATCHES = (
-    ('Amber', '#E5A93B'),
-    ('Cobalt', '#7AA2F7'),
-    ('Coral', '#E07A5F'),
-    ('Emerald', '#4CC38A'),
-    ('Cyan', '#38BDF8'),
-    ('Rose', '#F472B6'),
+    ('Vermilion', '#D9462F'),
+    ('Forest', '#1F7A4C'),
+    ('Ultramarine', '#1C2C5C'),
+    ('Chartreuse', '#B8D84E'),
+    ('Terracotta', '#E06D4C'),
+    ('Ink', '#181B21'),
 )
 
-_THEME_ALIASES = {'dark': 'obsidian', 'light': 'daylight'}
+_THEME_ALIASES = {
+    'light': 'studio_stone',
+    'daylight': 'studio_stone',
+    'dark': 'smoked_graphite',
+    'obsidian': 'smoked_graphite',
+    'midnight': 'darkroom_olive',
+    'espresso': 'smoked_graphite',
+}
 
 
 def _canonical_theme(name):
-    raw = str(name or 'obsidian').strip().lower()
+    raw = str(name or 'studio_stone').strip().lower()
     raw = _THEME_ALIASES.get(raw, raw)
-    return raw if raw in THEME_PRESETS else 'obsidian'
+    return raw if raw in THEME_PRESETS else 'studio_stone'
 
 
 def apply_theme(name=None, accent=None):
@@ -312,8 +319,9 @@ class PaperButton(ButtonBehavior, Label):
 
     def __init__(self, text='', *, fill=TRANSPARENT, line=TRANSPARENT, color=INK,
                  font=FONT_DISPLAY_STRONG, font_size=13.5, active=False, **kwargs):
-        if IS_DARK and tuple(fill) == tuple(RED) and tuple(color) == tuple(INK):
-            color = BG_APP
+        if fill[3] >= 0.8 and tuple(fill) == tuple(RED) and tuple(color) == tuple(INK):
+            lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+            color = hex_rgba('#141614') if lum >= 0.56 else hex_rgba('#faf9f7')
         kwargs.setdefault('halign', 'center')
         kwargs.setdefault('valign', 'middle')
         kwargs.setdefault('font_name', font)
@@ -326,9 +334,9 @@ class PaperButton(ButtonBehavior, Label):
         self._hover_bound = False
         with self.canvas.before:
             self._fill_color = Color(*self.fill_color)
-            self._fill = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(8)])
+            self._fill = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(6)])
             self._line_color = Color(*self.line_color)
-            self._line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(8)),
+            self._line = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(6)),
                               width=1)
         with self.canvas.after:
             self._active_color = Color(*(self.active_color if self.active
@@ -378,7 +386,7 @@ class PaperButton(ButtonBehavior, Label):
             fill = base_fill
         self._fill_color.rgba = fill if not self.disabled else (
             *base_fill[:3], base_fill[3] * 0.6)
-        self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(8))
+        self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(6))
         line = BORDER_STRONG if (self.hovered and not self.disabled and self.line_color[3] > 0) else self.line_color
         self._line_color.rgba = line if not self.disabled else (
             *self.line_color[:3], self.line_color[3] * 0.6)
@@ -489,16 +497,16 @@ def style_input(field, *, height=34, font_size=12.5):
     if not getattr(field, '_v2_input_bg', None):
         with field.canvas.before:
             fill_color = Color(*PAPER_3)
-            rect = RoundedRectangle(pos=field.pos, size=field.size, radius=[dp(8)])
+            rect = RoundedRectangle(pos=field.pos, size=field.size, radius=[dp(6)])
             edge_color = Color(*RULE)
-            edge = Line(rounded_rectangle=(field.x, field.y, field.width, field.height, dp(8)),
+            edge = Line(rounded_rectangle=(field.x, field.y, field.width, field.height, dp(6)),
                         width=1)
         field._v2_input_bg = (fill_color, rect, edge_color, edge)
 
         def sync(*_args):
             rect.pos = field.pos
             rect.size = field.size
-            edge.rounded_rectangle = (field.x, field.y, field.width, field.height, dp(8))
+            edge.rounded_rectangle = (field.x, field.y, field.width, field.height, dp(6))
             fill_color.rgba = PAPER_4 if field.disabled else PAPER_3
             edge_color.rgba = FOCUS if field.focus else RULE
         field.bind(pos=sync, size=sync, focus=sync, disabled=sync)

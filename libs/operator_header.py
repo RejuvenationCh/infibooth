@@ -55,17 +55,18 @@ class OperatorHeader(BoxLayout):
             self._rule = Rectangle(pos=self.pos, size=(self.width, dp(1)))
         self.bind(pos=self._sync_rule, size=self._sync_rule)
 
-        brand = FloatLayout(size_hint=(None, None), width=dp(168),
+        brand = FloatLayout(size_hint=(None, None), width=dp(120),
                             height=dp(32), pos_hint={'center_y': 0.5})
         self.brand_box = brand
+        # Keep brand_mark attribute for test compatibility without decorative accent square.
         self.brand_mark = ui_v2.Panel(
-            fill=ui_v2.RED, line=ui_v2.RED, size_hint=(None, None),
-            size=(dp(9), dp(9)), pos_hint={'x': 0, 'center_y': 0.5})
+            fill=ui_v2.TRANSPARENT, line=ui_v2.TRANSPARENT, size_hint=(None, None),
+            size=(0, 0), pos_hint={'x': 0, 'center_y': 0.5})
         brand.add_widget(self.brand_mark)
         brand.add_widget(Label(
-            text='InfiBooth', size_hint=(None, None), size=(dp(110), dp(34)),
-            pos_hint={'x': 0.12, 'center_y': 0.5}, color=ui_v2.INK,
-            font_name=ui_v2.FONT_DISPLAY_BOLD, font_size=ui_v2.fs(18),
+            text='InfiBooth', size_hint=(None, None), size=(dp(116), dp(34)),
+            pos_hint={'x': 0, 'center_y': 0.5}, color=ui_v2.INK,
+            font_name=ui_v2.FONT_DISPLAY_BOLD, font_size=ui_v2.fs(17),
             halign='left', valign='middle', shorten=True, max_lines=1))
         self.add_widget(brand)
 
@@ -81,18 +82,18 @@ class OperatorHeader(BoxLayout):
         self.add_widget(nav)
         self.add_widget(Widget(size_hint=(1, 1)))
 
-        camera_box = BoxLayout(size_hint=(None, None), width=dp(220),
+        camera_box = BoxLayout(size_hint=(None, None), width=dp(210),
                                height=dp(30), spacing=dp(7),
                                padding=(dp(10), 0, dp(10), 0),
                                pos_hint={'center_y': 0.5})
         with camera_box.canvas.before:
-            self._camera_pill_bg_color = Color(*ui_v2.BG_PANEL)
+            self._camera_pill_bg_color = Color(*ui_v2.BG_RAISED)
             self._camera_pill_rect = RoundedRectangle(
-                pos=camera_box.pos, size=camera_box.size, radius=[dp(15)])
+                pos=camera_box.pos, size=camera_box.size, radius=[dp(7)])
             self._camera_pill_border_color = Color(*ui_v2.BORDER)
             self._camera_pill_line = Line(
                 rounded_rectangle=(camera_box.x, camera_box.y,
-                                   camera_box.width, camera_box.height, dp(15)),
+                                   camera_box.width, camera_box.height, dp(7)),
                 width=1)
         camera_box.bind(pos=self._sync_camera_pill, size=self._sync_camera_pill)
         camera_box.bind(on_touch_down=self._on_camera_pill_touch)
@@ -130,7 +131,7 @@ class OperatorHeader(BoxLayout):
 
         self.customize_button = ui_v2.PaperButton(
             'Customize', size_hint=(None, None), size=(dp(92), dp(32)),
-            fill=ui_v2.BG_PANEL, line=ui_v2.RULE_STRONG,
+            fill=ui_v2.BG_RAISED, line=ui_v2.TRANSPARENT,
             color=ui_v2.INK, font=ui_v2.FONT_BODY, font_size=12)
         self.customize_button.bind(on_release=self._customize)
         self.customize_button.pos_hint = {'center_y': 0.5}
@@ -158,7 +159,7 @@ class OperatorHeader(BoxLayout):
         self._rule.size = (self.width, dp(1))
 
     def _sync_camera_pill(self, inst, *_args):
-        radius = min(dp(15), inst.height / 2.0)
+        radius = dp(7)
         self._camera_pill_rect.pos = inst.pos
         self._camera_pill_rect.size = inst.size
         self._camera_pill_rect.radius = [radius]

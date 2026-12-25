@@ -63,19 +63,19 @@ from libs.layout_editor_model import (
 EDITOR_COLOR = ui_v2.PAPER
 PANEL_COLOR = ui_v2.PAPER_2
 PANEL_ALT_COLOR = ui_v2.PAPER_3
-CANVAS_COLOR = ui_v2.BG_CANVAS if ui_v2.IS_DARK else ui_v2.hex_rgba('#d8d0c0')
+CANVAS_COLOR = ui_v2.BG_CANVAS
 TEXT_COLOR = ui_v2.INK
 MUTED_COLOR = ui_v2.INK_2
 FAINT_COLOR = ui_v2.INK_3
 RULE_COLOR = ui_v2.RULE
 RULE_STRONG_COLOR = ui_v2.RULE_STRONG
-DIALOG_BG_COLOR = ui_v2.hex_rgba('#f4efe3')
-DIALOG_TEXT_COLOR = ui_v2.hex_rgba('#1a1814')
-DIALOG_MUTED_COLOR = ui_v2.hex_rgba('#5c5548')
-DIALOG_RULE_COLOR = ui_v2.hex_rgba('#a99d88')
-SELECTED_FILL = ui_v2.SELECTED if ui_v2.IS_DARK else ui_v2.hex_rgba('#f1ded7')
-ACCENT_COLOR = ui_v2.ACCENT if ui_v2.IS_DARK else '#c23c22'
-ERROR_COLOR = ui_v2.ERROR if ui_v2.IS_DARK else '#8e2a17'
+DIALOG_BG_COLOR = ui_v2.PAPER_2
+DIALOG_TEXT_COLOR = ui_v2.INK
+DIALOG_MUTED_COLOR = ui_v2.INK_2
+DIALOG_RULE_COLOR = ui_v2.RULE_STRONG
+SELECTED_FILL = ui_v2.SELECTED
+ACCENT_COLOR = ui_v2.ACCENT
+ERROR_COLOR = ui_v2.ERROR
 MONITOR_COLOR = ui_v2.MONITOR
 HANDLE_SIZE = dp(9)
 HANDLE_HIT = dp(16)
@@ -1776,7 +1776,8 @@ class LayoutEditorScreen(screens.ColorScreen):
             padding=0, spacing=0)
         self.global_header = OperatorHeader(
             self.app, active='frames', on_navigate=self._navigate,
-            on_photos=getattr(self.app, 'open_photo_folder', None))
+            on_photos=getattr(self.app, 'open_photo_folder', None),
+            on_customize=self._open_customize)
         self.root_layout.add_widget(self.global_header)
         self.root_layout.add_widget(self._editor_root)
         self._editor_root.remove_widget(self.status_label)
@@ -1833,11 +1834,44 @@ class LayoutEditorScreen(screens.ColorScreen):
         self.toolbar_primary = self.save_use_button
         self.root_layout.add_widget(self.pagebar)
 
+    def _open_customize(self, *_args):
+        from libs.workspace_dock import StudioCustomizeModal
+        StudioCustomizeModal(
+            on_apply=lambda *_a: setattr(self, 'background_color', ui_v2.PAPER),
+        ).open()
+
+    def _build_tool_rail(self):
+        rail = BoxLayout(orientation='vertical', size_hint=(None, 1),
+                         width=dp(44), spacing=dp(4),
+                         padding=(dp(5), dp(8), dp(5), dp(8)))
+        self._panel_background(rail, ui_v2.PAPER_4)
+        tools = (
+            ('Ph+', self.on_add_photo),
+            ('Art', self.on_import_frame),
+            ('Txt', self.on_add_text),
+            ('Crp', self.on_toggle_crop_mode),
+            ('Snp', self.on_toggle_snap),
+            ('Grd', self.on_toggle_grid),
+            ('Z+', self.on_zoom_in),
+            ('Z-', self.on_zoom_out),
+        )
+        for label_text, callback in tools:
+            btn = _make_button(
+                label_text, callback, width=dp(34), height=dp(32),
+                font_size=sp(11), font=ui_v2.FONT_MONO_STRONG,
+                fill=ui_v2.PAPER_3, line=ui_v2.TRANSPARENT,
+                text_color=TEXT_COLOR)
+            rail.add_widget(btn)
+        rail.add_widget(Widget(size_hint=(1, 1)))
+        return rail
+
     def _build_body(self):
         # Panes butt against hairline rules like printed proofing panels; no
         # floating rounded cards and no wasted gutter.
         self.body = BoxLayout(orientation='horizontal', size_hint=(1, 1),
                               spacing=0)
+        self.tool_rail = self._build_tool_rail()
+        self.body.add_widget(self.tool_rail)
         self.left_pane = self._build_left_pane()
         self.body.add_widget(self.left_pane)
         self.canvas_pane = self._build_canvas_pane()

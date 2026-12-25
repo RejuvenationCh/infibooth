@@ -32,12 +32,12 @@ def test_display_settings_supports_studio_themes_and_custom_accent(monkeypatch, 
     monkeypatch.setattr(app_paths, 'config_path', lambda: cfg)
     monkeypatch.delenv('INFIBOOTH_THEME', raising=False)
 
-    for name in ('obsidian', 'midnight', 'espresso', 'daylight'):
+    for name in ('studio_stone', 'archival_print', 'darkroom_olive', 'smoked_graphite'):
         assert display_settings.set_theme(name) is True
         assert display_settings.theme() == name
 
-    assert display_settings.set_accent('#E5A93B') is True
-    assert display_settings.accent() == '#E5A93B'
+    assert display_settings.set_accent('#D9462F') is True
+    assert display_settings.accent() == '#D9462F'
     assert display_settings.set_accent('not-a-hex') is False
     assert '# keep comment' in cfg.read_text(encoding='utf-8')
 
@@ -45,17 +45,19 @@ def test_display_settings_supports_studio_themes_and_custom_accent(monkeypatch, 
 def test_all_ui_v2_themes_pass_wcag_aa_contrast_and_apply_live():
     from libs import ui_v2
 
-    assert set(ui_v2.THEME_PRESETS) >= {'obsidian', 'midnight', 'espresso', 'daylight'}
+    assert set(ui_v2.THEME_PRESETS) >= {
+        'studio_stone', 'archival_print', 'darkroom_olive', 'smoked_graphite',
+    }
     original_theme = ui_v2.THEME
     try:
-        for name in ('obsidian', 'midnight', 'espresso', 'daylight'):
+        for name in ('studio_stone', 'archival_print', 'darkroom_olive', 'smoked_graphite'):
             ui_v2.apply_theme(name)
             assert _contrast_ratio(_rgba_to_hex(ui_v2.TEXT), _rgba_to_hex(ui_v2.BG_PANEL)) >= 10.0
             assert _contrast_ratio(_rgba_to_hex(ui_v2.ERROR), _rgba_to_hex(ui_v2.BG_RAISED)) >= 4.5
             assert _contrast_ratio(_rgba_to_hex(ui_v2.BORDER_STRONG), _rgba_to_hex(ui_v2.BG_APP)) >= 3.0
 
-        ui_v2.apply_theme('obsidian', accent='#38BDF8')
-        assert _rgba_to_hex(ui_v2.ACCENT) == '#38bdf8'
+        ui_v2.apply_theme('studio_stone', accent='#1F7A4C')
+        assert _rgba_to_hex(ui_v2.ACCENT) == '#1f7a4c'
     finally:
         ui_v2.apply_theme(original_theme)
 

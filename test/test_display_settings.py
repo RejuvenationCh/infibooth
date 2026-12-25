@@ -51,7 +51,7 @@ def test_missing_config_defaults_and_writes_section(monkeypatch, tmp_path):
     monkeypatch.setattr(app_paths, 'config_path', lambda: path)
     monkeypatch.delenv('INFIBOOTH_THEME', raising=False)
 
-    assert display_settings.theme() == 'dark'
+    assert display_settings.theme() == 'studio_stone'
     assert display_settings.fullscreen() is True
     assert display_settings.set_theme('dark') is True
     text = path.read_text(encoding='utf-8')
