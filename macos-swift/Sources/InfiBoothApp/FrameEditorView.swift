@@ -7,8 +7,8 @@ struct FrameEditorView: View {
     @EnvironmentObject var state: StudioAppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @ScaledMetric(relativeTo: .caption) private var toolButtonSize: CGFloat = 26
-    @ScaledMetric(relativeTo: .caption2) private var handleSize: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .caption) private var baseToolSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption2) private var baseHandleSize: CGFloat = 6.5
 
     @State private var zoom: CGFloat = 1.0
     @State private var snapEnabled: Bool = true
@@ -20,45 +20,60 @@ struct FrameEditorView: View {
     @State private var dragStartPos: CGPoint?
     @State private var resizeStartRect: CGRect?
     @State private var toolTrigger: Int = 0
+    @State private var defaultsLoaded: Bool = false
+
+    private var densityScale: CGFloat { state.uiDensity.scaleFactor }
+    private var toolButtonSize: CGFloat { round(baseToolSize * densityScale) }
+    private var handleSize: CGFloat { round(baseHandleSize * densityScale) }
 
     var body: some View {
         let p = state.palette
+        let layersIdeal = round(204 * densityScale)
+        let propsIdeal = round(244 * densityScale)
+
         VStack(spacing: 0) {
             documentContextBar(p)
             Divider()
 
             HSplitView {
                 if state.panelsSwapped {
-                    propertiesPane(p).frame(minWidth: 215, idealWidth: 238, maxWidth: 300)
+                    propertiesPane(p).frame(minWidth: 215, idealWidth: propsIdeal, maxWidth: 320)
                     canvasPane(p).frame(minWidth: 460)
-                    layersPane(p).frame(minWidth: 180, idealWidth: 202, maxWidth: 260)
+                    layersPane(p).frame(minWidth: 180, idealWidth: layersIdeal, maxWidth: 280)
                 } else {
-                    layersPane(p).frame(minWidth: 180, idealWidth: 202, maxWidth: 260)
+                    layersPane(p).frame(minWidth: 180, idealWidth: layersIdeal, maxWidth: 280)
                     canvasPane(p).frame(minWidth: 460)
-                    propertiesPane(p).frame(minWidth: 215, idealWidth: 238, maxWidth: 300)
+                    propertiesPane(p).frame(minWidth: 215, idealWidth: propsIdeal, maxWidth: 320)
                 }
             }
         }
         .sensoryFeedback(.selection, trigger: toolTrigger)
+        .onAppear {
+            if !defaultsLoaded {
+                snapEnabled = state.defaultSnap
+                guidesEnabled = state.defaultGuides
+                measureEnabled = state.defaultMeasurements
+                defaultsLoaded = true
+            }
+        }
     }
 
     // MARK: - Document Context Bar
     private func documentContextBar(_ p: StudioPalette) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Menu {
                 ForEach(state.templates, id: \.filename) { item in
                     Button(item.name) { state.loadTemplate(url: item.url) }
                 }
                 Divider()
                 Button("New 2×6 Strip (600×1800)") {
-                    state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled Strip", page: LayoutPage(width: 600, height: 1800)))
-                    _ = state.editor.addPhotoLayer()
-                    state.activeTemplateURL = nil
+                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
                 }
                 Button("New 4×6 Portrait (1200×1800)") {
-                    state.editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 4x6", page: LayoutPage(width: 1200, height: 1800)))
-                    _ = state.editor.addPhotoLayer()
-                    state.activeTemplateURL = nil
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                }
+                Button("New 4×6 Landscape (1800×1200)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
                 }
             } label: {
                 Label(state.editor.document.name + (state.editor.isDirty ? " *" : ""), systemImage: "doc.richtext")
@@ -68,11 +83,11 @@ struct FrameEditorView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
 
-            Text("\(state.editor.document.page.dpi) DPI")
+            Text("\(String(state.editor.document.page.dpi)) DPI")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
                 .background(Color(studioHex: p.bgRaised), in: Capsule())
 
             Spacer()
@@ -82,6 +97,7 @@ struct FrameEditorView: View {
             }
             .toggleStyle(.button)
             .controlSize(.small)
+            .fixedSize()
             .help("Hide or show full-bleed foreground artwork")
 
             ControlGroup {
@@ -89,33 +105,36 @@ struct FrameEditorView: View {
                     _ = state.editor.undo()
                     toolTrigger += 1
                 } label: {
-                    Label("Undo", systemImage: "arrow.uturn.backward")
-                        .labelStyle(.iconOnly)
+                    Image(systemName: "arrow.uturn.backward")
                 }
                 .disabled(state.editor.undoStack.isEmpty)
                 .help("Undo (⌘Z)")
+                .accessibilityLabel("Undo")
 
                 Button {
                     _ = state.editor.redo()
                     toolTrigger += 1
                 } label: {
-                    Label("Redo", systemImage: "arrow.uturn.forward")
-                        .labelStyle(.iconOnly)
+                    Image(systemName: "arrow.uturn.forward")
                 }
                 .disabled(state.editor.redoStack.isEmpty)
                 .help("Redo (⇧⌘Z)")
+                .accessibilityLabel("Redo")
             }
             .controlSize(.small)
+            .fixedSize()
 
             Divider().frame(height: 14)
 
             Button("Save") { state.saveCurrentTemplate(asCopy: false) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
 
             Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
 
             Button("Save & Use") {
                 state.saveCurrentTemplate(asCopy: false)
@@ -123,6 +142,7 @@ struct FrameEditorView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
@@ -172,21 +192,23 @@ struct FrameEditorView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Button("Front") {
+                HStack(spacing: 5) {
+                    Button {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: 1) }
+                    } label: {
+                        Text("Front").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .frame(maxWidth: .infinity)
                     .disabled(state.editor.selectedIDs.isEmpty)
 
-                    Button("Back") {
+                    Button {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: -1) }
+                    } label: {
+                        Text("Back").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .frame(maxWidth: .infinity)
                     .disabled(state.editor.selectedIDs.isEmpty)
 
                     Button {
@@ -215,9 +237,19 @@ struct FrameEditorView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Document")
-                        .font(.caption.weight(.semibold))
-                    Text("\(state.editor.document.page.width) × \(state.editor.document.page.height) px · \(state.editor.document.placementCount) placements")
+                    HStack {
+                        Text("Strip / Document")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if !state.editor.selectedIDs.isEmpty {
+                            Button("Edit Strip") {
+                                state.editor.selectedIDs = []
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption2)
+                        }
+                    }
+                    Text("\(String(state.editor.document.page.width)) × \(String(state.editor.document.page.height)) px · \(state.editor.document.placementCount) placements")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -293,32 +325,41 @@ struct FrameEditorView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let doc = state.editor.document
-                let pad: CGFloat = 96
+                let pad: CGFloat = 92
                 let fitScale = min(
                     max(0.05, (geo.size.width - pad - 44) / CGFloat(doc.page.width)),
-                    max(0.05, (geo.size.height - pad - 48) / CGFloat(doc.page.height))
+                    max(0.05, (geo.size.height - pad - 44) / CGFloat(doc.page.height))
                 )
                 let scale = fitScale * zoom
                 let artW = CGFloat(doc.page.width) * scale
                 let artH = CGFloat(doc.page.height) * scale
 
                 ZStack {
-                    // Tactile drafting mat with subtle dot grid
+                    // Drafting mat backdrop (customizable in Settings)
                     Color(studioHex: p.bgCanvas)
-                    Canvas { ctx, size in
-                        let step: CGFloat = 18
-                        let dotColor = Color(studioHex: p.text, opacity: p.isDark ? 0.08 : 0.11)
-                        var x: CGFloat = step / 2
-                        while x < size.width {
-                            var y: CGFloat = step / 2
-                            while y < size.height {
-                                ctx.fill(Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)), with: .color(dotColor))
-                                y += step
+                    if state.canvasBackdrop != .plain {
+                        Canvas { ctx, size in
+                            let step: CGFloat = state.canvasBackdrop == .crosshair ? 28 : 18
+                            let markColor = Color(studioHex: p.text, opacity: p.isDark ? 0.08 : 0.11)
+                            var x: CGFloat = step / 2
+                            while x < size.width {
+                                var y: CGFloat = step / 2
+                                while y < size.height {
+                                    if state.canvasBackdrop == .crosshair {
+                                        var h = Path(); h.move(to: CGPoint(x: x - 2.5, y: y)); h.addLine(to: CGPoint(x: x + 2.5, y: y))
+                                        var v = Path(); v.move(to: CGPoint(x: x, y: y - 2.5)); v.addLine(to: CGPoint(x: x, y: y + 2.5))
+                                        ctx.stroke(h, with: .color(markColor), lineWidth: 0.8)
+                                        ctx.stroke(v, with: .color(markColor), lineWidth: 0.8)
+                                    } else {
+                                        ctx.fill(Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)), with: .color(markColor))
+                                    }
+                                    y += step
+                                }
+                                x += step
                             }
-                            x += step
                         }
+                        .accessibilityHidden(true)
                     }
-                    .accessibilityHidden(true)
 
                     // Artboard
                     ZStack(alignment: .topLeading) {
@@ -346,12 +387,12 @@ struct FrameEditorView: View {
                         }
                     }
                     .frame(width: artW, height: artH)
-                    .offset(x: 16, y: -14)
+                    .offset(x: 16, y: -12)
 
-                    // Floating Photoshop/Figma Liquid Glass Tool Rail (Leading Edge)
+                    // Floating Photoshop/Figma Liquid Glass Tool Rail
                     HStack {
                         floatingToolRail(p)
-                            .padding(.leading, 14)
+                            .padding(.leading, 12)
                         Spacer()
                     }
 
@@ -359,7 +400,7 @@ struct FrameEditorView: View {
                     VStack {
                         Spacer()
                         floatingBottomDock(p)
-                            .padding(.bottom, 14)
+                            .padding(.bottom, 12)
                     }
                 }
                 .contentShape(Rectangle())
@@ -368,7 +409,7 @@ struct FrameEditorView: View {
 
             Divider()
             HStack {
-                Text("\(state.editor.document.name)  ·  \(state.editor.document.page.width)×\(state.editor.document.page.height) px  ·  \(Int(round(zoom * 100)))%")
+                Text("\(state.editor.document.name)  ·  \(String(state.editor.document.page.width))×\(String(state.editor.document.page.height))  ·  \(Int(round(zoom * 100)))%")
                     .contentTransition(.numericText())
                 Spacer()
                 Text("\(state.editor.document.placementCount) placements  ·  \(state.editor.document.captureCount) photos")
@@ -515,6 +556,7 @@ struct FrameEditorView: View {
             case .text:
                 Text(layer.text ?? "Text")
                     .font(.system(size: max(8, CGFloat(layer.fontSize ?? 36) * scale), weight: layer.bold == true ? .bold : .regular))
+                    .italic(layer.italic == true)
                     .foregroundStyle(Color(studioHex: layer.color ?? "#181B21"))
                     .multilineTextAlignment(layer.align == "left" ? .leading : (layer.align == "right" ? .trailing : .center))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -699,7 +741,7 @@ struct FrameEditorView: View {
                     ctx.stroke(path, with: .color(magenta), lineWidth: 1)
                 }
             }
-            Text("\(Int(round(layer.width))) × \(Int(round(layer.height)))")
+            Text("\(String(Int(round(layer.width)))) × \(String(Int(round(layer.height))))")
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
@@ -711,7 +753,7 @@ struct FrameEditorView: View {
         .accessibilityHidden(true)
     }
 
-    // MARK: - Live Properties Inspector
+    // MARK: - Live Properties & Strip Inspector
     private func propertiesPane(_ p: StudioPalette) -> some View {
         let selectedLayer = state.editor.selectedIDs.first.flatMap { id in
             state.editor.document.layers.first(where: { $0.id == id })
@@ -719,7 +761,7 @@ struct FrameEditorView: View {
 
         return VStack(spacing: 0) {
             HStack {
-                Text("Properties")
+                Text(selectedLayer == nil ? "Strip Setup" : "Properties")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let layer = selectedLayer {
@@ -737,78 +779,26 @@ struct FrameEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
                     if let layer = selectedLayer {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Position & Size")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                                liveNumberField("X", value: layer.x, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.x = v } }
-                                liveNumberField("Y", value: layer.y, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.y = v } }
-                                liveNumberField("W", value: layer.width, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.width = max(16, v) } }
-                                liveNumberField("H", value: layer.height, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.height = max(16, v) } }
-                                liveNumberField("∠", value: layer.rotation, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.rotation = v } }
-                            }
-
-                            HStack(spacing: 6) {
-                                Text("Opacity")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Slider(value: Binding(
-                                    get: { layer.opacity },
-                                    set: { v in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.opacity = v } }
-                                ), in: 0...1, onEditingChanged: { editing in
-                                    if editing { state.editor.beginUndoTransaction() }
-                                })
-                                .controlSize(.small)
-                                Text("\(Int(round(layer.opacity * 100)))%")
-                                    .font(.caption2.monospacedDigit())
-                                    .frame(minWidth: 30, alignment: .trailing)
-                                    .contentTransition(.numericText())
-                            }
-                        }
-
-                        if layer.type == .text {
-                            Divider()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Text")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                TextField("Text content", text: Binding(
-                                    get: { layer.text ?? "" },
-                                    set: { val in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.text = val; $0.name = val.isEmpty ? "Text" : val } }
-                                ))
-                                .textFieldStyle(.roundedBorder)
-                                liveNumberField("Size", value: layer.fontSize ?? 36, p: p) { v in
-                                    state.editor.updateLayer(id: layer.id) { $0.fontSize = max(8, v) }
-                                }
-                            }
-                        }
+                        layerPropertiesSection(layer, p: p)
                     } else {
-                        ContentUnavailableView(
-                            "No Layer Selected",
-                            systemImage: "square.dashed",
-                            description: Text("Click a layer on the canvas or in Layers to edit its position, size, rotation, or text.")
-                        )
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        stripDocumentSection(p)
                     }
 
                     Divider()
 
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("Align & Space")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Text("Align selected layer to canvas:")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             alignBtn("Left", .left)
                             alignBtn("Center", .center)
                             alignBtn("Right", .right)
                         }
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             alignBtn("Top", .top)
                             alignBtn("Middle", .middle)
                             alignBtn("Bottom", .bottom)
@@ -817,34 +807,234 @@ struct FrameEditorView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .padding(.top, 2)
-                        HStack(spacing: 6) {
-                            Button("Space Across") { state.editor.distributeSelected(.horizontal) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .frame(maxWidth: .infinity)
-                                .disabled(state.editor.selectedIDs.count < 3)
-                            Button("Space Down") { state.editor.distributeSelected(.vertical) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .frame(maxWidth: .infinity)
-                                .disabled(state.editor.selectedIDs.count < 3)
+                        HStack(spacing: 5) {
+                            Button {
+                                state.editor.distributeSelected(.horizontal)
+                                toolTrigger += 1
+                            } label: {
+                                Text("Space Across").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(state.editor.selectedIDs.count < 3)
+
+                            Button {
+                                state.editor.distributeSelected(.vertical)
+                                toolTrigger += 1
+                            } label: {
+                                Text("Space Down").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(state.editor.selectedIDs.count < 3)
                         }
                     }
                 }
-                    .padding(10)
+                .padding(10)
             }
         }
         .background(Color(studioHex: p.bgPanel))
     }
 
-    private func alignBtn(_ title: String, _ edge: AlignEdge) -> some View {
-        Button(title) {
-            state.editor.alignSelected(edge)
+    @ViewBuilder
+    private func layerPropertiesSection(_ layer: LayoutLayer, p: StudioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Position & Size")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                liveNumberField("X", value: layer.x, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.x = v } }
+                liveNumberField("Y", value: layer.y, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.y = v } }
+                liveNumberField("W", value: layer.width, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.width = max(16, v) } }
+                liveNumberField("H", value: layer.height, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.height = max(16, v) } }
+                liveNumberField("∠", value: layer.rotation, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.rotation = v } }
+            }
+
+            HStack(spacing: 6) {
+                Text("Opacity")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Slider(value: Binding(
+                    get: { layer.opacity },
+                    set: { v in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.opacity = v } }
+                ), in: 0...1, onEditingChanged: { editing in
+                    if editing { state.editor.beginUndoTransaction() }
+                })
+                .controlSize(.small)
+                Text("\(Int(round(layer.opacity * 100)))%")
+                    .font(.caption2.monospacedDigit())
+                    .frame(minWidth: 30, alignment: .trailing)
+                    .contentTransition(.numericText())
+            }
+        }
+
+        if layer.type == .photo {
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Photo Slot")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Photo Source", selection: Binding(
+                    get: { layer.source ?? 0 },
+                    set: { src in state.editor.updateLayer(id: layer.id) { $0.source = src; $0.name = "Photo \(src + 1)" } }
+                )) {
+                    ForEach(0..<8, id: \.self) { idx in
+                        Text("Photo \(idx + 1)").tag(idx)
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
+
+        if layer.type == .text {
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Text Styling")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Text content", text: Binding(
+                    get: { layer.text ?? "" },
+                    set: { val in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.text = val; $0.name = val.isEmpty ? "Text" : val } }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+
+                HStack(spacing: 6) {
+                    liveNumberField("Pt", value: layer.fontSize ?? 36, p: p) { v in
+                        state.editor.updateLayer(id: layer.id) { $0.fontSize = max(8, v) }
+                    }
+                    ColorPicker("", selection: Binding(
+                        get: { Color(studioHex: layer.color ?? "#181B21") },
+                        set: { col in
+                            if let hex = col.toStudioHex() {
+                                state.editor.updateLayer(id: layer.id) { $0.color = hex }
+                            }
+                        }
+                    ), supportsOpacity: false)
+                    .labelsHidden()
+                }
+
+                HStack(spacing: 5) {
+                    Toggle("B", isOn: Binding(
+                        get: { layer.bold ?? false },
+                        set: { val in state.editor.updateLayer(id: layer.id) { $0.bold = val } }
+                    ))
+                    .toggleStyle(.button)
+                    .controlSize(.mini)
+                    .font(.caption.bold())
+
+                    Toggle("I", isOn: Binding(
+                        get: { layer.italic ?? false },
+                        set: { val in state.editor.updateLayer(id: layer.id) { $0.italic = val } }
+                    ))
+                    .toggleStyle(.button)
+                    .controlSize(.mini)
+                    .font(.caption.italic())
+
+                    Picker("", selection: Binding(
+                        get: { layer.align ?? "center" },
+                        set: { val in state.editor.updateLayer(id: layer.id) { $0.align = val } }
+                    )) {
+                        Image(systemName: "text.alignleft").tag("left")
+                        Image(systemName: "text.aligncenter").tag("center")
+                        Image(systemName: "text.alignright").tag("right")
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.mini)
+                }
+            }
+        }
+    }
+
+    private func stripDocumentSection(_ p: StudioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Strip Name")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            TextField("Strip name", text: Binding(
+                get: { state.editor.document.name },
+                set: { val in
+                    state.editor.document.name = val
+                    state.editor.isDirty = true
+                }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+
+            Text("Paper Size Presets")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                paperPresetBtn("2×6 Strip", w: 600, h: 1800)
+                paperPresetBtn("4×6 Portrait", w: 1200, h: 1800)
+                paperPresetBtn("4×6 Wide", w: 1800, h: 1200)
+                paperPresetBtn("4×4 Square", w: 1200, h: 1200)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                liveNumberField("W", value: Double(state.editor.document.page.width), p: p) { v in
+                    state.editor.beginUndoTransaction()
+                    state.editor.document.page.width = max(200, Int(round(v)))
+                }
+                liveNumberField("H", value: Double(state.editor.document.page.height), p: p) { v in
+                    state.editor.beginUndoTransaction()
+                    state.editor.document.page.height = max(200, Int(round(v)))
+                }
+                liveNumberField("DPI", value: Double(state.editor.document.page.dpi), p: p) { v in
+                    state.editor.beginUndoTransaction()
+                    state.editor.document.page.dpi = max(72, Int(round(v)))
+                }
+            }
+
+            Toggle("Duplicate Horizontal on Print", isOn: Binding(
+                get: { state.editor.document.printOptions.duplicateHorizontal },
+                set: { val in
+                    state.editor.beginUndoTransaction()
+                    state.editor.document.printOptions.duplicateHorizontal = val
+                }
+            ))
+            .font(.caption)
+            .controlSize(.small)
+
+            Toggle("Duplicate Vertical on Print", isOn: Binding(
+                get: { state.editor.document.printOptions.duplicateVertical },
+                set: { val in
+                    state.editor.beginUndoTransaction()
+                    state.editor.document.printOptions.duplicateVertical = val
+                }
+            ))
+            .font(.caption)
+            .controlSize(.small)
+        }
+    }
+
+    private func paperPresetBtn(_ title: String, w: Int, h: Int) -> some View {
+        let active = state.editor.document.page.width == w && state.editor.document.page.height == h
+        return Button {
+            state.editor.beginUndoTransaction()
+            state.editor.document.page.width = w
+            state.editor.document.page.height = h
             toolTrigger += 1
+        } label: {
+            Text(title).frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)
-        .frame(maxWidth: .infinity)
+        .tint(active ? Color(studioHex: state.palette.accent) : nil)
+    }
+
+    private func alignBtn(_ title: String, _ edge: AlignEdge) -> some View {
+        Button {
+            state.editor.alignSelected(edge)
+            toolTrigger += 1
+        } label: {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
         .disabled(state.editor.selectedIDs.isEmpty)
     }
 
@@ -853,7 +1043,7 @@ struct FrameEditorView: View {
             Text(label)
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
-                .frame(width: 16, alignment: .leading)
+                .frame(width: 22, alignment: .leading)
             TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number)
                 .labelsHidden()
                 .textFieldStyle(.plain)

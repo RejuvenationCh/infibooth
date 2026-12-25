@@ -67,6 +67,13 @@ final class InfiBoothCoreTests: XCTestCase {
         let saved = try store.saveCompletedSession(event: ev, captureImages: [jpeg], collageJPEG: jpeg)
         XCTAssertEqual(store.listSessions(eventID: ev.id).first?.id, saved.id)
         XCTAssertNotNil(CollageRenderer.qrCodeImage(for: "https://example.com/photo"))
+
+        let duplicated = try store.duplicateEvent(ev)
+        XCTAssertNotEqual(duplicated.id, ev.id)
+        XCTAssertEqual(duplicated.name, "Test Wedding Copy")
+        XCTAssertEqual(store.listEvents().count, 2)
+        try store.deleteEvent(id: duplicated.id)
+        XCTAssertEqual(store.listEvents().count, 1)
     }
 
     func testPreferencesStorePreservesComments() throws {

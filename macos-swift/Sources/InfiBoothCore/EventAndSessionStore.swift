@@ -3,31 +3,39 @@ import Foundation
 public struct EventSettings: Codable, Equatable, Sendable {
     public var templates: [String]
     public var countdown: Int
+    public var betweenShotDelay: Int
     public var filters: Bool
     public var shareEnabled: Bool
     public var printEnabled: Bool
+    public var printCopies: Int
     public var publicGallery: Bool
 
     enum CodingKeys: String, CodingKey {
         case templates, countdown, filters
+        case betweenShotDelay = "between_shot_delay"
         case shareEnabled = "share_enabled"
         case printEnabled = "print_enabled"
+        case printCopies = "print_copies"
         case publicGallery = "public_gallery"
     }
 
     public init(
         templates: [String] = [],
         countdown: Int = 5,
+        betweenShotDelay: Int = 2,
         filters: Bool = false,
         shareEnabled: Bool = true,
         printEnabled: Bool = false,
+        printCopies: Int = 1,
         publicGallery: Bool = false
     ) {
         self.templates = templates
         self.countdown = countdown
+        self.betweenShotDelay = betweenShotDelay
         self.filters = filters
         self.shareEnabled = shareEnabled
         self.printEnabled = printEnabled
+        self.printCopies = max(1, printCopies)
         self.publicGallery = publicGallery
     }
 
@@ -35,9 +43,11 @@ public struct EventSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.templates = try c.decodeIfPresent([String].self, forKey: .templates) ?? []
         self.countdown = try c.decodeIfPresent(Int.self, forKey: .countdown) ?? 5
+        self.betweenShotDelay = try c.decodeIfPresent(Int.self, forKey: .betweenShotDelay) ?? 2
         self.filters = try c.decodeIfPresent(Bool.self, forKey: .filters) ?? false
         self.shareEnabled = try c.decodeIfPresent(Bool.self, forKey: .shareEnabled) ?? true
         self.printEnabled = try c.decodeIfPresent(Bool.self, forKey: .printEnabled) ?? false
+        self.printCopies = max(1, try c.decodeIfPresent(Int.self, forKey: .printCopies) ?? 1)
         self.publicGallery = try c.decodeIfPresent(Bool.self, forKey: .publicGallery) ?? false
     }
 }
@@ -161,6 +171,25 @@ public struct EventAndSessionStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(updated)
         try data.write(to: dir.appendingPathComponent("event.json"), options: .atomic)
+    }
+
+    @discardableResult
+    public func duplicateEvent(_ event: EventRecord) throws -> EventRecord {
+        var copy = event
+        copy.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        copy.name = "\(event.name) Copy"
+        let now = ISO8601DateFormatter().string(from: Date())
+        copy.createdAt = now
+        copy.updatedAt = now
+        try saveEvent(copy)
+        return copy
+    }
+
+    public func deleteEvent(id: String) throws {
+        let dir = paths.eventsDir.appendingPathComponent(id, isDirectory: true)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            try FileManager.default.removeItem(at: dir)
+        }
     }
 
     public func listTemplates() -> [(filename: String, url: URL, name: String)] {

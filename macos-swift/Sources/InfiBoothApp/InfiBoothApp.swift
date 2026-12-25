@@ -16,6 +16,10 @@ struct InfiBoothMainApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { state.activeTab = .settings }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { _ = state.editor.undo() }
                     .keyboardShortcut("z", modifiers: .command)
@@ -29,7 +33,7 @@ struct InfiBoothMainApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
             CommandMenu("Workspace") {
-                ForEach(Array(StudioTab.allCases.enumerated()), id: \.element.id) { index, tab in
+                ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { index, tab in
                     Button(tab.rawValue) { state.activeTab = tab }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
@@ -40,21 +44,12 @@ struct InfiBoothMainApp: App {
                     .keyboardShortcut(.delete, modifiers: [])
             }
         }
-
-        Settings {
-            AppearanceSettingsForm()
-                .environmentObject(state)
-                .tint(Color(studioHex: state.palette.accent))
-                .preferredColorScheme(state.palette.isDark ? .dark : .light)
-                .frame(width: 440, height: 380)
-        }
     }
 }
 
 struct StudioRootView: View {
     @EnvironmentObject var state: StudioAppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showSettingsPopover = false
 
     var body: some View {
         let p = state.palette
@@ -65,20 +60,23 @@ struct StudioRootView: View {
             case .events: EventsWorkspaceView()
             case .sessions: SessionsWorkspaceView()
             case .camera: CameraWorkspaceView()
+            case .settings: SettingsWorkspaceView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(studioHex: p.bgApp))
         .foregroundStyle(Color(studioHex: p.text))
-        .navigationTitle("InfiBooth")
+        .navigationTitle(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 HStack(spacing: 6) {
-                    Text("InfiBooth")
+                    Text(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
                         .font(.headline)
-                    Text("v\(AppPaths.appVersion)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    if state.showVersionInToolbar {
+                        Text("v\(AppPaths.appVersion)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -86,16 +84,10 @@ struct StudioRootView: View {
                 Picker("Workspace", selection: Binding(
                     get: { state.activeTab },
                     set: { tab in
-                        if reduceMotion {
-                            state.activeTab = tab
-                        } else {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                state.activeTab = tab
-                            }
-                        }
+                        switchTab(tab)
                     }
                 )) {
-                    ForEach(StudioTab.allCases) { tab in
+                    ForEach(StudioTab.primaryTabs) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
                 }
@@ -105,135 +97,63 @@ struct StudioRootView: View {
             }
 
             ToolbarItemGroup(placement: .automatic) {
+                if state.showCameraChipInToolbar {
+                    Button {
+                        switchTab(.camera)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(state.camera.status.available ? state.camera.status.model : "Camera unavailable")
+                                .font(.callout)
+                                .lineLimit(1)
+                        }
+                    }
+                    .help("Open Camera settings")
+                    .accessibilityLabel(state.camera.status.available ? "Camera connected: \(state.camera.status.model)" : "Camera unavailable")
+                }
+
+                if state.showPhotosInToolbar {
+                    Button {
+                        state.openPhotosFolder()
+                    } label: {
+                        Label("Photos", systemImage: "folder")
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                    .help("Open PhotoExports folder in Finder")
+                }
+
+                // Dedicated Settings tab trigger on the rightmost area
                 Button {
-                    state.activeTab = .camera
+                    switchTab(.settings)
                 } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                        Text(state.camera.status.available ? state.camera.status.model : "Camera unavailable")
-                            .font(.callout)
-                            .lineLimit(1)
+                    if state.showSettingsLabel {
+                        Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(state.activeTab == .settings ? Color(studioHex: p.accent) : .primary)
+                    } else {
+                        Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                            .labelStyle(.iconOnly)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(state.activeTab == .settings ? Color(studioHex: p.accent) : .primary)
                     }
                 }
-                .help("Open Camera settings")
-                .accessibilityLabel(state.camera.status.available ? "Camera connected: \(state.camera.status.model)" : "Camera unavailable")
-
-                Button {
-                    showSettingsPopover.toggle()
-                } label: {
-                    Label("Settings", systemImage: "gearshape")
-                        .labelStyle(.iconOnly)
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .help("Appearance & Workspace Settings")
-                .accessibilityLabel("Appearance and Workspace Settings")
-                .popover(isPresented: $showSettingsPopover, arrowEdge: .bottom) {
-                    AppearanceSettingsForm()
-                        .environmentObject(state)
-                        .frame(width: 340, height: 390)
-                }
-
-                Button {
-                    state.openPhotosFolder()
-                } label: {
-                    Label("Photos", systemImage: "folder")
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .help("Open PhotoExports folder in Finder")
+                .help("Open Settings (⌘,)")
+                .accessibilityLabel("Settings")
+                .accessibilityAddTraits(state.activeTab == .settings ? .isSelected : [])
             }
         }
     }
-}
 
-struct AppearanceSettingsForm: View {
-    @EnvironmentObject var state: StudioAppState
-    @State private var hexInput: String = ""
-    @ScaledMetric(relativeTo: .body) private var swatchSize: CGFloat = 22
-
-    var body: some View {
-        let p = state.palette
-        Form {
-            Section("Studio Palette") {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(StudioThemeID.allCases) { id in
-                        let active = state.themeID == id
-                        Button {
-                            state.applyTheme(id, accent: "")
-                            hexInput = ""
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                    .symbolRenderingMode(.hierarchical)
-                                    .foregroundStyle(active ? Color(studioHex: p.accent) : .secondary)
-                                    .accessibilityHidden(true)
-                                Text(id.label)
-                                    .font(.callout.weight(active ? .semibold : .regular))
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(active ? Color(studioHex: p.selected) : Color(nsColor: .controlBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(active ? Color(studioHex: p.accent) : Color.primary.opacity(0.1), lineWidth: active ? 1.5 : 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-
-            Section("Focal Accent") {
-                HStack(spacing: 10) {
-                    ForEach(StudioPalette.accentSwatches, id: \.hex) { swatch in
-                        let selected = state.palette.accent.caseInsensitiveCompare(swatch.hex) == .orderedSame
-                        Button {
-                            state.applyTheme(state.themeID, accent: swatch.hex)
-                            hexInput = swatch.hex
-                        } label: {
-                            Circle()
-                                .fill(Color(studioHex: swatch.hex))
-                                .frame(width: swatchSize, height: swatchSize)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(selected ? Color.primary : Color.primary.opacity(0.18), lineWidth: selected ? 2 : 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help(swatch.name)
-                        .accessibilityLabel("\(swatch.name) accent")
-                    }
-                }
-
-                HStack {
-                    TextField("Custom hex (#D9462F)", text: $hexInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout.monospaced())
-                    Button("Apply") {
-                        state.applyTheme(state.themeID, accent: hexInput)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-            }
-
-            Section("Workspace Layout") {
-                Picker("Panel Arrangement", selection: $state.panelsSwapped) {
-                    Text("Default (Layers Left)").tag(false)
-                    Text("Swapped (Inspector Left)").tag(true)
-                }
-                .pickerStyle(.segmented)
+    private func switchTab(_ tab: StudioTab) {
+        if reduceMotion {
+            state.activeTab = tab
+        } else {
+            withAnimation(.snappy(duration: 0.16)) {
+                state.activeTab = tab
             }
         }
-        .formStyle(.grouped)
-        .onAppear { hexInput = state.customAccent }
     }
 }

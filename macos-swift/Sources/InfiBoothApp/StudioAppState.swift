@@ -9,8 +9,52 @@ public enum StudioTab: String, CaseIterable, Identifiable {
     case events = "Events"
     case sessions = "Sessions"
     case camera = "Camera"
+    case settings = "Settings"
 
     public var id: String { rawValue }
+
+    /// The 5 operational workspaces shown in the center segmented bar.
+    public static let primaryTabs: [StudioTab] = [.capture, .frames, .events, .sessions, .camera]
+}
+
+public enum StudioDensity: String, CaseIterable, Identifiable {
+    case compact = "compact"
+    case standard = "standard"
+    case comfortable = "comfortable"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .compact: return "Compact"
+        case .standard: return "Standard"
+        case .comfortable: return "Comfortable"
+        }
+    }
+
+    public var scaleFactor: CGFloat {
+        switch self {
+        case .compact: return 0.90
+        case .standard: return 1.00
+        case .comfortable: return 1.14
+        }
+    }
+}
+
+public enum CanvasBackdropStyle: String, CaseIterable, Identifiable {
+    case dotGrid = "dot_grid"
+    case crosshair = "crosshair"
+    case plain = "plain"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .dotGrid: return "Dot Grid"
+        case .crosshair: return "Crosshair"
+        case .plain: return "Clean Matte"
+        }
+    }
 }
 
 @MainActor
@@ -24,7 +68,45 @@ public final class StudioAppState: ObservableObject {
     @Published public var activeTab: StudioTab = .frames
     @Published public var themeID: StudioThemeID
     @Published public var customAccent: String
-    @Published public var panelsSwapped: Bool = false
+
+    // Personalization & Workspace preferences
+    @Published public var studioName: String {
+        didSet { prefs.writeValue(section: "Operator", key: "STUDIO_NAME", value: studioName) }
+    }
+    @Published public var uiDensity: StudioDensity {
+        didSet { prefs.writeValue(section: "Operator", key: "UI_DENSITY", value: uiDensity.rawValue) }
+    }
+    @Published public var canvasBackdrop: CanvasBackdropStyle {
+        didSet { prefs.writeValue(section: "Operator", key: "CANVAS_BACKDROP", value: canvasBackdrop.rawValue) }
+    }
+    @Published public var panelsSwapped: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "PANELS_SWAPPED", value: panelsSwapped ? "true" : "false") }
+    }
+
+    // Customizable Top Header items
+    @Published public var showVersionInToolbar: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "TOOLBAR_VERSION", value: showVersionInToolbar ? "true" : "false") }
+    }
+    @Published public var showCameraChipInToolbar: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "TOOLBAR_CAMERA", value: showCameraChipInToolbar ? "true" : "false") }
+    }
+    @Published public var showPhotosInToolbar: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "TOOLBAR_PHOTOS", value: showPhotosInToolbar ? "true" : "false") }
+    }
+    @Published public var showSettingsLabel: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "TOOLBAR_SETTINGS_LABEL", value: showSettingsLabel ? "true" : "false") }
+    }
+
+    // Canvas default aids
+    @Published public var defaultSnap: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "DEFAULT_SNAP", value: defaultSnap ? "true" : "false") }
+    }
+    @Published public var defaultGuides: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "DEFAULT_GUIDES", value: defaultGuides ? "true" : "false") }
+    }
+    @Published public var defaultMeasurements: Bool {
+        didSet { prefs.writeValue(section: "Operator", key: "DEFAULT_MEASUREMENTS", value: defaultMeasurements ? "true" : "false") }
+    }
 
     @Published public var events: [EventRecord] = []
     @Published public var selectedEventID: String?
@@ -59,6 +141,20 @@ public final class StudioAppState: ObservableObject {
         try? paths.ensureDirectories()
         self.themeID = StudioThemeID.resolve(prefs.readValue(section: "Operator", key: "THEME", default: "studio_stone"))
         self.customAccent = prefs.readValue(section: "Operator", key: "ACCENT", default: "")
+        self.studioName = prefs.readValue(section: "Operator", key: "STUDIO_NAME", default: "InfiBooth")
+        self.uiDensity = StudioDensity(rawValue: prefs.readValue(section: "Operator", key: "UI_DENSITY", default: "compact")) ?? .compact
+        self.canvasBackdrop = CanvasBackdropStyle(rawValue: prefs.readValue(section: "Operator", key: "CANVAS_BACKDROP", default: "dot_grid")) ?? .dotGrid
+        self.panelsSwapped = prefs.readValue(section: "Operator", key: "PANELS_SWAPPED", default: "false").lowercased() == "true"
+
+        self.showVersionInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_VERSION", default: "true").lowercased() != "false"
+        self.showCameraChipInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_CAMERA", default: "true").lowercased() != "false"
+        self.showPhotosInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_PHOTOS", default: "true").lowercased() != "false"
+        self.showSettingsLabel = prefs.readValue(section: "Operator", key: "TOOLBAR_SETTINGS_LABEL", default: "false").lowercased() == "true"
+
+        self.defaultSnap = prefs.readValue(section: "Operator", key: "DEFAULT_SNAP", default: "true").lowercased() != "false"
+        self.defaultGuides = prefs.readValue(section: "Operator", key: "DEFAULT_GUIDES", default: "true").lowercased() != "false"
+        self.defaultMeasurements = prefs.readValue(section: "Operator", key: "DEFAULT_MEASUREMENTS", default: "true").lowercased() != "false"
+
         let savedBackend = prefs.readValue(section: "Camera", key: "BACKEND", default: "auto").lowercased()
         self.cameraBackend = CameraBackendMode(rawValue: savedBackend) ?? .auto
 
@@ -90,6 +186,16 @@ public final class StudioAppState: ObservableObject {
             activeTemplateURL = url
             statusMessage = "Loaded \(doc.name)"
         }
+    }
+
+    @discardableResult
+    public func createNewTemplate(name: String, width: Int, height: Int, dpi: Int = 300) -> URL? {
+        var engine = LayoutEditorEngine(document: LayoutDocument(name: name, page: LayoutPage(width: width, height: height, dpi: dpi)))
+        _ = engine.addPhotoLayer()
+        editor = engine
+        activeTemplateURL = nil
+        saveCurrentTemplate(asCopy: true)
+        return activeTemplateURL
     }
 
     public func saveCurrentTemplate(asCopy: Bool = false) {
@@ -139,12 +245,28 @@ public final class StudioAppState: ObservableObject {
         NSWorkspace.shared.open(paths.exportsDir)
     }
 
+    public func openTemplatesFolder() {
+        try? FileManager.default.createDirectory(at: paths.templatesDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(paths.templatesDir)
+    }
+
+    public func openDataRootFolder() {
+        try? paths.ensureDirectories()
+        NSWorkspace.shared.open(paths.dataRoot)
+    }
+
     public func startCaptureSequence() {
         guard countdownValue == nil else { return }
         let needed = max(1, editor.document.captureCount)
+        let activeEvent = events.first(where: { $0.id == selectedEventID })
+        let countdownSeconds = max(1, activeEvent?.settings.countdown ?? 3)
+        let betweenDelay = max(0, activeEvent?.settings.betweenShotDelay ?? 1)
         Task {
             for take in 0..<needed {
-                for sec in stride(from: 3, through: 1, by: -1) {
+                if take > 0 && betweenDelay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(betweenDelay) * 1_000_000_000)
+                }
+                for sec in stride(from: countdownSeconds, through: 1, by: -1) {
                     countdownValue = sec
                     try? await Task.sleep(nanoseconds: 700_000_000)
                 }
@@ -159,7 +281,7 @@ public final class StudioAppState: ObservableObject {
                 lastProofImage = CollageRenderer.render(document: editor.document, photos: capturedPhotos, scale: 0.4)
                 if !captureModeAutomatic { break }
             }
-            if capturedPhotos.count >= needed, let ev = events.first(where: { $0.id == selectedEventID }),
+            if capturedPhotos.count >= needed, let ev = activeEvent,
                let finalImg = CollageRenderer.render(document: editor.document, photos: capturedPhotos, scale: 1.0),
                let collageData = CollageRenderer.jpegData(from: finalImg) {
                 let rawDatas = capturedPhotos.compactMap { CollageRenderer.jpegData(from: $0) }
@@ -169,5 +291,16 @@ public final class StudioAppState: ObservableObject {
                 }
             }
         }
+    }
+}
+
+public extension Color {
+    func toStudioHex() -> String? {
+        let ns = NSColor(self).usingColorSpace(.sRGB)
+        guard let c = ns else { return nil }
+        let r = Int(round(c.redComponent * 255))
+        let g = Int(round(c.greenComponent * 255))
+        let b = Int(round(c.blueComponent * 255))
+        return String(format: "#%02X%02X%02X", r, g, b)
     }
 }

@@ -234,17 +234,37 @@ struct CaptureWorkspaceView: View {
 // MARK: - Events Workspace
 struct EventsWorkspaceView: View {
     @EnvironmentObject var state: StudioAppState
+    @State private var searchText: String = ""
+    @State private var pendingDeleteEvent: EventRecord?
+    @State private var templateThumbnails: [String: NSImage] = [:]
+    @State private var savedBannerVisible: Bool = false
+
+    private var filteredEvents: [EventRecord] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return state.events }
+        return state.events.filter {
+            $0.name.lowercased().contains(q) || $0.branding.title.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
         let p = state.palette
         HSplitView {
+            // Left Events Sidebar
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 6) {
                     Text("Events")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
-                        let ev = EventRecord(name: "New Event \(state.events.count + 1)")
+                        let ev = EventRecord(
+                            name: "New Event \(state.events.count + 1)",
+                            branding: EventBranding(
+                                title: state.studioName.isEmpty ? "Photo Booth" : state.studioName,
+                                subtitle: "Tap to start your session",
+                                accentColor: state.palette.accent
+                            )
+                        )
                         try? state.store.saveEvent(ev)
                         state.reloadLibrary()
                         state.selectedEventID = ev.id
@@ -256,29 +276,53 @@ struct EventsWorkspaceView: View {
                     .controlSize(.small)
                     .help("Create New Event")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .background(Color(studioHex: p.bgChrome))
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Filter events…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 6)
+                .background(Color(studioHex: p.bgChrome))
+
                 Divider()
 
-                if state.events.isEmpty {
+                if filteredEvents.isEmpty {
                     ContentUnavailableView {
-                        Label("No Events", systemImage: "calendar.badge.plus")
+                        Label(searchText.isEmpty ? "No Events" : "No Matching Events", systemImage: "calendar.badge.plus")
                     } description: {
-                        Text("Create an event to organize sessions, countdown timing, and sharing.")
+                        Text(searchText.isEmpty ? "Create an event to organize strips, branding, countdowns, and sharing." : "Try another search term.")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List(state.events) { ev in
+                    List(filteredEvents) { ev in
                         let sel = state.selectedEventID == ev.id
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ev.name)
-                                .font(.callout.weight(sel ? .semibold : .regular))
-                            Text("Updated \(ev.updatedAt.prefix(10))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(Color(studioHex: ev.branding.accentColor))
+                                .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ev.name)
+                                    .font(.callout.weight(sel ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Text("\(ev.settings.templates.count) strips · Updated \(ev.updatedAt.prefix(10))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .padding(.horizontal, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
@@ -287,6 +331,18 @@ struct EventsWorkspaceView: View {
                         )
                         .contentShape(Rectangle())
                         .onTapGesture { state.selectedEventID = ev.id }
+                        .contextMenu {
+                            Button("Duplicate Event") {
+                                if let copy = try? state.store.duplicateEvent(ev) {
+                                    state.reloadLibrary()
+                                    state.selectedEventID = copy.id
+                                }
+                            }
+                            Divider()
+                            Button("Delete Event", role: .destructive) {
+                                pendingDeleteEvent = ev
+                            }
+                        }
                         .accessibilityElement(children: .combine)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -295,41 +351,219 @@ struct EventsWorkspaceView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .frame(minWidth: 230, idealWidth: 260, maxWidth: 340)
+            .frame(minWidth: 230, idealWidth: 255, maxWidth: 330)
             .background(Color(studioHex: p.bgPanel))
 
+            // Right Event Builder Detail
             if let idx = state.events.firstIndex(where: { $0.id == state.selectedEventID }) {
                 Form {
-                    Section("Event Details") {
-                        TextField("Event Name", text: $state.events[idx].name)
-                        LabeledContent("Updated") {
-                            Text(String(state.events[idx].updatedAt.prefix(10)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                    // 1. Live Guest Branding Preview + Identity
+                    Section("Guest Branding & Identity") {
+                        // Live Banner Preview
+                        HStack(spacing: 12) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(studioHex: state.events[idx].branding.accentColor))
+                                .frame(width: 6, height: 42)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(state.events[idx].branding.title.isEmpty ? state.events[idx].name : state.events[idx].branding.title)
+                                    .font(.headline)
+                                Text(state.events[idx].branding.subtitle.isEmpty ? "Welcome to the Photo Booth" : state.events[idx].branding.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(state.events[idx].settings.countdown)s")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(studioHex: state.events[idx].branding.accentColor).opacity(0.16), in: Capsule())
+                        }
+                        .padding(.vertical, 4)
+
+                        TextField("Event Name (Internal)", text: $state.events[idx].name)
+                        TextField("Guest Display Title", text: $state.events[idx].branding.title)
+                        TextField("Guest Subtitle / Prompt", text: $state.events[idx].branding.subtitle)
+
+                        LabeledContent("Event Accent Color") {
+                            HStack(spacing: 8) {
+                                Text(state.events[idx].branding.accentColor)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                ColorPicker("", selection: Binding(
+                                    get: { Color(studioHex: state.events[idx].branding.accentColor) },
+                                    set: { col in
+                                        if let hex = col.toStudioHex() {
+                                            state.events[idx].branding.accentColor = hex
+                                        }
+                                    }
+                                ), supportsOpacity: false)
+                                .labelsHidden()
+                            }
                         }
                     }
 
-                    Section("Booth Behavior") {
+                    // 2. Assigned Strips & Frames
+                    Section("Assigned Strips & Frames") {
+                        if state.templates.isEmpty {
+                            Text("No strip templates yet. Create one below to start designing.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
+                                ForEach(state.templates, id: \.filename) { item in
+                                    let assigned = state.events[idx].settings.templates.contains(item.filename)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .topTrailing) {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(Color(studioHex: p.bgCanvas))
+                                            if let thumb = templateThumbnails[item.filename] {
+                                                Image(nsImage: thumb)
+                                                    .resizable()
+                                                    .aspectRatio(contentMode: .fit)
+                                                    .padding(6)
+                                            } else {
+                                                Image(systemName: "photo.on.rectangle")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Image(systemName: assigned ? "checkmark.circle.fill" : "circle")
+                                                .symbolRenderingMode(.hierarchical)
+                                                .foregroundStyle(assigned ? Color(studioHex: p.accent) : .secondary)
+                                                .padding(6)
+                                        }
+                                        .frame(height: 112)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            toggleTemplate(item.filename, forEventIndex: idx)
+                                        }
+
+                                        Text(item.name)
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+
+                                        HStack(spacing: 6) {
+                                            Button {
+                                                toggleTemplate(item.filename, forEventIndex: idx)
+                                            } label: {
+                                                Text(assigned ? "Assigned" : "Assign").frame(maxWidth: .infinity)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+
+                                            Button {
+                                                state.loadTemplate(url: item.url)
+                                                state.activeTab = .frames
+                                            } label: {
+                                                Text("Edit").frame(maxWidth: .infinity)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                    .padding(8)
+                                    .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(assigned ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: assigned ? 1.5 : 1)
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                if let url = state.createNewTemplate(name: "\(state.events[idx].name) 2x6", width: 600, height: 1800) {
+                                    state.events[idx].settings.templates.append(url.lastPathComponent)
+                                    try? state.store.saveEvent(state.events[idx])
+                                    state.activeTab = .frames
+                                }
+                            } label: {
+                                Label("New 2×6 Strip", systemImage: "plus.rectangle.portrait")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                if let url = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800) {
+                                    state.events[idx].settings.templates.append(url.lastPathComponent)
+                                    try? state.store.saveEvent(state.events[idx])
+                                    state.activeTab = .frames
+                                }
+                            } label: {
+                                Label("New 4×6 Frame", systemImage: "plus.rectangle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+
+                    // 3. Capture, Print & Sharing Behavior
+                    Section("Booth Behavior & Delivery") {
                         Stepper(value: $state.events[idx].settings.countdown, in: 1...15) {
                             LabeledContent("Countdown Timer") {
-                                Text("\(state.events[idx].settings.countdown) seconds")
+                                Text("\(state.events[idx].settings.countdown) sec")
                                     .monospacedDigit()
                                     .contentTransition(.numericText())
                             }
                         }
+                        Stepper(value: $state.events[idx].settings.betweenShotDelay, in: 0...10) {
+                            LabeledContent("Delay Between Shots") {
+                                Text("\(state.events[idx].settings.betweenShotDelay) sec")
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                            }
+                        }
+                        Toggle("Allow Photo Filters", isOn: $state.events[idx].settings.filters)
+                        Toggle("Enable Printing", isOn: $state.events[idx].settings.printEnabled)
+                        if state.events[idx].settings.printEnabled {
+                            Stepper(value: $state.events[idx].settings.printCopies, in: 1...6) {
+                                LabeledContent("Default Print Copies") {
+                                    Text("\(state.events[idx].settings.printCopies)")
+                                        .monospacedDigit()
+                                }
+                            }
+                        }
                         Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
+                        Toggle("Include in Public Event Gallery", isOn: $state.events[idx].settings.publicGallery)
                     }
 
+                    // 4. Actions
                     Section {
                         HStack(spacing: 10) {
                             Button("Save Changes") {
                                 try? state.store.saveEvent(state.events[idx])
                                 state.statusMessage = "Saved event \(state.events[idx].name)"
+                                savedBannerVisible = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    savedBannerVisible = false
+                                }
                             }
                             .buttonStyle(.borderedProminent)
 
                             Button("Open in Capture") {
+                                try? state.store.saveEvent(state.events[idx])
                                 state.activeTab = .capture
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button("Duplicate") {
+                                if let copy = try? state.store.duplicateEvent(state.events[idx]) {
+                                    state.reloadLibrary()
+                                    state.selectedEventID = copy.id
+                                }
+                            }
+                            .buttonStyle(.bordered)
+
+                            Spacer()
+
+                            if savedBannerVisible {
+                                Label("Saved", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color(studioHex: p.success))
+                            }
+
+                            Button("Delete Event", role: .destructive) {
+                                pendingDeleteEvent = state.events[idx]
                             }
                             .buttonStyle(.bordered)
                         }
@@ -347,6 +581,41 @@ struct EventsWorkspaceView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(studioHex: p.bgApp))
+            }
+        }
+        .onAppear { loadTemplateThumbnails() }
+        .onChange(of: state.templates.count) { _, _ in loadTemplateThumbnails() }
+        .alert("Delete Event?", isPresented: Binding(
+            get: { pendingDeleteEvent != nil },
+            set: { if !$0 { pendingDeleteEvent = nil } }
+        )) {
+            Button("Cancel", role: .cancel) { pendingDeleteEvent = nil }
+            Button("Delete", role: .destructive) {
+                if let ev = pendingDeleteEvent {
+                    try? state.store.deleteEvent(id: ev.id)
+                    state.reloadLibrary()
+                }
+                pendingDeleteEvent = nil
+            }
+        } message: {
+            Text("This removes \"\(pendingDeleteEvent?.name ?? "")\" and its event configuration from disk.")
+        }
+    }
+
+    private func toggleTemplate(_ filename: String, forEventIndex idx: Int) {
+        if let existing = state.events[idx].settings.templates.firstIndex(of: filename) {
+            state.events[idx].settings.templates.remove(at: existing)
+        } else {
+            state.events[idx].settings.templates.append(filename)
+        }
+    }
+
+    private func loadTemplateThumbnails() {
+        for item in state.templates {
+            if templateThumbnails[item.filename] != nil { continue }
+            if let doc = try? LayoutDocument.load(from: item.url),
+               let img = CollageRenderer.render(document: doc, photos: [], scale: 0.16) {
+                templateThumbnails[item.filename] = img
             }
         }
     }
