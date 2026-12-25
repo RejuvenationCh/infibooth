@@ -10,8 +10,10 @@ struct InfiBoothMainApp: App {
         WindowGroup {
             StudioRootView()
                 .environmentObject(state)
-                .frame(minWidth: 1040, minHeight: 700)
+                .frame(minWidth: 1000, minHeight: 660)
                 .tint(Color(studioHex: state.palette.accent))
+                .dynamicTypeSize(state.uiDensity.dynamicTypeSize)
+                .controlSize(state.uiDensity.preferredControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
         }
         .windowToolbarStyle(.unified(showsTitle: false))

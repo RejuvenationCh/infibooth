@@ -252,10 +252,7 @@ struct EventsWorkspaceView: View {
         HSplitView {
             // Left Events Sidebar
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Text("Events")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
+                VStack(spacing: 6) {
                     Button {
                         let ev = EventRecord(
                             name: "New Event \(state.events.count + 1)",
@@ -270,29 +267,24 @@ struct EventsWorkspaceView: View {
                         state.selectedEventID = ev.id
                     } label: {
                         Label("New Event", systemImage: "plus")
-                            .labelStyle(.iconOnly)
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .help("Create New Event")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(studioHex: p.bgChrome))
 
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Filter events…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.caption)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Filter events…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.horizontal, 8)
-                .padding(.bottom, 6)
+                .padding(8)
                 .background(Color(studioHex: p.bgChrome))
 
                 Divider()
@@ -354,9 +346,63 @@ struct EventsWorkspaceView: View {
             .frame(minWidth: 230, idealWidth: 255, maxWidth: 330)
             .background(Color(studioHex: p.bgPanel))
 
-            // Right Event Builder Detail
+            // Right Event Builder Detail with pinned Action Bar
             if let idx = state.events.firstIndex(where: { $0.id == state.selectedEventID }) {
-                Form {
+                VStack(spacing: 0) {
+                    // Pinned Event Action Bar (always visible — no scrolling to Save/Duplicate/Delete)
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color(studioHex: state.events[idx].branding.accentColor))
+                            .frame(width: 9, height: 9)
+                            .accessibilityHidden(true)
+                        Text(state.events[idx].name)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if savedBannerVisible {
+                            Label("Saved", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(studioHex: p.success))
+                        }
+                        Spacer()
+                        Button("Duplicate") {
+                            if let copy = try? state.store.duplicateEvent(state.events[idx]) {
+                                state.reloadLibrary()
+                                state.selectedEventID = copy.id
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Delete", role: .destructive) {
+                            pendingDeleteEvent = state.events[idx]
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Open in Capture") {
+                            try? state.store.saveEvent(state.events[idx])
+                            state.activeTab = .capture
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Save") {
+                            try? state.store.saveEvent(state.events[idx])
+                            state.statusMessage = "Saved event \(state.events[idx].name)"
+                            savedBannerVisible = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                savedBannerVisible = false
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color(studioHex: p.bgChrome))
+                    Divider()
+
+                    Form {
                     // 1. Live Guest Branding Preview + Identity
                     Section("Guest Branding & Identity") {
                         // Live Banner Preview
@@ -526,52 +572,11 @@ struct EventsWorkspaceView: View {
                         Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
                         Toggle("Include in Public Event Gallery", isOn: $state.events[idx].settings.publicGallery)
                     }
-
-                    // 4. Actions
-                    Section {
-                        HStack(spacing: 10) {
-                            Button("Save Changes") {
-                                try? state.store.saveEvent(state.events[idx])
-                                state.statusMessage = "Saved event \(state.events[idx].name)"
-                                savedBannerVisible = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                    savedBannerVisible = false
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-
-                            Button("Open in Capture") {
-                                try? state.store.saveEvent(state.events[idx])
-                                state.activeTab = .capture
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button("Duplicate") {
-                                if let copy = try? state.store.duplicateEvent(state.events[idx]) {
-                                    state.reloadLibrary()
-                                    state.selectedEventID = copy.id
-                                }
-                            }
-                            .buttonStyle(.bordered)
-
-                            Spacer()
-
-                            if savedBannerVisible {
-                                Label("Saved", systemImage: "checkmark.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color(studioHex: p.success))
-                            }
-
-                            Button("Delete Event", role: .destructive) {
-                                pendingDeleteEvent = state.events[idx]
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
                 .background(Color(studioHex: p.bgApp))
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(

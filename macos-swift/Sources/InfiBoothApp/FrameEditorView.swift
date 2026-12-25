@@ -10,6 +10,14 @@ struct FrameEditorView: View {
     @ScaledMetric(relativeTo: .caption) private var baseToolSize: CGFloat = 26
     @ScaledMetric(relativeTo: .caption2) private var baseHandleSize: CGFloat = 6.5
 
+    private enum LeftSidebarMode: String, CaseIterable, Identifiable {
+        case frames = "Frames"
+        case layers = "Layers"
+        var id: String { rawValue }
+    }
+
+    @State private var sidebarMode: LeftSidebarMode = .frames
+    @State private var pendingDeleteTemplate: (filename: String, url: URL, name: String)?
     @State private var zoom: CGFloat = 1.0
     @State private var snapEnabled: Bool = true
     @State private var gridEnabled: Bool = false
@@ -56,6 +64,20 @@ struct FrameEditorView: View {
                 defaultsLoaded = true
             }
         }
+        .alert("Delete Frame?", isPresented: Binding(
+            get: { pendingDeleteTemplate != nil },
+            set: { if !$0 { pendingDeleteTemplate = nil } }
+        )) {
+            Button("Cancel", role: .cancel) { pendingDeleteTemplate = nil }
+            Button("Delete", role: .destructive) {
+                if let item = pendingDeleteTemplate {
+                    state.deleteTemplate(url: item.url)
+                }
+                pendingDeleteTemplate = nil
+            }
+        } message: {
+            Text("This permanently deletes \"\(pendingDeleteTemplate?.name ?? "")\" from your templates folder.")
+        }
     }
 
     // MARK: - Document Context Bar
@@ -89,6 +111,26 @@ struct FrameEditorView: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(Color(studioHex: p.bgRaised), in: Capsule())
+
+            Menu {
+                Button("2×6 Photo Strip (600×1800)") {
+                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                }
+                Button("4×6 Portrait (1200×1800)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                }
+                Button("4×6 Landscape (1800×1200)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                }
+                Button("4×4 Square (1200×1200)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                }
+            } label: {
+                Label("New Frame", systemImage: "plus")
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .fixedSize()
 
             Spacer()
 
@@ -149,23 +191,121 @@ struct FrameEditorView: View {
         .background(Color(studioHex: p.bgChrome))
     }
 
-    // MARK: - Layers Sidebar
+    // MARK: - Frames & Layers Sidebar
     private func layersPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Layers")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("\(state.editor.document.layers.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+            Picker("", selection: $sidebarMode) {
+                ForEach(LeftSidebarMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(Color(studioHex: p.bgChrome))
             Divider()
 
+            if sidebarMode == .frames {
+                framesLibraryContent(p)
+            } else {
+                layersListContent(p)
+            }
+        }
+        .background(Color(studioHex: p.bgPanel))
+    }
+
+    private func framesLibraryContent(_ p: StudioPalette) -> some View {
+        VStack(spacing: 0) {
+            Menu {
+                Button("2×6 Photo Strip (600×1800)") {
+                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                }
+                Button("4×6 Portrait (1200×1800)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                }
+                Button("4×6 Landscape (1800×1200)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                }
+                Button("4×4 Square (1200×1200)") {
+                    _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                }
+            } label: {
+                Label("Create New Frame", systemImage: "plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .padding(8)
+
+            Divider()
+
+            if state.templates.isEmpty {
+                ContentUnavailableView(
+                    "No Saved Frames",
+                    systemImage: "photo.on.rectangle.angled",
+                    description: Text("Click Create New Frame above to start designing a strip.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(state.templates, id: \.filename) { item in
+                    let isActive = state.activeTemplateURL == item.url
+                    HStack(spacing: 6) {
+                        Image(systemName: isActive ? "checkmark.circle.fill" : "doc.richtext")
+                            .font(.caption)
+                            .foregroundStyle(isActive ? Color(studioHex: p.accent) : .secondary)
+                            .accessibilityHidden(true)
+
+                        Text(item.name)
+                            .font(.callout.weight(isActive ? .semibold : .regular))
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        Button {
+                            state.duplicateTemplate(url: item.url)
+                        } label: {
+                            Image(systemName: "plus.square.on.square")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Duplicate \(item.name)")
+
+                        Button {
+                            pendingDeleteTemplate = item
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(Color(studioHex: p.error))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Delete \(item.name)")
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isActive ? Color(studioHex: p.selected) : .clear)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.loadTemplate(url: item.url)
+                        sidebarMode = .layers
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    private func layersListContent(_ p: StudioPalette) -> some View {
+        VStack(spacing: 0) {
             if state.editor.document.layers.isEmpty {
                 ContentUnavailableView {
                     Label("No Layers", systemImage: "square.stack.3d.up")
@@ -257,7 +397,6 @@ struct FrameEditorView: View {
             .padding(10)
             .background(Color(studioHex: p.bgChrome))
         }
-        .background(Color(studioHex: p.bgPanel))
     }
 
     private func layerRow(_ layer: LayoutLayer, p: StudioPalette) -> some View {
@@ -325,10 +464,13 @@ struct FrameEditorView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let doc = state.editor.document
-                let pad: CGFloat = 92
+                let railClearance: CGFloat = toolButtonSize + 44
+                let dockClearance: CGFloat = toolButtonSize + 44
+                let availW = max(120, geo.size.width - railClearance - 36)
+                let availH = max(120, geo.size.height - dockClearance - 32)
                 let fitScale = min(
-                    max(0.05, (geo.size.width - pad - 44) / CGFloat(doc.page.width)),
-                    max(0.05, (geo.size.height - pad - 44) / CGFloat(doc.page.height))
+                    max(0.05, availW / CGFloat(doc.page.width)),
+                    max(0.05, availH / CGFloat(doc.page.height))
                 )
                 let scale = fitScale * zoom
                 let artW = CGFloat(doc.page.width) * scale
@@ -387,7 +529,7 @@ struct FrameEditorView: View {
                         }
                     }
                     .frame(width: artW, height: artH)
-                    .offset(x: 16, y: -12)
+                    .offset(x: railClearance / 2 - 12, y: -dockClearance / 2 + 6)
 
                     // Floating Photoshop/Figma Liquid Glass Tool Rail
                     HStack {

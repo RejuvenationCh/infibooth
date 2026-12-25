@@ -206,6 +206,23 @@ public struct EventAndSessionStore: Sendable {
             }
     }
 
+    @discardableResult
+    public func duplicateTemplate(url: URL) throws -> URL {
+        var doc = try LayoutDocument.load(from: url)
+        doc.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        doc.name = "\(doc.name) Copy"
+        let safe = doc.name.replacingOccurrences(of: "/", with: "-")
+        let target = paths.templatesDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
+        try doc.save(to: target)
+        return target
+    }
+
+    public func deleteTemplate(url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// Fast read-only listing of saved sessions for a specific event (or all events when `eventID == nil`).
     public func listSessions(eventID: String? = nil, limit: Int = 200) -> [SessionSummary] {
         let fm = FileManager.default

@@ -39,6 +39,22 @@ public enum StudioDensity: String, CaseIterable, Identifiable, Sendable {
         case .comfortable: return 1.14
         }
     }
+
+    public var dynamicTypeSize: DynamicTypeSize {
+        switch self {
+        case .compact: return .small
+        case .standard: return .medium
+        case .comfortable: return .large
+        }
+    }
+
+    public var preferredControlSize: ControlSize {
+        switch self {
+        case .compact: return .small
+        case .standard: return .regular
+        case .comfortable: return .large
+        }
+    }
 }
 
 public enum CanvasBackdropStyle: String, CaseIterable, Identifiable, Sendable {
@@ -216,6 +232,29 @@ public final class StudioAppState: ObservableObject {
         } catch {
             statusMessage = "Save failed: \(error.localizedDescription)"
         }
+    }
+
+    public func duplicateTemplate(url: URL) {
+        if let copyURL = try? store.duplicateTemplate(url: url) {
+            templates = store.listTemplates()
+            loadTemplate(url: copyURL)
+        }
+    }
+
+    public func deleteTemplate(url: URL) {
+        try? store.deleteTemplate(url: url)
+        templates = store.listTemplates()
+        if activeTemplateURL == url {
+            if let first = templates.first {
+                loadTemplate(url: first.url)
+            } else {
+                activeTemplateURL = nil
+                editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
+                _ = editor.addPhotoLayer()
+                editor.isDirty = false
+            }
+        }
+        statusMessage = "Deleted frame"
     }
 
     public func applyTheme(_ id: StudioThemeID, accent: String? = nil) {
