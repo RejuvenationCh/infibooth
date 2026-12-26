@@ -602,4 +602,42 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(frame0.width, frame2.width)
         XCTAssertEqual(frame0.height, frame2.height)
     }
+
+    @MainActor
+    func testCameraDeviceResolutionMirrorFilterAndDryRun() async throws {
+        let builtIn = VideoDeviceInfo(id: "built-in-cam", name: "FaceTime HD Camera", isExternal: false)
+        let captureCard = VideoDeviceInfo(id: "camlink-4k", name: "Cam Link 4K", isExternal: true)
+
+        // Exact match when preferred device is connected
+        XCTAssertEqual(
+            CameraEngine.resolveVideoDeviceID(preferredID: "camlink-4k", available: [builtIn, captureCard]),
+            "camlink-4k"
+        )
+        // Graceful fallback when preferred external device was unplugged
+        XCTAssertEqual(
+            CameraEngine.resolveVideoDeviceID(preferredID: "unplugged-usb", available: [builtIn, captureCard]),
+            "built-in-cam"
+        )
+        // Empty preferred defaults to first available
+        XCTAssertEqual(
+            CameraEngine.resolveVideoDeviceID(preferredID: "", available: [builtIn, captureCard]),
+            "built-in-cam"
+        )
+        // Empty device list returns nil
+        XCTAssertNil(CameraEngine.resolveVideoDeviceID(preferredID: "any", available: []))
+
+        let engine = CameraEngine()
+        XCTAssertFalse(engine.mirrorPhotos)
+        XCTAssertEqual(engine.activeFilter, .none)
+        engine.setMirrorPhotos(true)
+        engine.setActiveFilter(.warmFilm)
+        engine.setSelectedVideoDeviceID("camlink-4k")
+        XCTAssertTrue(engine.mirrorPhotos)
+        XCTAssertEqual(engine.activeFilter, .warmFilm)
+        XCTAssertEqual(engine.selectedVideoDeviceID, "camlink-4k")
+
+        // Dry run without a live camera returns nil cleanly and never crashes
+        let dryRun = await engine.captureDryRunTestShot()
+        XCTAssertNil(dryRun)
+    }
 }

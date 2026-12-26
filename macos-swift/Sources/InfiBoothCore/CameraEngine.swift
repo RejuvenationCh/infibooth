@@ -61,6 +61,32 @@ public enum CameraResolutionPreset: String, CaseIterable, Identifiable, Sendable
     }
 }
 
+public struct VideoDeviceInfo: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let isExternal: Bool
+
+    public init(id: String, name: String, isExternal: Bool) {
+        self.id = id
+        self.name = name
+        self.isExternal = isExternal
+    }
+}
+
+public struct DryRunShotResult: Sendable {
+    public let imageData: Data
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let durationSeconds: Double
+
+    public init(imageData: Data, pixelWidth: Int, pixelHeight: Int, durationSeconds: Double) {
+        self.imageData = imageData
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.durationSeconds = durationSeconds
+    }
+}
+
 public struct CameraStatusSnapshot: Equatable, Sendable {
     public var available: Bool
     public var connecting: Bool
@@ -82,11 +108,26 @@ private final class PreviewGate: @unchecked Sendable {
     private let lock = NSLock()
     private var paused: Bool = false
     private var lastFrameTime: CFAbsoluteTime = 0
+    private var mirror: Bool = false
+    private var filter: PhotoFilterPreset = .none
 
     func setPaused(_ value: Bool) {
         lock.lock()
         paused = value
         lock.unlock()
+    }
+
+    func setRenderConfig(mirror: Bool? = nil, filter: PhotoFilterPreset? = nil) {
+        lock.lock()
+        if let mirror { self.mirror = mirror }
+        if let filter { self.filter = filter }
+        lock.unlock()
+    }
+
+    func renderConfig() -> (mirror: Bool, filter: PhotoFilterPreset) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (mirror, filter)
     }
 
     func shouldEmitFrame(minInterval: CFAbsoluteTime = 1.0 / 24.0) -> Bool {
@@ -125,6 +166,10 @@ public final class CameraEngine: NSObject {
     public var status: CameraStatusSnapshot
     public var previewImage: NSImage?
     public var resolutionPreset: CameraResolutionPreset = .maxPhoto
+    public var availableVideoDevices: [VideoDeviceInfo] = []
+    public var selectedVideoDeviceID: String = ""
+    public var mirrorPhotos: Bool = false
+    public var activeFilter: PhotoFilterPreset = .none
     public var isPreviewPaused: Bool = false
     public var detectedSensorSize: CGSize?
 
@@ -155,6 +200,52 @@ public final class CameraEngine: NSObject {
         guard paused != isPreviewPaused else { return }
         isPreviewPaused = paused
         previewGate.setPaused(paused)
+    }
+
+    public func setMirrorPhotos(_ enabled: Bool) {
+        guard enabled != mirrorPhotos else { return }
+        mirrorPhotos = enabled
+        previewGate.setRenderConfig(mirror: enabled)
+    }
+
+    public func setActiveFilter(_ filter: PhotoFilterPreset) {
+        guard filter != activeFilter else { return }
+        activeFilter = filter
+        previewGate.setRenderConfig(filter: filter)
+    }
+
+    public nonisolated static func resolveVideoDeviceID(preferredID: String, available: [VideoDeviceInfo]) -> String? {
+        guard !available.isEmpty else { return nil }
+        if !preferredID.isEmpty, available.contains(where: { $0.id == preferredID }) {
+            return preferredID
+        }
+        return available.first?.id
+    }
+
+    @discardableResult
+    public func refreshVideoDevices() -> [VideoDeviceInfo] {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
+            mediaType: .video,
+            position: .unspecified
+        )
+        let list = discovery.devices.map { dev in
+            VideoDeviceInfo(
+                id: dev.uniqueID,
+                name: dev.localizedName,
+                isExternal: dev.deviceType != .builtInWideAngleCamera
+            )
+        }
+        availableVideoDevices = list
+        return list
+    }
+
+    public func setSelectedVideoDeviceID(_ id: String) {
+        guard id != selectedVideoDeviceID else { return }
+        selectedVideoDeviceID = id
+        if status.backend == .webcam && (status.available || captureSession != nil) {
+            connect(backend: .webcam)
+        }
     }
 
     public func setResolutionPreset(_ preset: CameraResolutionPreset) {
@@ -264,9 +355,16 @@ public final class CameraEngine: NSObject {
         pendingPreview?.cancel()
         await pendingPreview?.value
 
+        let cfg = previewGate.renderConfig()
         let captured: (Data, CGImage?)? = await Self.runOnProcessQueue {
-            guard let data = Self.captureGPhotoStill(binary: bin) else { return nil }
-            return (data, Self.decodeCGImage(from: data))
+            guard let rawData = Self.captureGPhotoStill(binary: bin) else { return nil }
+            let processed = PhotoProcessor.processJPEGData(
+                rawData,
+                mirror: cfg.mirror,
+                filter: cfg.filter,
+                quality: 0.94
+            )
+            return (processed, Self.decodeCGImage(from: processed))
         }
 
         isCapturingStill = false
@@ -290,6 +388,27 @@ public final class CameraEngine: NSObject {
         return captureStillJPEG()
     }
 
+    /// Fires a single live shutter capture without creating a session on disk or uploading to Drive.
+    public func captureDryRunTestShot() async -> DryRunShotResult? {
+        guard status.available else { return nil }
+        let start = CFAbsoluteTimeGetCurrent()
+        guard let data = await captureStillJPEGAsync() else { return nil }
+        let elapsed = max(0.0, CFAbsoluteTimeGetCurrent() - start)
+        var width = 0
+        var height = 0
+        if let src = CGImageSourceCreateWithData(data as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            width = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
+            height = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        }
+        return DryRunShotResult(
+            imageData: data,
+            pixelWidth: width,
+            pixelHeight: height,
+            durationSeconds: elapsed
+        )
+    }
+
     // MARK: - gPhoto2 Live Preview & Shutter Execution
     private func startGPhotoPreviewLoop(binary: String, generation: Int) {
         gphotoPreviewTask?.cancel()
@@ -301,9 +420,11 @@ public final class CameraEngine: NSObject {
                     try? await Task.sleep(nanoseconds: 180_000_000)
                     continue
                 }
+                let cfg = self.previewGate.renderConfig()
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
-                    guard let data = Self.captureGPhotoPreviewFrame(binary: binary) else { return nil }
-                    return Self.decodeCGImage(from: data)
+                    guard let data = Self.captureGPhotoPreviewFrame(binary: binary),
+                          let cg = Self.decodeCGImage(from: data) else { return nil }
+                    return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }
                 if let cg = decodedCG {
@@ -458,6 +579,7 @@ public final class CameraEngine: NSObject {
 
     // MARK: - AVFoundation Webcam / Capture Card
     private func startAVFoundation() {
+        let discovered = refreshVideoDevices()
         let session = AVCaptureSession()
         let desiredPreset = resolutionPreset.avSessionPreset
         if session.canSetSessionPreset(desiredPreset) {
@@ -465,7 +587,10 @@ public final class CameraEngine: NSObject {
         } else {
             session.sessionPreset = .high
         }
-        guard let device = AVCaptureDevice.default(for: .video),
+        let resolvedID = Self.resolveVideoDeviceID(preferredID: selectedVideoDeviceID, available: discovered)
+        let device: AVCaptureDevice? = resolvedID.flatMap { AVCaptureDevice(uniqueID: $0) }
+            ?? AVCaptureDevice.default(for: .video)
+        guard let device,
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
             status = CameraStatusSnapshot(
@@ -474,6 +599,9 @@ public final class CameraEngine: NSObject {
                 message: "No Mac webcam or capture card available. Check macOS Camera privacy permission."
             )
             return
+        }
+        if selectedVideoDeviceID != device.uniqueID {
+            selectedVideoDeviceID = device.uniqueID
         }
         session.addInput(input)
         let output = AVCaptureVideoDataOutput()
@@ -508,7 +636,9 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
         guard extent.width > 0, extent.height > 0,
-              let cg = ciContext.createCGImage(ciImage, from: extent) else { return }
+              let rawCG = ciContext.createCGImage(ciImage, from: extent) else { return }
+        let cfg = previewGate.renderConfig()
+        let cg = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
         let size = CGSize(width: cg.width, height: cg.height)
         Task { @MainActor [weak self] in
             guard let self, !self.isPreviewPaused else { return }
