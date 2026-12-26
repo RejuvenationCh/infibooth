@@ -5,6 +5,16 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+private final class CachedThumbnailEntry: @unchecked Sendable {
+    let cgImage: CGImage
+    let mtime: Int64
+
+    init(cgImage: CGImage, mtime: Int64) {
+        self.cgImage = cgImage
+        self.mtime = mtime
+    }
+}
+
 /// High-DPI native CoreGraphics renderer for v3 LayoutDocuments + QR code generator.
 public enum CollageRenderer {
     public static func render(
@@ -28,6 +38,22 @@ public enum CollageRenderer {
             return CGImageSourceCreateImageAtIndex(src, 0, nil)
         }
         return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
+    }
+
+    /// Shared aspect-fit geometry used by CoreGraphics rendering, SwiftUI preview, and auto-cutout placement.
+    public static func aspectFitRect(imageSize: CGSize, in rect: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0, rect.width > 0, rect.height > 0 else {
+            return rect
+        }
+        let scale = min(rect.width / imageSize.width, rect.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        return CGRect(
+            x: rect.minX + (rect.width - w) * 0.5,
+            y: rect.minY + (rect.height - h) * 0.5,
+            width: w,
+            height: h
+        )
     }
 
     private static func renderCGImage(
@@ -73,11 +99,12 @@ public enum CollageRenderer {
                 }
             case .image:
                 if let assetKey = layer.asset, let asset = document.assets[assetKey],
-                   let img = decodeDataURI(asset.data), let cg = cgImage(from: img) {
+                   let cg = decodeDataURICGImage(asset.data) {
                     if (layer.fit ?? "contain") == "cover" {
                         drawImageCover(cg, in: rect, crop: LayoutCrop(), ctx: ctx)
                     } else {
-                        drawUnflipped(cg, in: rect, ctx: ctx)
+                        let fitRect = aspectFitRect(imageSize: CGSize(width: cg.width, height: cg.height), in: rect)
+                        drawUnflipped(cg, in: fitRect, ctx: ctx)
                     }
                 }
             case .text:
@@ -109,8 +136,9 @@ public enum CollageRenderer {
         return out as Data
     }
 
-    private nonisolated(unsafe) static let decodedImageCache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    // NSCache is internally thread-safe; storing immutable Sendable CGImage avoids cross-actor NSImage races.
+    private nonisolated(unsafe) static let decodedCGImageCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 48
         return cache
     }()
@@ -121,23 +149,37 @@ public enum CollageRenderer {
         return cache
     }()
 
-    private nonisolated(unsafe) static let thumbnailCache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private nonisolated(unsafe) static let thumbnailCache: NSCache<NSString, CachedThumbnailEntry> = {
+        let cache = NSCache<NSString, CachedThumbnailEntry>()
         cache.countLimit = 240
         return cache
     }()
 
-    private static func fastCacheKey(for uri: String) -> NSString {
+    private static func fastCacheKey(for uri: String) -> String {
         let utf8 = uri.utf8
-        let byteCount = utf8.count
-        let head = String(decoding: utf8.prefix(64), as: UTF8.self)
-        let tail = String(decoding: utf8.suffix(32), as: UTF8.self)
-        return "\(byteCount):\(head):\(tail)" as NSString
+        let n = utf8.count
+        func sample(offset: Int, length: Int) -> String {
+            guard n > 0 else { return "" }
+            let clampedOffset = max(0, min(n, offset))
+            let start = utf8.index(utf8.startIndex, offsetBy: clampedOffset)
+            let end = utf8.index(start, offsetBy: min(length, n - clampedOffset))
+            return String(decoding: utf8[start..<end], as: UTF8.self)
+        }
+        let head = sample(offset: 0, length: 48)
+        let q1 = sample(offset: n / 4, length: 24)
+        let mid = sample(offset: n / 2, length: 24)
+        let q3 = sample(offset: (n * 3) / 4, length: 24)
+        let tail = sample(offset: max(0, n - 32), length: 32)
+        return "\(n):\(head):\(q1):\(mid):\(q3):\(tail)"
     }
 
-    public static func decodeDataURI(_ uri: String) -> NSImage? {
-        let cacheKey = fastCacheKey(for: uri)
-        if let cached = decodedImageCache.object(forKey: cacheKey) {
+    internal static func cacheKeyForTesting(_ uri: String) -> String {
+        fastCacheKey(for: uri)
+    }
+
+    public static func decodeDataURICGImage(_ uri: String) -> CGImage? {
+        let cacheKey = fastCacheKey(for: uri) as NSString
+        if let cached = decodedCGImageCache.object(forKey: cacheKey) {
             return cached
         }
         let base64: String
@@ -147,11 +189,26 @@ public enum CollageRenderer {
             base64 = uri
         }
         guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-              let img = NSImage(data: data) else {
+              let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
-        decodedImageCache.setObject(img, forKey: cacheKey)
-        return img
+        let opts: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+        guard let cg = CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary) else {
+            return nil
+        }
+        decodedCGImageCache.setObject(cg, forKey: cacheKey)
+        return cg
+    }
+
+    public static func decodeDataURI(_ uri: String) -> NSImage? {
+        guard let cg = decodeDataURICGImage(uri) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    public static func prewarmDocumentAssets(_ doc: LayoutDocument) {
+        for asset in doc.assets.values {
+            _ = decodeDataURICGImage(asset.data)
+        }
     }
 
     public static func qrCodeImage(for urlString: String, size: CGFloat = 240) -> NSImage? {
@@ -173,14 +230,23 @@ public enum CollageRenderer {
         return img
     }
 
-    public static func cachedThumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
-        thumbnailCache.object(forKey: thumbnailCacheKey(for: url, maxPixelSize: maxPixelSize))
+    /// Pure in-memory lookup (zero disk stat syscalls, safe for SwiftUI body).
+    public static func cachedThumbnailCGImage(at url: URL, maxPixelSize: CGFloat = 360) -> CGImage? {
+        let key = "\(Int(round(maxPixelSize))):\(url.path)" as NSString
+        return thumbnailCache.object(forKey: key)?.cgImage
     }
 
-    public static func thumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
-        let key = thumbnailCacheKey(for: url, maxPixelSize: maxPixelSize)
-        if let cached = thumbnailCache.object(forKey: key) {
-            return cached
+    public static func cachedThumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
+        guard let cg = cachedThumbnailCGImage(at: url, maxPixelSize: maxPixelSize) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    /// Off-main-thread thumbnail decoder with mtime revalidation.
+    public static func thumbnailCGImage(at url: URL, maxPixelSize: CGFloat = 360) -> CGImage? {
+        let key = "\(Int(round(maxPixelSize))):\(url.path)" as NSString
+        let mtime = Int64((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
+        if let cached = thumbnailCache.object(forKey: key), cached.mtime == mtime {
+            return cached.cgImage
         }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
@@ -192,9 +258,13 @@ public enum CollageRenderer {
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
             return nil
         }
-        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        thumbnailCache.setObject(img, forKey: key)
-        return img
+        thumbnailCache.setObject(CachedThumbnailEntry(cgImage: cg, mtime: mtime), forKey: key)
+        return cg
+    }
+
+    public static func thumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
+        guard let cg = thumbnailCGImage(at: url, maxPixelSize: maxPixelSize) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
     public static func thumbnailJPEGData(from jpegData: Data, maxPixelSize: CGFloat = 360, quality: CGFloat = 0.82) -> Data? {
@@ -208,11 +278,6 @@ public enum CollageRenderer {
             return nil
         }
         return Self.jpegData(from: cg, quality: quality)
-    }
-
-    private static func thumbnailCacheKey(for url: URL, maxPixelSize: CGFloat) -> NSString {
-        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
-        return "\(Int(round(maxPixelSize))):\(Int64(mtime)):\(url.path)" as NSString
     }
 
     private static func cgImage(from image: NSImage) -> CGImage? {
@@ -234,11 +299,14 @@ public enum CollageRenderer {
         let imgW = CGFloat(cg.width)
         let imgH = CGFloat(cg.height)
         guard imgW > 0, imgH > 0 else { ctx.restoreGState(); return }
-        let baseScale = max(rect.width / imgW, rect.height / imgH) * CGFloat(crop.zoom)
+        let zoom = max(1.0, CGFloat(crop.zoom))
+        let baseScale = max(rect.width / imgW, rect.height / imgH) * zoom
         let drawW = imgW * baseScale
         let drawH = imgH * baseScale
-        let dx = rect.midX - drawW * CGFloat(crop.x)
-        let dy = rect.midY - drawH * CGFloat(crop.y)
+        let clampedX = min(1.0, max(0.0, CGFloat(crop.x)))
+        let clampedY = min(1.0, max(0.0, CGFloat(crop.y)))
+        let dx = rect.minX - (drawW - rect.width) * clampedX
+        let dy = rect.minY - (drawH - rect.height) * clampedY
         drawUnflipped(cg, in: CGRect(x: dx, y: dy, width: drawW, height: drawH), ctx: ctx)
         ctx.restoreGState()
     }

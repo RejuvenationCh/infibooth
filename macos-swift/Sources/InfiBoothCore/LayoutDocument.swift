@@ -275,6 +275,8 @@ public struct LayoutEditorEngine: Sendable {
     public private(set) var undoStack: [LayoutDocument] = []
     public private(set) var redoStack: [LayoutDocument] = []
     public var isDirty: Bool = false
+    /// True only for freshly created untouched starter frames so importing artwork onto saved 1-slot frames never overwrites them.
+    public var isUntouchedStarter: Bool = false
 
     public init(document: LayoutDocument = LayoutDocument()) {
         self.document = document
@@ -290,6 +292,7 @@ public struct LayoutEditorEngine: Sendable {
         if undoStack.count > 60 { undoStack.removeFirst() }
         redoStack.removeAll()
         isDirty = true
+        isUntouchedStarter = false
     }
 
     @discardableResult
@@ -374,25 +377,57 @@ public struct LayoutEditorEngine: Sendable {
         }
     }
 
+    public struct PreparedArtwork: Sendable {
+        public let filename: String
+        public let dataURI: String
+        public let analysis: ImageAnalysisResult?
+
+        public init(filename: String, dataURI: String, analysis: ImageAnalysisResult?) {
+            self.filename = filename
+            self.dataURI = dataURI
+            self.analysis = analysis
+        }
+
+        /// Off-main-thread artwork prep (base64 encoding + alpha cutout analysis + decode cache warm).
+        public static func prepare(filename: String, imageData: Data, bleedPixels: Double = 4.0) -> PreparedArtwork {
+            let analysis = FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels)
+            let isJPEG = imageData.count >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8
+            let mime = isJPEG ? "image/jpeg" : "image/png"
+            let dataURI = "data:\(mime);base64," + imageData.base64EncodedString()
+            _ = CollageRenderer.decodeDataURICGImage(dataURI)
+            return PreparedArtwork(filename: filename, dataURI: dataURI, analysis: analysis)
+        }
+    }
+
     public mutating func addArtworkLayer(filename: String, imageData: Data) -> LayoutLayer {
         importArtworkSmart(filename: filename, imageData: imageData, autoPlaceWhenEmpty: false).layer
     }
 
-    /// Smart artwork import: transparent PNGs go on top (and auto-place photo slots behind when starting
-    /// from an empty/starter frame), while opaque backgrounds go behind existing photo slots.
+    /// Smart artwork import: transparent PNGs go on top (and auto-place photo slots behind ONLY when starting
+    /// from an empty or untouched starter frame), while opaque backgrounds go behind existing photo slots.
     public mutating func importArtworkSmart(
         filename: String,
         imageData: Data,
         bleedPixels: Double = 4.0,
         autoPlaceWhenEmpty: Bool = true
     ) -> ArtworkImportOutcome {
+        let prepared = PreparedArtwork.prepare(filename: filename, imageData: imageData, bleedPixels: bleedPixels)
+        return applyPreparedArtwork(prepared, autoPlaceWhenEmpty: autoPlaceWhenEmpty)
+    }
+
+    /// Commits off-main-thread prepared artwork onto the document on @MainActor in O(1).
+    public mutating func applyPreparedArtwork(
+        _ prepared: PreparedArtwork,
+        autoPlaceWhenEmpty: Bool = true
+    ) -> ArtworkImportOutcome {
         let isStarterDoc = document.layers.isEmpty || (
-            document.layers.count == 1
+            isUntouchedStarter
+            && document.layers.count == 1
             && document.layers[0].type == .photo
             && !isDirty
         )
         pushUndo()
-        let analysis = FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels)
+        let analysis = prepared.analysis
         let hasTransparency = analysis?.hasTransparency ?? false
         let cutouts = analysis?.cutouts ?? []
 
@@ -405,15 +440,12 @@ public struct LayoutEditorEngine: Sendable {
             }
         }
 
-        let isJPEG = imageData.count >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8
-        let mime = isJPEG ? "image/jpeg" : "image/png"
         let assetID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
-        let b64 = "data:\(mime);base64," + imageData.base64EncodedString()
-        document.assets[String(assetID)] = LayoutAsset(filename: filename, data: b64)
+        document.assets[String(assetID)] = LayoutAsset(filename: prepared.filename, data: prepared.dataURI)
 
         let layer = LayoutLayer(
             type: .image,
-            name: filename,
+            name: prepared.filename,
             x: 0, y: 0,
             width: Double(document.page.width),
             height: Double(document.page.height),
@@ -425,14 +457,15 @@ public struct LayoutEditorEngine: Sendable {
         if hasTransparency {
             if autoPlaceWhenEmpty && isStarterDoc && !cutouts.isEmpty {
                 document.layers.removeAll { $0.type == .photo }
-                let scaleX = Double(document.page.width) / Double(max(1, analysis?.pixelWidth ?? document.page.width))
-                let scaleY = Double(document.page.height) / Double(max(1, analysis?.pixelHeight ?? document.page.height))
+                let renderRect = Self.overlayContentRect(for: layer, imageWidth: analysis?.pixelWidth ?? document.page.width, imageHeight: analysis?.pixelHeight ?? document.page.height)
+                let scaleX = Double(renderRect.width) / Double(max(1, analysis?.pixelWidth ?? document.page.width))
+                let scaleY = Double(renderRect.height) / Double(max(1, analysis?.pixelHeight ?? document.page.height))
                 for (i, cutout) in cutouts.enumerated() {
                     let slot = LayoutLayer(
                         type: .photo,
                         name: "Photo \(i + 1)",
-                        x: (cutout.x * scaleX).rounded(),
-                        y: (cutout.y * scaleY).rounded(),
+                        x: (Double(renderRect.minX) + cutout.x * scaleX).rounded(),
+                        y: (Double(renderRect.minY) + cutout.y * scaleY).rounded(),
                         width: max(24.0, (cutout.width * scaleX).rounded()),
                         height: max(24.0, (cutout.height * scaleY).rounded()),
                         source: i,
@@ -457,6 +490,30 @@ public struct LayoutEditorEngine: Sendable {
         )
     }
 
+    private static func overlayContentRect(for overlay: LayoutLayer, imageWidth: Int, imageHeight: Int) -> CGRect {
+        let box = CGRect(x: overlay.x, y: overlay.y, width: overlay.width, height: overlay.height)
+        if (overlay.fit ?? "contain") == "cover" {
+            return box
+        }
+        return CollageRenderer.aspectFitRect(
+            imageSize: CGSize(width: max(1, imageWidth), height: max(1, imageHeight)),
+            in: box
+        )
+    }
+
+    public static func analyzeOverlayAssetDataURI(_ dataURI: String, bleedPixels: Double = 4.0) -> ImageAnalysisResult? {
+        let rawB64: String
+        if let comma = dataURI.firstIndex(of: ",") {
+            rawB64 = String(dataURI[dataURI.index(after: comma)...])
+        } else {
+            rawB64 = dataURI
+        }
+        guard let imageData = Data(base64Encoded: rawB64, options: .ignoreUnknownCharacters) else {
+            return nil
+        }
+        return FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels)
+    }
+
     @discardableResult
     public mutating func autoPlacePhotoSlots(
         forOverlayLayerID id: String,
@@ -466,17 +523,21 @@ public struct LayoutEditorEngine: Sendable {
         guard let overlayIdx = document.layers.firstIndex(where: { $0.id == id }),
               document.layers[overlayIdx].type == .image,
               let assetKey = document.layers[overlayIdx].asset,
-              let asset = document.assets[assetKey] else {
+              let asset = document.assets[assetKey],
+              let analysis = Self.analyzeOverlayAssetDataURI(asset.data, bleedPixels: bleedPixels) else {
             return 0
         }
-        let rawB64: String
-        if let comma = asset.data.firstIndex(of: ",") {
-            rawB64 = String(asset.data[asset.data.index(after: comma)...])
-        } else {
-            rawB64 = asset.data
-        }
-        guard let imageData = Data(base64Encoded: rawB64, options: .ignoreUnknownCharacters),
-              let analysis = FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels),
+        return applyAutoPlacedCutouts(analysis, forOverlayLayerID: id, replaceExisting: replaceExisting)
+    }
+
+    @discardableResult
+    public mutating func applyAutoPlacedCutouts(
+        _ analysis: ImageAnalysisResult,
+        forOverlayLayerID id: String,
+        replaceExisting: Bool = true
+    ) -> Int {
+        guard let overlayIdx = document.layers.firstIndex(where: { $0.id == id }),
+              document.layers[overlayIdx].type == .image,
               !analysis.cutouts.isEmpty else {
             return 0
         }
@@ -486,10 +547,11 @@ public struct LayoutEditorEngine: Sendable {
         if replaceExisting {
             document.layers.removeAll { $0.type == .photo && !$0.locked }
         }
-        let scaleX = overlay.width / Double(max(1, analysis.pixelWidth))
-        let scaleY = overlay.height / Double(max(1, analysis.pixelHeight))
+        let renderRect = Self.overlayContentRect(for: overlay, imageWidth: analysis.pixelWidth, imageHeight: analysis.pixelHeight)
+        let scaleX = Double(renderRect.width) / Double(max(1, analysis.pixelWidth))
+        let scaleY = Double(renderRect.height) / Double(max(1, analysis.pixelHeight))
         let insertIndex = document.layers.firstIndex(where: { $0.id == id }) ?? document.layers.count
-        let startSource = replaceExisting ? 0 : document.captureCount
+        let startSource = document.captureCount
 
         var created: [LayoutLayer] = []
         for (i, cutout) in analysis.cutouts.enumerated() {
@@ -497,8 +559,8 @@ public struct LayoutEditorEngine: Sendable {
             created.append(LayoutLayer(
                 type: .photo,
                 name: "Photo \(srcIdx + 1)",
-                x: (overlay.x + cutout.x * scaleX).rounded(),
-                y: (overlay.y + cutout.y * scaleY).rounded(),
+                x: (Double(renderRect.minX) + cutout.x * scaleX).rounded(),
+                y: (Double(renderRect.minY) + cutout.y * scaleY).rounded(),
                 width: max(24.0, (cutout.width * scaleX).rounded()),
                 height: max(24.0, (cutout.height * scaleY).rounded()),
                 source: srcIdx,
@@ -692,6 +754,8 @@ public struct LayoutEditorEngine: Sendable {
         let current = document.layers[idx]
         let locked = current.lockAspectRatio == true
         let ratio = max(0.05, current.width / max(1.0, current.height))
+        let minW = locked ? max(24.0, (24.0 * ratio).rounded(.up)) : 24.0
+        let minH = locked ? max(24.0, (24.0 / ratio).rounded(.up)) : 24.0
 
         var w = current.width
         var h = current.height
@@ -699,10 +763,10 @@ public struct LayoutEditorEngine: Sendable {
             w = max(24.0, nw)
             h = max(24.0, nh)
         } else if let nw = newWidth {
-            w = max(24.0, nw)
+            w = max(minW, nw)
             if locked { h = max(24.0, (w / ratio).rounded()) }
         } else if let nh = newHeight {
-            h = max(24.0, nh)
+            h = max(minH, nh)
             if locked { w = max(24.0, (h * ratio).rounded()) }
         } else {
             return
@@ -789,17 +853,19 @@ public struct LayoutEditorEngine: Sendable {
     }
 
     public mutating func replaceArtwork(forLayerID id: String, filename: String, imageData: Data) {
+        let prepared = PreparedArtwork.prepare(filename: filename, imageData: imageData)
+        applyPreparedArtworkReplacement(prepared, forLayerID: id)
+    }
+
+    public mutating func applyPreparedArtworkReplacement(_ prepared: PreparedArtwork, forLayerID id: String) {
         guard let idx = document.layers.firstIndex(where: { $0.id == id }),
               document.layers[idx].type == .image,
               !document.layers[idx].locked else { return }
         pushUndo()
-        let isJPEG = imageData.count >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8
-        let mime = isJPEG ? "image/jpeg" : "image/png"
         let assetID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
-        let b64 = "data:\(mime);base64," + imageData.base64EncodedString()
-        document.assets[String(assetID)] = LayoutAsset(filename: filename, data: b64)
+        document.assets[String(assetID)] = LayoutAsset(filename: prepared.filename, data: prepared.dataURI)
         document.layers[idx].asset = String(assetID)
-        document.layers[idx].name = filename
+        document.layers[idx].name = prepared.filename
     }
 
     public func copySelectedLayers() -> [LayoutLayer] {

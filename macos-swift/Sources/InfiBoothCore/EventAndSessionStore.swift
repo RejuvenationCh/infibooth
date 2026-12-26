@@ -125,12 +125,13 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
     public var captureCount: Int
     public var directory: URL
     public var previewImageURL: URL?
+    public var fullImageURL: URL?
     public var shareURL: String?
 
     public init(
         id: String, eventID: String, eventName: String, createdAt: String,
         status: String, captureCount: Int, directory: URL,
-        previewImageURL: URL?, shareURL: String? = nil
+        previewImageURL: URL?, fullImageURL: URL? = nil, shareURL: String? = nil
     ) {
         self.id = id
         self.eventID = eventID
@@ -140,6 +141,7 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
         self.captureCount = captureCount
         self.directory = directory
         self.previewImageURL = previewImageURL
+        self.fullImageURL = fullImageURL ?? previewImageURL
         self.shareURL = shareURL
     }
 }
@@ -167,15 +169,19 @@ public struct EventAndSessionStore: Sendable {
         return results.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    private static let eventIOQueue = DispatchQueue(label: "infibooth.events.io")
+
     public func saveEvent(_ event: EventRecord) throws {
-        var updated = event
-        updated.updatedAt = ISO8601DateFormatter().string(from: Date())
-        let dir = paths.eventsDir.appendingPathComponent(updated.id, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(updated)
-        try data.write(to: dir.appendingPathComponent("event.json"), options: .atomic)
+        try Self.eventIOQueue.sync {
+            var updated = event
+            updated.updatedAt = ISO8601DateFormatter().string(from: Date())
+            let dir = paths.eventsDir.appendingPathComponent(updated.id, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(updated)
+            try data.write(to: dir.appendingPathComponent("event.json"), options: .atomic)
+        }
     }
 
     @discardableResult
@@ -325,17 +331,23 @@ public struct EventAndSessionStore: Sendable {
                 let shareURL = (raw["share_url"] as? String) ?? ((raw["delivery"] as? [String: Any])?["url"] as? String)
 
                 let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
-                let candidates = [
+                let previewCandidates = [
                     outputsDir.appendingPathComponent("collage_small.jpg"),
                     outputsDir.appendingPathComponent("collage.jpg"),
                     outputsDir.appendingPathComponent("collage.png"),
                 ]
-                let preview = candidates.first { fm.fileExists(atPath: $0.path) }
+                let fullCandidates = [
+                    outputsDir.appendingPathComponent("collage.jpg"),
+                    outputsDir.appendingPathComponent("collage.png"),
+                    outputsDir.appendingPathComponent("collage_small.jpg"),
+                ]
+                let preview = previewCandidates.first { fm.fileExists(atPath: $0.path) }
+                let full = fullCandidates.first { fm.fileExists(atPath: $0.path) }
 
                 summaries.append(SessionSummary(
                     id: sid, eventID: event.id, eventName: event.name,
                     createdAt: created, status: status, captureCount: captures,
-                    directory: dir, previewImageURL: preview, shareURL: shareURL
+                    directory: dir, previewImageURL: preview, fullImageURL: full, shareURL: shareURL
                 ))
             }
         }
@@ -394,7 +406,7 @@ public struct EventAndSessionStore: Sendable {
         return SessionSummary(
             id: String(sid), eventID: event.id, eventName: event.name,
             createdAt: now, status: "completed", captureCount: captureImages.count,
-            directory: sessionDir, previewImageURL: previewURL, shareURL: shareURL
+            directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, shareURL: shareURL
         )
     }
 }
@@ -430,57 +442,61 @@ public struct StudioPreferencesStore: Sendable {
         return defaultValue
     }
 
+    private static let ioQueue = DispatchQueue(label: "infibooth.prefs.io")
+
     public func writeValue(section: String, key: String, value: String) {
         writeBatch([(section: section, key: key, value: value)])
     }
 
     public func writeBatch(_ updates: [(section: String, key: String, value: String)]) {
         guard !updates.isEmpty else { return }
-        let existing = (try? String(contentsOf: paths.configFile, encoding: .utf8)) ?? ""
-        var lines = existing.isEmpty ? [] : existing.components(separatedBy: .newlines)
+        Self.ioQueue.sync {
+            let existing = (try? String(contentsOf: paths.configFile, encoding: .utf8)) ?? ""
+            var lines = existing.isEmpty ? [] : existing.components(separatedBy: .newlines)
 
-        for update in updates {
-            let header = "[\(update.section)]"
-            var sectionStart: Int?
-            var sectionEnd = lines.count
+            for update in updates {
+                let header = "[\(update.section)]"
+                var sectionStart: Int?
+                var sectionEnd = lines.count
 
-            for (i, line) in lines.enumerated() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.caseInsensitiveCompare(header) == .orderedSame {
-                    sectionStart = i
-                } else if sectionStart != nil && trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-                    sectionEnd = i
-                    break
-                }
-            }
-
-            let replacement = "\(update.key) = \(update.value)"
-            if let start = sectionStart {
-                var replaced = false
-                for i in (start + 1)..<sectionEnd {
-                    let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
-                    if !trimmed.hasPrefix("#"), let eq = trimmed.firstIndex(of: "=") {
-                        let k = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
-                        if k.caseInsensitiveCompare(update.key) == .orderedSame {
-                            lines[i] = replacement
-                            replaced = true
-                            break
-                        }
+                for (i, line) in lines.enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.caseInsensitiveCompare(header) == .orderedSame {
+                        sectionStart = i
+                    } else if sectionStart != nil && trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                        sectionEnd = i
+                        break
                     }
                 }
-                if !replaced {
-                    lines.insert(replacement, at: sectionEnd)
-                }
-            } else {
-                if let last = lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
-                    lines.append("")
-                }
-                lines.append(header)
-                lines.append(replacement)
-            }
-        }
 
-        try? FileManager.default.createDirectory(at: paths.configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? (lines.joined(separator: "\n") + "\n").write(to: paths.configFile, atomically: true, encoding: .utf8)
+                let replacement = "\(update.key) = \(update.value)"
+                if let start = sectionStart {
+                    var replaced = false
+                    for i in (start + 1)..<sectionEnd {
+                        let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                        if !trimmed.hasPrefix("#"), let eq = trimmed.firstIndex(of: "=") {
+                            let k = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
+                            if k.caseInsensitiveCompare(update.key) == .orderedSame {
+                                lines[i] = replacement
+                                replaced = true
+                                break
+                            }
+                        }
+                    }
+                    if !replaced {
+                        lines.insert(replacement, at: sectionEnd)
+                    }
+                } else {
+                    if let last = lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                        lines.append("")
+                    }
+                    lines.append(header)
+                    lines.append(replacement)
+                }
+            }
+
+            try? FileManager.default.createDirectory(at: paths.configFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? (lines.joined(separator: "\n") + "\n").write(to: paths.configFile, atomically: true, encoding: .utf8)
+        }
     }
 }

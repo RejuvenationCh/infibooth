@@ -100,8 +100,22 @@ private final class PreviewGate: @unchecked Sendable {
     }
 }
 
-private final class DataBox: @unchecked Sendable {
-    var data = Data()
+private final class LockedData: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        storage.append(chunk)
+        lock.unlock()
+    }
+
+    func snapshot() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
 }
 
 /// Native macOS camera controller: AVFoundation for webcams/capture cards + real gPhoto2 USB DSLR live preview & shutter capture.
@@ -117,12 +131,14 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private var captureSession: AVCaptureSession?
     @ObservationIgnored private var videoOutput: AVCaptureVideoDataOutput?
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
+    @ObservationIgnored private nonisolated static let processQueue = DispatchQueue(label: "infibooth.camera.process", qos: .userInitiated)
     @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let previewGate = PreviewGate()
     @ObservationIgnored private var latestFrame: NSImage?
 
     @ObservationIgnored private var gphotoBinaryPath: String?
     @ObservationIgnored private var gphotoPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var connectGeneration: Int = 0
     @ObservationIgnored private var isCapturingStill: Bool = false
 
     public override init() {
@@ -160,6 +176,8 @@ public final class CameraEngine: NSObject {
 
     public func connect(backend: CameraBackendMode) {
         stop()
+        connectGeneration += 1
+        let gen = connectGeneration
         status = CameraStatusSnapshot(
             available: false, connecting: true, model: "",
             backend: backend, message: "Connecting..."
@@ -170,13 +188,13 @@ public final class CameraEngine: NSObject {
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
-                guard let self else { return }
-                let (bin, detected) = await Task.detached(priority: .userInitiated) {
+                let (bin, detected) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
                     let path = Self.findGPhoto2Binary()
                     let model = path.flatMap { Self.detectTetheredCameraCLI(binary: $0) }
                     return (path, model)
-                }.value
+                }
+                guard let self, self.connectGeneration == gen else { return }
 
                 if let bin, let detected {
                     self.gphotoBinaryPath = bin
@@ -185,7 +203,7 @@ public final class CameraEngine: NSObject {
                         backend: backend,
                         message: "USB DSLR connected via gPhoto2."
                     )
-                    self.startGPhotoPreviewLoop(binary: bin)
+                    self.startGPhotoPreviewLoop(binary: bin, generation: gen)
                 } else if bin == nil {
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
@@ -204,6 +222,7 @@ public final class CameraEngine: NSObject {
     }
 
     public func stop() {
+        connectGeneration += 1
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
         gphotoBinaryPath = nil
@@ -214,7 +233,9 @@ public final class CameraEngine: NSObject {
         }
         captureSession = nil
         videoOutput = nil
+        latestFrame = nil
         previewImage = nil
+        detectedSensorSize = nil
     }
 
     /// Synchronous fallback capture (for AVFoundation / tests).
@@ -234,19 +255,22 @@ public final class CameraEngine: NSObject {
         guard let bin = gphotoBinaryPath else {
             return captureStillJPEG()
         }
+        let gen = connectGeneration
 
-        // Pause live preview so gphoto2 has exclusive USB access for shutter + download
+        // Stop and await any in-flight preview subprocess before claiming USB for shutter capture
         isCapturingStill = true
-        gphotoPreviewTask?.cancel()
+        let pendingPreview = gphotoPreviewTask
         gphotoPreviewTask = nil
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        pendingPreview?.cancel()
+        await pendingPreview?.value
 
-        let captured: (Data, CGImage?)? = await Task.detached(priority: .userInitiated) {
+        let captured: (Data, CGImage?)? = await Self.runOnProcessQueue {
             guard let data = Self.captureGPhotoStill(binary: bin) else { return nil }
             return (data, Self.decodeCGImage(from: data))
-        }.value
+        }
 
         isCapturingStill = false
+        guard connectGeneration == gen else { return captured?.0 }
         if let (data, cg) = captured {
             if let cg {
                 let size = NSSize(width: cg.width, height: cg.height)
@@ -256,32 +280,32 @@ public final class CameraEngine: NSObject {
                 detectedSensorSize = size
             }
             if status.available, gphotoBinaryPath != nil {
-                startGPhotoPreviewLoop(binary: bin)
+                startGPhotoPreviewLoop(binary: bin, generation: gen)
             }
             return data
         }
         if status.available, gphotoBinaryPath != nil {
-            startGPhotoPreviewLoop(binary: bin)
+            startGPhotoPreviewLoop(binary: bin, generation: gen)
         }
         return captureStillJPEG()
     }
 
     // MARK: - gPhoto2 Live Preview & Shutter Execution
-    private func startGPhotoPreviewLoop(binary: String) {
+    private func startGPhotoPreviewLoop(binary: String, generation: Int) {
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
             var consecutiveFailures = 0
             while !Task.isCancelled {
-                guard let self else { break }
+                guard let self, self.connectGeneration == generation else { break }
                 if self.isCapturingStill || self.isPreviewPaused {
                     try? await Task.sleep(nanoseconds: 180_000_000)
                     continue
                 }
-                let decodedCG: CGImage? = await Task.detached(priority: .utility) {
+                let decodedCG: CGImage? = await Self.runOnProcessQueue {
                     guard let data = Self.captureGPhotoPreviewFrame(binary: binary) else { return nil }
                     return Self.decodeCGImage(from: data)
-                }.value
-                if Task.isCancelled { break }
+                }
+                if Task.isCancelled || self.connectGeneration != generation { break }
                 if let cg = decodedCG {
                     consecutiveFailures = 0
                     let size = NSSize(width: cg.width, height: cg.height)
@@ -301,6 +325,15 @@ public final class CameraEngine: NSObject {
         }
     }
 
+    /// Bridges blocking subprocess waits onto a dedicated GCD queue so Swift's cooperative pool never starves.
+    private nonisolated static func runOnProcessQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            processQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
     private nonisolated static func decodeCGImage(from data: Data) -> CGImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
@@ -312,7 +345,7 @@ public final class CameraEngine: NSObject {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// Runs an external process with a strict timeout, terminating hung subprocesses cleanly.
+    /// Runs an external process with a strict timeout using lock-protected readabilityHandlers (zero pipe-close races).
     public nonisolated static func runProcessWithTimeout(
         executablePath: String,
         arguments: [String],
@@ -326,24 +359,31 @@ public final class CameraEngine: NSObject {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        let outBox = LockedData()
+        outPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                outBox.append(chunk)
+            }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            }
+        }
+
         let sem = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in sem.signal() }
 
         do {
             try proc.run()
         } catch {
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
             return nil
-        }
-
-        let box = DataBox()
-        let readGroup = DispatchGroup()
-        readGroup.enter()
-        DispatchQueue.global(qos: .utility).async {
-            box.data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            readGroup.leave()
-        }
-        DispatchQueue.global(qos: .utility).async {
-            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
         }
 
         let waitResult = sem.wait(timeout: .now() + max(0.05, timeoutSeconds))
@@ -353,13 +393,19 @@ public final class CameraEngine: NSObject {
                 kill(proc.processIdentifier, SIGKILL)
                 _ = sem.wait(timeout: .now() + 0.15)
             }
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
             return nil
         }
 
-        _ = readGroup.wait(timeout: .now() + 1.0)
-        return (proc.terminationStatus, box.data)
+        // Detach handlers and drain any buffered bytes remaining in the pipe safely after exit.
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        let remaining = outPipe.fileHandleForReading.availableData
+        if !remaining.isEmpty {
+            outBox.append(remaining)
+        }
+        return (proc.terminationStatus, outBox.snapshot())
     }
 
     /// Releases macOS's `PTPCamera` background daemon if it grabbed the tethered USB DSLR.

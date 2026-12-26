@@ -5,13 +5,38 @@ import UniformTypeIdentifiers
 
 // MARK: - Commit-on-Enter / Unfocus Input Controls
 private struct CommittedNumberField: View {
+    let targetID: String
     let label: String
     let value: Double
     let palette: StudioPalette
     var precision: Int = 0
+    var readBack: (() -> Double)? = nil
+    let onCommit: (Double) -> Void
+
+    var body: some View {
+        CommittedNumberFieldBody(
+            label: label,
+            value: value,
+            palette: palette,
+            precision: precision,
+            readBack: readBack,
+            onCommit: onCommit
+        )
+        .id("\(targetID)-\(label)")
+    }
+}
+
+private struct CommittedNumberFieldBody: View {
+    let label: String
+    let value: Double
+    let palette: StudioPalette
+    var precision: Int = 0
+    var readBack: (() -> Double)? = nil
     let onCommit: (Double) -> Void
 
     @State private var draft: String = ""
+    @State private var baselineDraft: String = ""
+    @State private var suppressNextBlurCommit: Bool = false
     @FocusState private var isFocused: Bool
 
     private func formatted(_ val: Double) -> String {
@@ -23,13 +48,19 @@ private struct CommittedNumberField: View {
 
     private func commit() {
         let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let parsed = Double(cleaned) {
-            if abs(parsed - value) > 0.001 {
-                onCommit(parsed)
-            }
-            draft = formatted(parsed)
-        } else {
+        guard cleaned != baselineDraft else {
             draft = formatted(value)
+            return
+        }
+        if let parsed = Double(cleaned) {
+            onCommit(parsed)
+            let settled = formatted(readBack?() ?? parsed)
+            draft = settled
+            baselineDraft = settled
+        } else {
+            let settled = formatted(value)
+            draft = settled
+            baselineDraft = settled
         }
     }
 
@@ -45,11 +76,15 @@ private struct CommittedNumberField: View {
                 .font(.caption.monospacedDigit())
                 .focused($isFocused)
                 .onSubmit {
+                    suppressNextBlurCommit = true
                     commit()
                     isFocused = false
                 }
                 .onExitCommand {
-                    draft = formatted(value)
+                    suppressNextBlurCommit = true
+                    let settled = formatted(value)
+                    draft = settled
+                    baselineDraft = settled
                     isFocused = false
                 }
         }
@@ -61,36 +96,72 @@ private struct CommittedNumberField: View {
                 .stroke(isFocused ? Color(studioHex: palette.accent) : Color.clear, lineWidth: 1)
         )
         .onAppear {
-            draft = formatted(value)
+            let initial = formatted(value)
+            draft = initial
+            baselineDraft = initial
         }
         .onChange(of: value) { _, newValue in
             if !isFocused {
-                draft = formatted(newValue)
+                let updated = formatted(newValue)
+                draft = updated
+                baselineDraft = updated
             }
         }
         .onChange(of: isFocused) { wasFocused, nowFocused in
             if wasFocused && !nowFocused {
-                commit()
+                if suppressNextBlurCommit {
+                    suppressNextBlurCommit = false
+                } else {
+                    commit()
+                }
             } else if !wasFocused && nowFocused {
-                draft = formatted(value)
+                let initial = formatted(value)
+                draft = initial
+                baselineDraft = initial
+                suppressNextBlurCommit = false
             }
         }
     }
 }
 
 private struct CommittedTextField: View {
+    let targetID: String
     let placeholder: String
     let text: String
     let palette: StudioPalette
+    var readBack: (() -> String)? = nil
+    let onCommit: (String) -> Void
+
+    var body: some View {
+        CommittedTextFieldBody(
+            placeholder: placeholder,
+            text: text,
+            palette: palette,
+            readBack: readBack,
+            onCommit: onCommit
+        )
+        .id("\(targetID)-\(placeholder)")
+    }
+}
+
+private struct CommittedTextFieldBody: View {
+    let placeholder: String
+    let text: String
+    let palette: StudioPalette
+    var readBack: (() -> String)? = nil
     let onCommit: (String) -> Void
 
     @State private var draft: String = ""
+    @State private var baselineDraft: String = ""
+    @State private var suppressNextBlurCommit: Bool = false
     @FocusState private var isFocused: Bool
 
     private func commit() {
-        if draft != text {
-            onCommit(draft)
-        }
+        guard draft != baselineDraft else { return }
+        onCommit(draft)
+        let settled = readBack?() ?? draft
+        draft = settled
+        baselineDraft = settled
     }
 
     var body: some View {
@@ -99,11 +170,14 @@ private struct CommittedTextField: View {
             .font(.callout)
             .focused($isFocused)
             .onSubmit {
+                suppressNextBlurCommit = true
                 commit()
                 isFocused = false
             }
             .onExitCommand {
+                suppressNextBlurCommit = true
                 draft = text
+                baselineDraft = text
                 isFocused = false
             }
             .padding(.horizontal, 8)
@@ -115,15 +189,25 @@ private struct CommittedTextField: View {
             )
             .onAppear {
                 draft = text
+                baselineDraft = text
             }
             .onChange(of: text) { _, newValue in
                 if !isFocused {
                     draft = newValue
+                    baselineDraft = newValue
                 }
             }
             .onChange(of: isFocused) { wasFocused, nowFocused in
                 if wasFocused && !nowFocused {
-                    commit()
+                    if suppressNextBlurCommit {
+                        suppressNextBlurCommit = false
+                    } else {
+                        commit()
+                    }
+                } else if !wasFocused && nowFocused {
+                    draft = text
+                    baselineDraft = text
+                    suppressNextBlurCommit = false
                 }
             }
     }
@@ -136,8 +220,9 @@ private struct DraftingMatView: View, Equatable {
     let markHex: String
     let isDark: Bool
 
-    private nonisolated(unsafe) static var tileCache: [String: NSImage] = [:]
+    @MainActor private static var tileCache: [String: NSImage] = [:]
 
+    @MainActor
     private static func patternTile(style: CanvasBackdropStyle, markHex: String, isDark: Bool) -> NSImage {
         let key = "\(style.rawValue):\(markHex):\(isDark)"
         if let cached = tileCache[key] { return cached }
@@ -182,8 +267,9 @@ private struct DraftingMatView: View, Equatable {
 }
 
 // MARK: - Sample Studio Portrait Generator (For Live Overlay Alignment Verification)
+@MainActor
 private enum SamplePreviewPhoto {
-    private nonisolated(unsafe) static var cache: [Int: NSImage] = [:]
+    private static var cache: [Int: NSImage] = [:]
 
     static func image(forSlot slot: Int) -> NSImage {
         let key = slot % 4
@@ -313,7 +399,9 @@ struct FrameEditorView: View {
         let appState = state
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard appState.hasEnteredEvent, appState.activeTab == .frames else { return event }
-            guard NSApp.keyWindow?.attachedSheet == nil,
+            guard event.window == NSApp.mainWindow,
+                  !(NSApp.keyWindow is NSPanel),
+                  NSApp.keyWindow?.attachedSheet == nil,
                   !(NSApp.keyWindow?.firstResponder is NSTextView) else {
                 return event
             }
@@ -641,7 +729,9 @@ struct FrameEditorView: View {
                     Menu {
                         ForEach(state.sharedTemplates, id: \.filename) { shared in
                             Button(shared.name) {
-                                state.importSharedTemplate(url: shared.url)
+                                state.requestGuardedNavigation {
+                                    state.importSharedTemplate(url: shared.url)
+                                }
                             }
                         }
                     } label: {
@@ -688,7 +778,9 @@ struct FrameEditorView: View {
                         Spacer()
 
                         Button {
-                            state.duplicateTemplate(url: item.url)
+                            state.requestGuardedNavigation {
+                                state.duplicateTemplate(url: item.url)
+                            }
                         } label: {
                             Image(systemName: "plus.square.on.square")
                                 .font(.caption)
@@ -1143,16 +1235,24 @@ struct FrameEditorView: View {
                 }()
                 if let previewImg {
                     let crop = layer.crop ?? LayoutCrop()
+                    let imgW = max(1, previewImg.size.width)
+                    let imgH = max(1, previewImg.size.height)
                     let zoom = CGFloat(max(1.0, crop.zoom))
-                    let panX = CGFloat(0.5 - crop.x) * w * (zoom - 1.0 + 0.4)
-                    let panY = CGFloat(0.5 - crop.y) * h * (zoom - 1.0 + 0.4)
-                    Image(nsImage: previewImg)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .scaleEffect(zoom)
-                        .offset(x: panX, y: panY)
-                        .frame(width: w, height: h)
-                        .clipped()
+                    let baseScale = max(w / imgW, h / imgH) * zoom
+                    let drawW = imgW * baseScale
+                    let drawH = imgH * baseScale
+                    let clampedX = min(1.0, max(0.0, CGFloat(crop.x)))
+                    let clampedY = min(1.0, max(0.0, CGFloat(crop.y)))
+                    let dx = -(drawW - w) * clampedX
+                    let dy = -(drawH - h) * clampedY
+                    ZStack(alignment: .topLeading) {
+                        Image(nsImage: previewImg)
+                            .resizable()
+                            .frame(width: drawW, height: drawH)
+                            .offset(x: dx, y: dy)
+                    }
+                    .frame(width: w, height: h, alignment: .topLeading)
+                    .clipped()
                 } else {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(Color(white: 0.88))
@@ -1302,29 +1402,54 @@ struct FrameEditorView: View {
                         let startH = max(24.0, Double(start.size.height))
                         let ratio = startW / startH
                         let keepAspect = (layer.lockAspectRatio == true) || NSEvent.modifierFlags.contains(.shift)
+                        let minW = keepAspect ? max(24.0, (24.0 * ratio).rounded(.up)) : 24.0
+                        let minH = keepAspect ? max(24.0, (24.0 / ratio).rounded(.up)) : 24.0
 
                         var nx = startX
                         var ny = startY
                         var nw = startW
                         var nh = startH
 
+                        let rawW: Double
+                        let rawH: Double
                         switch corner {
                         case .topLeft:
-                            nw = max(24.0, startW - dx)
-                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH - dy)
+                            rawW = startW - dx
+                            rawH = startH - dy
+                        case .topRight:
+                            rawW = startW + dx
+                            rawH = startH - dy
+                        case .bottomLeft:
+                            rawW = startW - dx
+                            rawH = startH + dy
+                        case .bottomRight:
+                            rawW = startW + dx
+                            rawH = startH + dy
+                        }
+
+                        if keepAspect {
+                            if (abs(dx) / startW) >= (abs(dy) / startH) {
+                                nw = max(minW, rawW)
+                                nh = max(minH, (nw / ratio).rounded())
+                            } else {
+                                nh = max(minH, rawH)
+                                nw = max(minW, (nh * ratio).rounded())
+                            }
+                        } else {
+                            nw = max(24.0, rawW)
+                            nh = max(24.0, rawH)
+                        }
+
+                        switch corner {
+                        case .topLeft:
                             nx = startX + (startW - nw)
                             ny = startY + (startH - nh)
                         case .topRight:
-                            nw = max(24.0, startW + dx)
-                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH - dy)
                             ny = startY + (startH - nh)
                         case .bottomLeft:
-                            nw = max(24.0, startW - dx)
-                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH + dy)
                             nx = startX + (startW - nw)
                         case .bottomRight:
-                            nw = max(24.0, startW + dx)
-                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH + dy)
+                            break
                         }
 
                         state.editor.updateLayer(id: layer.id, recordUndo: false) {
@@ -1501,7 +1626,13 @@ struct FrameEditorView: View {
             Text("Layer Name")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            CommittedTextField(placeholder: "Layer name", text: layer.name, palette: p) { newName in
+            CommittedTextField(
+                targetID: layer.id,
+                placeholder: "Layer name",
+                text: layer.name,
+                palette: p,
+                readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.name ?? layer.name }
+            ) { newName in
                 state.editor.renameLayer(id: layer.id, name: newName)
             }
         }
@@ -1518,19 +1649,49 @@ struct FrameEditorView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                CommittedNumberField(label: "X", value: layer.x, palette: p) { v in
+                CommittedNumberField(
+                    targetID: layer.id,
+                    label: "X",
+                    value: layer.x,
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.x ?? layer.x }
+                ) { v in
                     state.editor.updateLayer(id: layer.id) { $0.x = v }
                 }
-                CommittedNumberField(label: "Y", value: layer.y, palette: p) { v in
+                CommittedNumberField(
+                    targetID: layer.id,
+                    label: "Y",
+                    value: layer.y,
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.y ?? layer.y }
+                ) { v in
                     state.editor.updateLayer(id: layer.id) { $0.y = v }
                 }
-                CommittedNumberField(label: "W", value: layer.width, palette: p) { v in
+                CommittedNumberField(
+                    targetID: layer.id,
+                    label: "W",
+                    value: layer.width,
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.width ?? layer.width }
+                ) { v in
                     state.editor.resizeLayer(id: layer.id, newWidth: v, newHeight: nil)
                 }
-                CommittedNumberField(label: "H", value: layer.height, palette: p) { v in
+                CommittedNumberField(
+                    targetID: layer.id,
+                    label: "H",
+                    value: layer.height,
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.height ?? layer.height }
+                ) { v in
                     state.editor.resizeLayer(id: layer.id, newWidth: nil, newHeight: v)
                 }
-                CommittedNumberField(label: "∠", value: layer.rotation, palette: p) { v in
+                CommittedNumberField(
+                    targetID: layer.id,
+                    label: "∠",
+                    value: layer.rotation,
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.rotation ?? layer.rotation }
+                ) { v in
                     state.editor.updateLayer(id: layer.id) { $0.rotation = v }
                 }
             }
@@ -1578,7 +1739,13 @@ struct FrameEditorView: View {
                 Text("Text Styling")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                CommittedTextField(placeholder: "Text content", text: layer.text ?? "", palette: p) { val in
+                CommittedTextField(
+                    targetID: layer.id,
+                    placeholder: "Text content",
+                    text: layer.text ?? "",
+                    palette: p,
+                    readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.text ?? "" }
+                ) { val in
                     state.editor.updateLayer(id: layer.id) {
                         $0.text = val
                         $0.name = val.isEmpty ? "Text" : val
@@ -1586,7 +1753,13 @@ struct FrameEditorView: View {
                 }
 
                 HStack(spacing: 6) {
-                    CommittedNumberField(label: "Pt", value: layer.fontSize ?? 36, palette: p) { v in
+                    CommittedNumberField(
+                        targetID: layer.id,
+                        label: "Pt",
+                        value: layer.fontSize ?? 36,
+                        palette: p,
+                        readBack: { state.editor.document.layers.first(where: { $0.id == layer.id })?.fontSize ?? 36 }
+                    ) { v in
                         state.editor.updateLayer(id: layer.id) { $0.fontSize = max(8, v) }
                     }
                     ColorPicker("", selection: Binding(
@@ -1724,10 +1897,22 @@ struct FrameEditorView: View {
                 }
 
                 HStack(spacing: 5) {
-                    CommittedNumberField(label: "CX", value: crop.x * 100.0, palette: p) { pct in
+                    CommittedNumberField(
+                        targetID: layer.id,
+                        label: "CX",
+                        value: crop.x * 100.0,
+                        palette: p,
+                        readBack: { (state.editor.document.layers.first(where: { $0.id == layer.id })?.crop?.x ?? 0.5) * 100.0 }
+                    ) { pct in
                         state.editor.setPhotoCrop(id: layer.id, x: pct / 100.0)
                     }
-                    CommittedNumberField(label: "CY", value: crop.y * 100.0, palette: p) { pct in
+                    CommittedNumberField(
+                        targetID: layer.id,
+                        label: "CY",
+                        value: crop.y * 100.0,
+                        palette: p,
+                        readBack: { (state.editor.document.layers.first(where: { $0.id == layer.id })?.crop?.y ?? 0.5) * 100.0 }
+                    ) { pct in
                         state.editor.setPhotoCrop(id: layer.id, y: pct / 100.0)
                     }
                 }
@@ -1761,18 +1946,30 @@ struct FrameEditorView: View {
                 .foregroundStyle(.secondary)
 
             Button {
-                let placed = state.editor.autoPlacePhotoSlots(
-                    forOverlayLayerID: layer.id,
-                    bleedPixels: cutoutBleed,
-                    replaceExisting: true
-                )
-                if placed > 0 {
-                    showNotice("Placed \(placed) photo slot\(placed == 1 ? "" : "s") behind overlay (⌘Z to undo)")
-                    sidebarMode = .layers
-                } else {
-                    showNotice("No transparent photo cutouts found in this image")
+                guard let assetKey = layer.asset,
+                      let dataURI = state.editor.document.assets[assetKey]?.data else {
+                    showNotice("No image asset attached to this layer")
+                    return
                 }
-                toolTrigger += 1
+                let expectedDocID = state.editor.document.id
+                let layerID = layer.id
+                let bleed = cutoutBleed
+                Task {
+                    let analysis = await Task.detached(priority: .userInitiated) {
+                        LayoutEditorEngine.analyzeOverlayAssetDataURI(dataURI, bleedPixels: bleed)
+                    }.value
+                    guard state.editor.document.id == expectedDocID else { return }
+                    let placed = analysis.map {
+                        state.editor.applyAutoPlacedCutouts($0, forOverlayLayerID: layerID, replaceExisting: true)
+                    } ?? 0
+                    if placed > 0 {
+                        showNotice("Placed \(placed) photo slot\(placed == 1 ? "" : "s") behind overlay (⌘Z to undo)")
+                        sidebarMode = .layers
+                    } else {
+                        showNotice("No transparent photo cutouts found in this image")
+                    }
+                    toolTrigger += 1
+                }
             } label: {
                 Label("Auto-Place Photo Slots", systemImage: "wand.and.stars")
             }
@@ -1824,11 +2021,18 @@ struct FrameEditorView: View {
     }
 
     private func stripDocumentSection(_ p: StudioPalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let docID = state.editor.document.id
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Strip Name")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            CommittedTextField(placeholder: "Strip name", text: state.editor.document.name, palette: p) { val in
+            CommittedTextField(
+                targetID: docID,
+                placeholder: "Strip name",
+                text: state.editor.document.name,
+                palette: p,
+                readBack: { state.editor.document.name }
+            ) { val in
                 let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
                 state.editor.document.name = trimmed
@@ -1848,15 +2052,33 @@ struct FrameEditorView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                CommittedNumberField(label: "W", value: Double(state.editor.document.page.width), palette: p) { v in
+                CommittedNumberField(
+                    targetID: docID,
+                    label: "W",
+                    value: Double(state.editor.document.page.width),
+                    palette: p,
+                    readBack: { Double(state.editor.document.page.width) }
+                ) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.width = max(200, Int(round(v)))
                 }
-                CommittedNumberField(label: "H", value: Double(state.editor.document.page.height), palette: p) { v in
+                CommittedNumberField(
+                    targetID: docID,
+                    label: "H",
+                    value: Double(state.editor.document.page.height),
+                    palette: p,
+                    readBack: { Double(state.editor.document.page.height) }
+                ) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.height = max(200, Int(round(v)))
                 }
-                CommittedNumberField(label: "DPI", value: Double(state.editor.document.page.dpi), palette: p) { v in
+                CommittedNumberField(
+                    targetID: docID,
+                    label: "DPI",
+                    value: Double(state.editor.document.page.dpi),
+                    palette: p,
+                    readBack: { Double(state.editor.document.page.dpi) }
+                ) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.dpi = max(72, Int(round(v)))
                 }
@@ -1959,20 +2181,22 @@ struct FrameEditorView: View {
     private func importArtworkURL(_ url: URL) {
         let bleed = cutoutBleed
         let filename = url.lastPathComponent
+        let expectedDocID = state.editor.document.id
         Task {
-            let data = await Task.detached(priority: .userInitiated) {
-                try? Data(contentsOf: url)
+            let prepared: LayoutEditorEngine.PreparedArtwork? = await Task.detached(priority: .userInitiated) {
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return LayoutEditorEngine.PreparedArtwork.prepare(
+                    filename: filename,
+                    imageData: data,
+                    bleedPixels: bleed
+                )
             }.value
-            guard let data else {
+            guard let prepared else {
                 showNotice("Could not read \(filename)")
                 return
             }
-            let outcome = state.editor.importArtworkSmart(
-                filename: filename,
-                imageData: data,
-                bleedPixels: bleed,
-                autoPlaceWhenEmpty: true
-            )
+            guard state.editor.document.id == expectedDocID else { return }
+            let outcome = state.editor.applyPreparedArtwork(prepared, autoPlaceWhenEmpty: true)
             sidebarMode = .layers
             toolTrigger += 1
             if outcome.autoAddedSlotCount > 0 {
@@ -2000,12 +2224,14 @@ struct FrameEditorView: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             let filename = url.lastPathComponent
+            let expectedDocID = state.editor.document.id
             Task {
-                let data = await Task.detached(priority: .userInitiated) {
-                    try? Data(contentsOf: url)
+                let prepared: LayoutEditorEngine.PreparedArtwork? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return LayoutEditorEngine.PreparedArtwork.prepare(filename: filename, imageData: data)
                 }.value
-                guard let data else { return }
-                state.editor.replaceArtwork(forLayerID: id, filename: filename, imageData: data)
+                guard let prepared, state.editor.document.id == expectedDocID else { return }
+                state.editor.applyPreparedArtworkReplacement(prepared, forLayerID: id)
                 showNotice("Replaced artwork with \(filename)")
                 toolTrigger += 1
             }

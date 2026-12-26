@@ -8,13 +8,13 @@ private struct AsyncSessionThumbnailView: View {
     let maxPixelSize: CGFloat
     var contentMode: ContentMode = .fill
 
-    @State private var loadedImage: NSImage?
+    @State private var loadedCG: CGImage?
 
     var body: some View {
-        let displayImage = loadedImage ?? url.flatMap { CollageRenderer.cachedThumbnailImage(at: $0, maxPixelSize: maxPixelSize) }
+        let displayCG = loadedCG ?? url.flatMap { CollageRenderer.cachedThumbnailCGImage(at: $0, maxPixelSize: maxPixelSize) }
         Group {
-            if let img = displayImage {
-                Image(nsImage: img)
+            if let cg = displayCG {
+                Image(decorative: cg, scale: 1.0)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
             } else {
@@ -23,23 +23,17 @@ private struct AsyncSessionThumbnailView: View {
                     .accessibilityHidden(true)
             }
         }
-        .task(id: url?.path ?? "") {
+        .task(id: "\(url?.path ?? ""):\(Int(round(maxPixelSize)))") {
             guard let url else {
-                loadedImage = nil
-                return
-            }
-            if let cached = CollageRenderer.cachedThumbnailImage(at: url, maxPixelSize: maxPixelSize) {
-                loadedImage = cached
+                loadedCG = nil
                 return
             }
             let maxPx = maxPixelSize
             let cg: CGImage? = await Task.detached(priority: .utility) {
-                guard let img = CollageRenderer.thumbnailImage(at: url, maxPixelSize: maxPx) else { return nil }
-                var rect = CGRect(origin: .zero, size: img.size)
-                return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+                CollageRenderer.thumbnailCGImage(at: url, maxPixelSize: maxPx)
             }.value
-            if !Task.isCancelled, let cg {
-                loadedImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            if !Task.isCancelled {
+                loadedCG = cg
             }
         }
     }
@@ -104,7 +98,9 @@ struct CaptureWorkspaceView: View {
         let appState = state
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard appState.hasEnteredEvent, appState.activeTab == .capture else { return event }
-            guard NSApp.keyWindow?.attachedSheet == nil,
+            guard event.window == NSApp.mainWindow,
+                  !(NSApp.keyWindow is NSPanel),
+                  NSApp.keyWindow?.attachedSheet == nil,
                   !(NSApp.keyWindow?.firstResponder is NSTextView) else {
                 return event
             }
@@ -113,17 +109,17 @@ struct CaptureWorkspaceView: View {
 
             switch event.keyCode {
             case 49: // Space
-                if appState.camera.status.available && appState.countdownValue == nil {
+                if appState.camera.status.available && !appState.isCapturingSequence {
                     appState.startCaptureSequence()
                     return nil
                 }
             case 15: // R
-                if !appState.capturedPhotos.isEmpty && appState.countdownValue == nil {
+                if !appState.capturedPhotos.isEmpty && !appState.isCapturingSequence {
                     appState.retakeLastPhoto()
                     return nil
                 }
             case 53: // Escape
-                if appState.countdownValue != nil {
+                if appState.isCapturingSequence || appState.countdownValue != nil {
                     appState.cancelActiveCountdown()
                     return nil
                 }
@@ -334,12 +330,12 @@ struct CaptureWorkspaceView: View {
                 state.startCaptureSequence()
             } label: {
                 Label(
-                    state.countdownValue != nil ? "Capturing..." : "Start Sequence",
+                    state.isCapturingSequence ? "Capturing..." : "Start Sequence",
                     systemImage: "camera.shutter.button.fill"
                 )
             }
             .studioButton(p, variant: .primary, compact: false, fullWidth: true)
-            .disabled(!state.camera.status.available || state.countdownValue != nil)
+            .disabled(!state.camera.status.available || state.isCapturingSequence)
 
             Button {
                 state.retakeLastPhoto()
@@ -347,7 +343,7 @@ struct CaptureWorkspaceView: View {
                 Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
             }
             .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-            .disabled(state.capturedPhotos.isEmpty || state.countdownValue != nil)
+            .disabled(state.capturedPhotos.isEmpty || state.isCapturingSequence)
 
             Button(role: .destructive) {
                 state.clearCaptureSession()
@@ -357,7 +353,7 @@ struct CaptureWorkspaceView: View {
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
-            .disabled(state.capturedPhotos.isEmpty && state.lastProofImage == nil && state.countdownValue == nil)
+            .disabled(state.capturedPhotos.isEmpty && state.lastProofImage == nil && !state.isCapturingSequence)
         }
         .padding(14)
         .background(Color(studioHex: p.bgPanel))
@@ -936,8 +932,7 @@ struct SessionsWorkspaceView: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(Color(studioHex: p.bgCanvas))
-                                let detailURL = sess.directory.appendingPathComponent("outputs/collage.jpg")
-                                let previewTarget = FileManager.default.fileExists(atPath: detailURL.path) ? detailURL : sess.previewImageURL
+                                let previewTarget = sess.fullImageURL ?? sess.previewImageURL
                                 AsyncSessionThumbnailView(url: previewTarget, maxPixelSize: 960, contentMode: .fit)
                                     .padding(12)
                             }

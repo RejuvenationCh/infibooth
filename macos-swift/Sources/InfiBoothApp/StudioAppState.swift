@@ -86,10 +86,20 @@ public final class StudioAppState {
     public let camera: CameraEngine
 
     public var hasEnteredEvent: Bool = false {
-        didSet { updateCameraPreviewActivity() }
+        didSet {
+            updateCameraPreviewActivity()
+            if !hasEnteredEvent && isCapturingSequence {
+                cancelActiveCountdown()
+            }
+        }
     }
     public var activeTab: StudioTab = .capture {
-        didSet { updateCameraPreviewActivity() }
+        didSet {
+            updateCameraPreviewActivity()
+            if activeTab != .capture && isCapturingSequence {
+                cancelActiveCountdown()
+            }
+        }
     }
     public var themeID: StudioThemeID
     public var customAccent: String
@@ -167,6 +177,10 @@ public final class StudioAppState {
     public var selectedEventID: String? {
         didSet {
             if selectedEventID != oldValue {
+                if isCapturingSequence {
+                    cancelActiveCountdown()
+                }
+                flushPendingEventDriveSave()
                 sessionsEventFilterID = selectedEventID
                 hydrateDriveFolderForSelectedEvent()
                 if hasEnteredEvent && !suppressSelectionReload {
@@ -211,9 +225,12 @@ public final class StudioAppState {
     public var driveFolderInput: String {
         didSet {
             guard !isHydratingDriveFolder else { return }
-            globalDriveFolderFallback = driveFolderInput
-            schedulePrefWrite(section: "Sharing", key: "DRIVE_FOLDER", value: driveFolderInput)
-            persistDriveFolderToActiveEvent(driveFolderInput)
+            if selectedEventID != nil {
+                persistDriveFolderToActiveEvent(driveFolderInput)
+            } else {
+                globalDriveFolderFallback = driveFolderInput
+                schedulePrefWrite(section: "Sharing", key: "DRIVE_FOLDER", value: driveFolderInput)
+            }
         }
     }
     public var driveAutoUpload: Bool {
@@ -281,6 +298,7 @@ public final class StudioAppState {
     public var capturedPhotos: [NSImage] = []
     @ObservationIgnored public var capturedRawJPEGs: [Data] = []
     public var countdownValue: Int?
+    public var isCapturingSequence: Bool = false
     public var captureModeAutomatic: Bool = true
     public var lastProofImage: NSImage?
     public var proofImage: NSImage?
@@ -290,10 +308,14 @@ public final class StudioAppState {
     @ObservationIgnored private var pendingPrefWrites: [String: (section: String, key: String, value: String)] = [:]
     @ObservationIgnored private var prefFlushTask: Task<Void, Never>?
     @ObservationIgnored private var eventDriveSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingEventDriveSave: EventRecord?
     @ObservationIgnored private var proofRenderTask: Task<Void, Never>?
     @ObservationIgnored private var captureTask: Task<Void, Never>?
     @ObservationIgnored private var templateLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeTemplateLoadTask: Task<Void, Never>?
     @ObservationIgnored private var libraryLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var templateLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var sessionsLoadGeneration: UInt64 = 0
     @ObservationIgnored private var suppressSelectionReload: Bool = false
     @ObservationIgnored private var isHydratingDriveFolder: Bool = false
     @ObservationIgnored private var globalDriveFolderFallback: String = ""
@@ -379,8 +401,18 @@ public final class StudioAppState {
         prefFlushTask = nil
         let batch = Array(pendingPrefWrites.values)
         pendingPrefWrites.removeAll()
-        guard !batch.isEmpty else { return }
-        prefs.writeBatch(batch)
+        if !batch.isEmpty {
+            prefs.writeBatch(batch)
+        }
+        flushPendingEventDriveSave()
+    }
+
+    private func flushPendingEventDriveSave() {
+        eventDriveSaveTask?.cancel()
+        eventDriveSaveTask = nil
+        guard let pending = pendingEventDriveSave else { return }
+        pendingEventDriveSave = nil
+        try? store.saveEvent(pending)
     }
 
     private func updateCameraPreviewActivity() {
@@ -392,8 +424,9 @@ public final class StudioAppState {
     private func hydrateDriveFolderForSelectedEvent() {
         isHydratingDriveFolder = true
         defer { isHydratingDriveFolder = false }
-        if let perEvent = activeEvent?.settings.driveFolderURL, !perEvent.isEmpty {
-            driveFolderInput = perEvent
+        if let active = activeEvent {
+            // Strictly isolate per-event folders so a new event never inherits another event's folder.
+            driveFolderInput = active.settings.driveFolderURL ?? ""
         } else {
             driveFolderInput = globalDriveFolderFallback
         }
@@ -406,14 +439,18 @@ public final class StudioAppState {
         guard events[idx].settings.driveFolderURL != normalized else { return }
         events[idx].settings.driveFolderURL = normalized
         let updatedEvent = events[idx]
+        pendingEventDriveSave = updatedEvent
         let storeCopy = store
         eventDriveSaveTask?.cancel()
-        eventDriveSaveTask = Task {
+        eventDriveSaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             await Task.detached(priority: .utility) {
                 try? storeCopy.saveEvent(updatedEvent)
             }.value
+            if let self, self.pendingEventDriveSave?.id == updatedEvent.id {
+                self.pendingEventDriveSave = nil
+            }
         }
     }
 
@@ -566,6 +603,7 @@ public final class StudioAppState {
             return (pending, ledger)
         }.value
 
+        guard selectedEventID == eventID else { return }
         let pending = scanResult.0
         var ledger = scanResult.1
         watchlistUploadedCount = ledger.count
@@ -578,6 +616,7 @@ public final class StudioAppState {
         }
 
         isUploadingToDrive = true
+        defer { isUploadingToDrive = false }
         let fid = resolvedDriveFolderID
         let accID = activeDriveAccount?.id
         let makePub = driveMakePublic
@@ -585,6 +624,7 @@ public final class StudioAppState {
         var rawSubfolderID: String?
 
         for item in pending {
+            guard selectedEventID == eventID else { break }
             do {
                 var targetFolderID = fid
                 if item.isRawOriginal {
@@ -602,7 +642,9 @@ public final class StudioAppState {
                 let data = try await Task.detached(priority: .utility) {
                     try Data(contentsOf: fileURL)
                 }.value
-                driveUploadStatus = "Uploading \(item.uploadFilename)…"
+                if selectedEventID == eventID {
+                    driveUploadStatus = "Uploading \(item.uploadFilename)…"
+                }
                 let res = try await driveClient.uploadJPEG(
                     data: data,
                     filename: item.uploadFilename,
@@ -621,6 +663,7 @@ public final class StudioAppState {
                 await Task.detached(priority: .utility) {
                     try? scanner.saveLedger(ledgerSnapshot, forEventID: eventID)
                 }.value
+                guard selectedEventID == eventID else { break }
                 if !item.isRawOriginal {
                     lastUploadedShareURL = res.shareURL
                 }
@@ -630,15 +673,16 @@ public final class StudioAppState {
                 watchlistLogs.insert("\(prefix)Uploaded \(item.uploadFilename)", at: 0)
                 if watchlistLogs.count > 25 { watchlistLogs.removeLast() }
             } catch {
-                driveUploadStatus = "Upload error: \(error.localizedDescription)"
-                watchlistLogs.insert("Failed \(item.uploadFilename): \(error.localizedDescription)", at: 0)
+                if selectedEventID == eventID {
+                    driveUploadStatus = "Upload error: \(error.localizedDescription)"
+                    watchlistLogs.insert("Failed \(item.uploadFilename): \(error.localizedDescription)", at: 0)
+                }
                 break
             }
         }
-        if watchlistPendingCount == 0 {
+        if selectedEventID == eventID && watchlistPendingCount == 0 {
             driveUploadStatus = "All \(watchlistUploadedCount) files synced to Google Drive."
         }
-        isUploadingToDrive = false
     }
 
     public func uploadSessionToDrive(_ session: SessionSummary) {
@@ -647,9 +691,7 @@ public final class StudioAppState {
             driveUploadStatus = "Sign in to Google Drive in Sharing first."
             return
         }
-        let collageURL = session.directory.appendingPathComponent("outputs/collage.jpg")
-        let targetURL = FileManager.default.fileExists(atPath: collageURL.path) ? collageURL : session.previewImageURL
-        guard let imgURL = targetURL else {
+        guard let imgURL = session.fullImageURL ?? session.previewImageURL else {
             driveUploadStatus = "No session image found to upload."
             return
         }
@@ -766,11 +808,15 @@ public final class StudioAppState {
     public func reloadTemplatesForActiveEventAsync() {
         templateLoadTask?.cancel()
         guard let eventID = selectedEventID else {
+            activeTemplateLoadTask?.cancel()
+            templateLoadGeneration &+= 1
             templates = []
             activeTemplateURL = nil
-            editor = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
-            _ = editor.addPhotoLayer()
-            editor.isDirty = false
+            var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
+            _ = eng.addPhotoLayer()
+            eng.isDirty = false
+            eng.isUntouchedStarter = true
+            editor = eng
             refreshProofImageAsync()
             return
         }
@@ -788,10 +834,13 @@ public final class StudioAppState {
             if let first = list.first {
                 self.loadTemplate(url: first.url)
             } else {
+                self.activeTemplateLoadTask?.cancel()
+                self.templateLoadGeneration &+= 1
                 self.activeTemplateURL = nil
                 var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
                 _ = eng.addPhotoLayer()
                 eng.isDirty = false
+                eng.isUntouchedStarter = true
                 self.editor = eng
                 self.refreshProofImageAsync()
             }
@@ -799,12 +848,21 @@ public final class StudioAppState {
     }
 
     public func loadTemplate(url: URL) {
+        activeTemplateLoadTask?.cancel()
+        templateLoadGeneration &+= 1
+        let gen = templateLoadGeneration
+        let expectedEventID = selectedEventID
         let targetURL = url
-        Task { [weak self] in
+        activeTemplateLoadTask = Task { [weak self] in
             let doc = await Task.detached(priority: .userInitiated) {
-                try? LayoutDocument.load(from: targetURL)
+                guard let loaded = try? LayoutDocument.load(from: targetURL) else { return nil as LayoutDocument? }
+                CollageRenderer.prewarmDocumentAssets(loaded)
+                return loaded
             }.value
-            guard let self, let doc else { return }
+            guard let self, !Task.isCancelled,
+                  self.templateLoadGeneration == gen,
+                  self.selectedEventID == expectedEventID,
+                  let doc else { return }
             self.editor = LayoutEditorEngine(document: doc)
             self.activeTemplateURL = targetURL
             self.lastProofImage = nil
@@ -815,8 +873,11 @@ public final class StudioAppState {
 
     @discardableResult
     public func createNewTemplate(name: String, width: Int, height: Int, dpi: Int = 300) -> URL? {
+        activeTemplateLoadTask?.cancel()
+        templateLoadGeneration &+= 1
         var engine = LayoutEditorEngine(document: LayoutDocument(name: name, page: LayoutPage(width: width, height: height, dpi: dpi)))
         _ = engine.addPhotoLayer()
+        engine.isUntouchedStarter = true
         editor = engine
         activeTemplateURL = nil
         saveCurrentTemplate(asCopy: true)
@@ -862,12 +923,18 @@ public final class StudioAppState {
             guard let self else { return }
             switch result {
             case .success(let updatedList):
-                self.templates = updatedList
+                if self.selectedEventID == eventID {
+                    self.templates = updatedList
+                }
                 if eventID != nil { self.refreshEventStats() }
                 self.statusMessage = "Saved \(docSnapshot.name)"
-                self.refreshProofImageAsync()
+                if self.activeTemplateURL == target {
+                    self.refreshProofImageAsync()
+                }
             case .failure(let error):
-                self.editor.isDirty = true
+                if self.activeTemplateURL == target {
+                    self.editor.isDirty = true
+                }
                 self.statusMessage = "Save failed: \(error.localizedDescription)"
             }
         }
@@ -945,12 +1012,16 @@ public final class StudioAppState {
     }
 
     public func refreshSessionsAsync() {
+        sessionsLoadGeneration &+= 1
+        let gen = sessionsLoadGeneration
         let filterID = sessionsEventFilterID
         let storeCopy = store
         Task.detached(priority: .userInitiated) {
             let loaded = storeCopy.listSessions(eventID: filterID)
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self,
+                      self.sessionsLoadGeneration == gen,
+                      self.sessionsEventFilterID == filterID else { return }
                 self.sessions = loaded
                 if self.selectedSessionID == nil || !loaded.contains(where: { $0.id == self.selectedSessionID }) {
                     self.selectedSessionID = loaded.first?.id
@@ -1006,7 +1077,7 @@ public final class StudioAppState {
     }
 
     public func retakeLastPhoto() {
-        guard countdownValue == nil, !capturedPhotos.isEmpty else { return }
+        guard !isCapturingSequence, countdownValue == nil, !capturedPhotos.isEmpty else { return }
         capturedPhotos.removeLast()
         if !capturedRawJPEGs.isEmpty { capturedRawJPEGs.removeLast() }
         lastProofImage = nil
@@ -1025,10 +1096,11 @@ public final class StudioAppState {
         captureTask?.cancel()
         captureTask = nil
         countdownValue = nil
+        isCapturingSequence = false
     }
 
     public func startCaptureSequence() {
-        guard countdownValue == nil else { return }
+        guard !isCapturingSequence, countdownValue == nil else { return }
         let needed = max(1, editor.document.captureCount)
         let activeEv = events.first(where: { $0.id == selectedEventID })
         let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
@@ -1037,9 +1109,13 @@ public final class StudioAppState {
         let storeCopy = store
 
         captureTask?.cancel()
+        isCapturingSequence = true
         captureTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.countdownValue = nil }
+            defer {
+                self.countdownValue = nil
+                self.isCapturingSequence = false
+            }
 
             let startIndex = self.capturedPhotos.count < needed ? self.capturedPhotos.count : 0
             if startIndex == 0 && !self.capturedPhotos.isEmpty {
@@ -1061,6 +1137,7 @@ public final class StudioAppState {
                 self.countdownValue = nil
 
                 if let jpeg = await self.camera.captureStillJPEGAsync() {
+                    if Task.isCancelled { return }
                     let decodedThumb: CGImage? = await Task.detached(priority: .userInitiated) {
                         guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
                         let opts: [CFString: Any] = [
@@ -1070,6 +1147,7 @@ public final class StudioAppState {
                         ]
                         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
                     }.value
+                    if Task.isCancelled { return }
                     let img = decodedThumb.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
                         ?? NSImage(data: jpeg)
                     if let img {
@@ -1082,11 +1160,13 @@ public final class StudioAppState {
                         }
                     }
                 }
+                if Task.isCancelled { return }
 
                 let currentJPEGs = self.capturedRawJPEGs
                 let proofCG = await Task.detached(priority: .userInitiated) {
                     CollageRenderer.renderCGImage(document: docSnapshot, photoJPEGs: currentJPEGs, scale: 0.4)
                 }.value
+                if Task.isCancelled { return }
                 if let proofCG {
                     let proofNS = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
                     self.lastProofImage = proofNS
@@ -1106,7 +1186,7 @@ public final class StudioAppState {
                     return try? storeCopy.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData)
                 }.value
 
-                if let saved {
+                if !Task.isCancelled, let saved {
                     self.statusMessage = "Saved session \(saved.id.prefix(8).uppercased())"
                     self.refreshEventStats()
                     self.refreshSessionsAsync()

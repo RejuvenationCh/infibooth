@@ -273,6 +273,7 @@ final class InfiBoothCoreTests: XCTestCase {
         var engine = LayoutEditorEngine(document: LayoutDocument(name: "Starter", page: LayoutPage(width: 600, height: 1800)))
         _ = engine.addPhotoLayer()
         engine.isDirty = false
+        engine.isUntouchedStarter = true
         let outcome = engine.importArtworkSmart(filename: "halloween.png", imageData: overlayPNG, bleedPixels: 4.0)
         XCTAssertEqual(outcome.placement, "overlay")
         XCTAssertEqual(outcome.detectedCutoutCount, 3)
@@ -424,5 +425,84 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertTrue(engine.isPreviewPaused)
         engine.setPreviewActive(true)
         XCTAssertFalse(engine.isPreviewPaused)
+    }
+
+    func testReviewFixesDataSafetyCropAspectLockAndContainAlignment() throws {
+        // Fix #4: Dropping transparent watermark onto a SAVED 1-slot frame must NOT delete the slot or shrink canvas
+        let watermarkPNG = try makeTestPNG(width: 300, height: 200, hasAlpha: true) { ctx in
+            ctx.clear(CGRect(x: 0, y: 0, width: 300, height: 200))
+            ctx.setFillColor(CGColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1))
+            ctx.fill(CGRect(x: 10, y: 10, width: 280, height: 180))
+            ctx.clear(CGRect(x: 50, y: 40, width: 200, height: 120))
+        }
+        var savedEngine = LayoutEditorEngine(document: LayoutDocument(
+            name: "Saved 4x6",
+            page: LayoutPage(width: 1200, height: 1800),
+            layers: [LayoutLayer(type: .photo, name: "Hero", x: 100, y: 100, width: 1000, height: 1200, source: 0)]
+        ))
+        savedEngine.isDirty = false
+        // isUntouchedStarter defaults to false for loaded/saved documents
+        let wmOutcome = savedEngine.importArtworkSmart(filename: "logo.png", imageData: watermarkPNG)
+        XCTAssertEqual(wmOutcome.autoAddedSlotCount, 0)
+        XCTAssertFalse(wmOutcome.resizedCanvas)
+        XCTAssertEqual(savedEngine.document.page.width, 1200)
+        XCTAssertEqual(savedEngine.document.page.height, 1800)
+        XCTAssertEqual(savedEngine.document.layers.count, 2)
+        XCTAssertEqual(savedEngine.document.layers[0].name, "Hero")
+
+        // Fix #6: drawImageCover must NEVER leave blank margins at crop.x = 0.0 or crop.x = 1.0
+        let redPhotoPNG = try makeTestPNG(width: 400, height: 200, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+        }
+        for (cx, cy) in [(0.0, 0.0), (1.0, 1.0)] {
+            let cropDoc = LayoutDocument(
+                page: LayoutPage(width: 200, height: 200),
+                layers: [LayoutLayer(type: .photo, name: "P1", x: 0, y: 0, width: 200, height: 200, source: 0, crop: LayoutCrop(x: cx, y: cy, zoom: 1.0))]
+            )
+            let cropCG = try XCTUnwrap(CollageRenderer.renderCGImage(document: cropDoc, photoJPEGs: [redPhotoPNG], scale: 1.0))
+            // Sample opposite corners: both must be red, NOT white paper margin!
+            let rep = NSBitmapImageRep(cgImage: cropCG)
+            let topLeft = try XCTUnwrap(rep.colorAt(x: 10, y: 10)?.usingColorSpace(.sRGB))
+            let bottomRight = try XCTUnwrap(rep.colorAt(x: 190, y: 190)?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(topLeft.redComponent, 0.75)
+            XCTAssertLessThan(topLeft.greenComponent, 0.25)
+            XCTAssertGreaterThan(bottomRight.redComponent, 0.75)
+            XCTAssertLessThan(bottomRight.greenComponent, 0.25)
+        }
+
+        // Fix #9: Aspect-locked wide slot (400x100 = 4:1) must NOT break ratio when shrunk below 24*ratio
+        var aspectEngine = LayoutEditorEngine(document: LayoutDocument(
+            page: LayoutPage(width: 1000, height: 1000),
+            layers: [LayoutLayer(type: .photo, name: "Wide", x: 100, y: 100, width: 400, height: 100, lockAspectRatio: true, source: 0)]
+        ))
+        aspectEngine.resizeLayer(id: aspectEngine.document.layers[0].id, newWidth: 40, newHeight: nil)
+        let shrunk = aspectEngine.document.layers[0]
+        XCTAssertGreaterThanOrEqual(shrunk.height, 24.0)
+        XCTAssertEqual(shrunk.width / shrunk.height, 4.0, accuracy: 0.1)
+
+        // Fix #10: aspectFitRect aligns contain-mode overlay with autoPlacePhotoSlots
+        let fit = CollageRenderer.aspectFitRect(imageSize: CGSize(width: 1000, height: 500), in: CGRect(x: 0, y: 0, width: 1000, height: 1000))
+        XCTAssertEqual(fit.origin.x, 0, accuracy: 0.5)
+        XCTAssertEqual(fit.origin.y, 250, accuracy: 0.5)
+        XCTAssertEqual(fit.width, 1000, accuracy: 0.5)
+        XCTAssertEqual(fit.height, 500, accuracy: 0.5)
+
+        // Fix #7: SessionSummary carries fullImageURL without body FileManager check
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-rev-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "Review Event")
+        try store.saveEvent(ev)
+        let saved = try store.saveCompletedSession(event: ev, captureImages: [redPhotoPNG], collageJPEG: redPhotoPNG)
+        XCTAssertEqual(saved.fullImageURL?.lastPathComponent, "collage.jpg")
+        XCTAssertEqual(store.listSessions(eventID: ev.id).first?.fullImageURL?.lastPathComponent, "collage.jpg")
+
+        // Fix #8: Same-length data URIs with identical head/tail but different middle bytes must not collide
+        let midA = "data:image/png;base64," + String(repeating: "A", count: 80) + "BBBB" + String(repeating: "A", count: 80)
+        let midB = "data:image/png;base64," + String(repeating: "A", count: 80) + "CCCC" + String(repeating: "A", count: 80)
+        XCTAssertNotEqual(CollageRenderer.cacheKeyForTesting(midA), CollageRenderer.cacheKeyForTesting(midB))
     }
 }
