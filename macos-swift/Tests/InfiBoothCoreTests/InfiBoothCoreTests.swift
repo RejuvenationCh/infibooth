@@ -168,4 +168,54 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(CameraEngine.parseAutoDetectOutput(sampleDetect), "Sony ZV-E10")
         XCTAssertNil(CameraEngine.parseAutoDetectOutput("Model  Port\n----\n"))
     }
+
+    func testPerformancePrimitivesAndHeaderOnlyListing() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-perf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+
+        // 1. Backward-compatible EventSettings.driveFolderURL
+        let legacyJSON = #"{"countdown":4,"between_shot_delay":1}"#.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(EventSettings.self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.driveFolderURL)
+        let withFolder = EventSettings(driveFolderURL: "https://drive.google.com/drive/folders/abc123")
+        let roundTripped = try JSONDecoder().decode(EventSettings.self, from: JSONEncoder().encode(withFolder))
+        XCTAssertEqual(roundTripped.driveFolderURL, "https://drive.google.com/drive/folders/abc123")
+
+        // 2. Header-only listTemplates reads name without decoding assets/layers
+        let minimal = #"{"schema_version":3,"name":"Fast Header Strip","assets":{"a":{"filename":"x.png","data":"AAAA"}}}"#
+        try minimal.write(to: paths.templatesDir.appendingPathComponent("fast.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(store.listTemplates().first?.name, "Fast Header Strip")
+
+        // 3. QR cache returns identical cached instance & thumbnailImage downsamples
+        let qr1 = try XCTUnwrap(CollageRenderer.qrCodeImage(for: "https://example.com/cached", size: 200))
+        let qr2 = try XCTUnwrap(CollageRenderer.qrCodeImage(for: "https://example.com/cached", size: 200))
+        XCTAssertTrue(qr1 === qr2)
+
+        // 4. saveCompletedSession writes outputs/collage_small.jpg and listSessions selects it as previewImageURL
+        let ev = EventRecord(name: "Perf Event")
+        try store.saveEvent(ev)
+        let doc = LayoutDocument(name: "Wide", page: LayoutPage(width: 1200, height: 800))
+        let img = try XCTUnwrap(CollageRenderer.render(document: doc, photos: [], scale: 1.0))
+        let jpg = try XCTUnwrap(CollageRenderer.jpegData(from: img))
+        let saved = try store.saveCompletedSession(event: ev, captureImages: [jpg], collageJPEG: jpg)
+        let smallURL = saved.directory.appendingPathComponent("outputs/collage_small.jpg")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: smallURL.path))
+        XCTAssertEqual(saved.previewImageURL?.lastPathComponent, "collage_small.jpg")
+        let thumb = try XCTUnwrap(CollageRenderer.thumbnailImage(at: smallURL, maxPixelSize: 360))
+        XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height), 361)
+
+        // 5. Batch preference writes preserve comments
+        try "# header\n[Operator]\nTHEME = dark\n".write(to: paths.configFile, atomically: true, encoding: .utf8)
+        let prefs = StudioPreferencesStore(paths: paths)
+        prefs.writeBatch([
+            (section: "Operator", key: "THEME", value: "studio_stone"),
+            (section: "Operator", key: "UI_SCALE", value: "1.15"),
+        ])
+        XCTAssertEqual(prefs.readValue(section: "Operator", key: "THEME"), "studio_stone")
+        XCTAssertEqual(prefs.readValue(section: "Operator", key: "UI_SCALE"), "1.15")
+        XCTAssertTrue((try String(contentsOf: paths.configFile, encoding: .utf8)).contains("# header"))
+    }
 }

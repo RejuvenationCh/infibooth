@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import CoreImage
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// High-DPI native CoreGraphics renderer for v3 LayoutDocuments + QR code generator.
 public enum CollageRenderer {
@@ -66,9 +68,23 @@ public enum CollageRenderer {
     }
 
     public static func jpegData(from image: NSImage, quality: CGFloat = 0.92) -> Data? {
+        if let cg = cgImage(from: image), let data = jpegData(from: cg, quality: quality) {
+            return data
+        }
         guard let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+
+    public static func jpegData(from cgImage: CGImage, quality: CGFloat = 0.92) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     private nonisolated(unsafe) static let decodedImageCache: NSCache<NSString, NSImage> = {
@@ -77,8 +93,28 @@ public enum CollageRenderer {
         return cache
     }()
 
+    private nonisolated(unsafe) static let qrCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 32
+        return cache
+    }()
+
+    private nonisolated(unsafe) static let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 240
+        return cache
+    }()
+
+    private static func fastCacheKey(for uri: String) -> NSString {
+        let utf8 = uri.utf8
+        let byteCount = utf8.count
+        let head = String(decoding: utf8.prefix(64), as: UTF8.self)
+        let tail = String(decoding: utf8.suffix(32), as: UTF8.self)
+        return "\(byteCount):\(head):\(tail)" as NSString
+    }
+
     public static func decodeDataURI(_ uri: String) -> NSImage? {
-        let cacheKey = "\(uri.count):\(uri.prefix(64)):\(uri.suffix(32))" as NSString
+        let cacheKey = fastCacheKey(for: uri)
         if let cached = decodedImageCache.object(forKey: cacheKey) {
             return cached
         }
@@ -97,6 +133,10 @@ public enum CollageRenderer {
     }
 
     public static func qrCodeImage(for urlString: String, size: CGFloat = 240) -> NSImage? {
+        let key = "\(Int(round(size))):\(urlString)" as NSString
+        if let cached = qrCache.object(forKey: key) {
+            return cached
+        }
         guard let data = urlString.data(using: .utf8),
               let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(data, forKey: "inputMessage")
@@ -107,7 +147,50 @@ public enum CollageRenderer {
         let rep = NSCIImageRep(ciImage: scaled)
         let img = NSImage(size: rep.size)
         img.addRepresentation(rep)
+        qrCache.setObject(img, forKey: key)
         return img
+    }
+
+    public static func cachedThumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
+        thumbnailCache.object(forKey: thumbnailCacheKey(for: url, maxPixelSize: maxPixelSize))
+    }
+
+    public static func thumbnailImage(at url: URL, maxPixelSize: CGFloat = 360) -> NSImage? {
+        let key = thumbnailCacheKey(for: url, maxPixelSize: maxPixelSize)
+        if let cached = thumbnailCache.object(forKey: key) {
+            return cached
+        }
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, Int(round(maxPixelSize))),
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
+            return nil
+        }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        thumbnailCache.setObject(img, forKey: key)
+        return img
+    }
+
+    public static func thumbnailJPEGData(from jpegData: Data, maxPixelSize: CGFloat = 360, quality: CGFloat = 0.82) -> Data? {
+        guard let src = CGImageSourceCreateWithData(jpegData as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, Int(round(maxPixelSize))),
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
+            return nil
+        }
+        return Self.jpegData(from: cg, quality: quality)
+    }
+
+    private static func thumbnailCacheKey(for url: URL, maxPixelSize: CGFloat) -> NSString {
+        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+        return "\(Int(round(maxPixelSize))):\(Int64(mtime)):\(url.path)" as NSString
     }
 
     private static func cgImage(from image: NSImage) -> CGImage? {
