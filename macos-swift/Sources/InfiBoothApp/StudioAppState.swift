@@ -75,6 +75,20 @@ public enum CanvasBackdropStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum FilterReviewStyle: String, CaseIterable, Identifiable, Sendable {
+    case sheet = "sheet"
+    case inline = "inline"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .sheet: return "Visitor Review Sheet"
+        case .inline: return "Inline in Capture"
+        }
+    }
+}
+
 public enum FrameEditorCommand: Sendable {
     case newCustomFrame
     case importArtwork
@@ -165,6 +179,9 @@ public final class StudioAppState {
     public var panelsSwapped: Bool {
         didSet { schedulePrefWrite(section: "Operator", key: "PANELS_SWAPPED", value: panelsSwapped ? "true" : "false") }
     }
+    public var filterReviewStyle: FilterReviewStyle {
+        didSet { schedulePrefWrite(section: "Operator", key: "FILTER_REVIEW_STYLE", value: filterReviewStyle.rawValue) }
+    }
 
     // Customizable Top Header items
     public var showVersionInToolbar: Bool {
@@ -200,8 +217,11 @@ public final class StudioAppState {
                 if isCapturingSequence {
                     cancelActiveCountdown()
                 }
+                resetPendingReviewState()
                 capturedPhotos.removeAll()
                 capturedRawJPEGs.removeAll()
+                capturedPhotoFilters.removeAll()
+                filterSwatchesBySlot.removeAll()
                 selectedRetakeSlotIndex = nil
                 currentSessionID = nil
                 lastProofImage = nil
@@ -324,9 +344,14 @@ public final class StudioAppState {
     public var canvasZoom: CGFloat = 1.0
     public var browserZoom: CGFloat = 1.0
 
-    // Capture session state
+    // Capture session & non-destructive per-photo filter review state
     public var capturedPhotos: [NSImage] = []
     @ObservationIgnored public var capturedRawJPEGs: [Data] = []
+    public var capturedPhotoFilters: [PhotoFilterPreset] = []
+    public var filterSwatchesBySlot: [Int: [PhotoFilterPreset: NSImage]] = [:]
+    public var isReviewingPendingSession: Bool = false
+    public var showVisitorReviewSheet: Bool = false
+    public var isSavingPendingSession: Bool = false
     public var selectedRetakeSlotIndex: Int?
     public var currentSessionID: String?
     public var countdownValue: Int?
@@ -351,6 +376,8 @@ public final class StudioAppState {
     @ObservationIgnored private var dryRunTask: Task<Void, Never>?
     @ObservationIgnored private var captureSequenceGeneration: UInt64 = 0
     @ObservationIgnored private var dryRunGeneration: UInt64 = 0
+    @ObservationIgnored private var savePendingGeneration: UInt64 = 0
+    @ObservationIgnored private var returnToReviewSheetAfterRetake: Bool = false
     @ObservationIgnored private var templateLoadTask: Task<Void, Never>?
     @ObservationIgnored private var activeTemplateLoadTask: Task<Void, Never>?
     @ObservationIgnored private var libraryLoadTask: Task<Void, Never>?
@@ -381,6 +408,7 @@ public final class StudioAppState {
         self.uiScale = min(1.40, max(0.90, savedScale))
         self.canvasBackdrop = CanvasBackdropStyle(rawValue: prefs.readValue(section: "Operator", key: "CANVAS_BACKDROP", default: "dot_grid")) ?? .dotGrid
         self.panelsSwapped = prefs.readValue(section: "Operator", key: "PANELS_SWAPPED", default: "false").lowercased() == "true"
+        self.filterReviewStyle = FilterReviewStyle(rawValue: prefs.readValue(section: "Operator", key: "FILTER_REVIEW_STYLE", default: "sheet")) ?? .sheet
 
         self.showVersionInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_VERSION", default: "true").lowercased() != "false"
         self.showCameraChipInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_CAMERA", default: "true").lowercased() != "false"
@@ -906,9 +934,24 @@ public final class StudioAppState {
         if capturedRawJPEGs.count > cap {
             capturedRawJPEGs = Array(capturedRawJPEGs.prefix(cap))
         }
+        if capturedPhotoFilters.count > cap {
+            capturedPhotoFilters = Array(capturedPhotoFilters.prefix(cap))
+        }
+        filterSwatchesBySlot = filterSwatchesBySlot.filter { $0.key < cap }
+        if capturedPhotos.count < cap {
+            resetPendingReviewState()
+        }
         if let sel = selectedRetakeSlotIndex, sel >= capturedPhotos.count {
             selectedRetakeSlotIndex = nil
         }
+    }
+
+    private func resetPendingReviewState() {
+        savePendingGeneration &+= 1
+        isSavingPendingSession = false
+        isReviewingPendingSession = false
+        showVisitorReviewSheet = false
+        returnToReviewSheetAfterRetake = false
     }
 
     public func loadTemplate(url: URL) {
@@ -1260,28 +1303,175 @@ public final class StudioAppState {
         proofRenderTask?.cancel()
         let doc = editor.document
         let rawJPEGs = capturedRawJPEGs
+        let filters = capturedPhotoFilters
+        let hasPhotos = !rawJPEGs.isEmpty
         proofRenderTask = Task { [weak self] in
             let cg = await Task.detached(priority: .userInitiated) {
-                CollageRenderer.renderCGImage(document: doc, photoJPEGs: rawJPEGs, scale: 0.32)
+                CollageRenderer.renderCGImage(
+                    document: doc,
+                    photoJPEGs: rawJPEGs,
+                    photoFilters: filters,
+                    scale: hasPhotos ? 0.4 : 0.32
+                )
             }.value
             guard let self, !Task.isCancelled else { return }
             if let cg {
-                self.proofImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                let ns = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                self.proofImage = ns
+                if hasPhotos {
+                    self.lastProofImage = ns
+                }
             }
         }
     }
 
+    public func filterForCapturedSlot(_ index: Int) -> PhotoFilterPreset {
+        guard index >= 0, index < capturedPhotoFilters.count else { return .none }
+        return capturedPhotoFilters[index]
+    }
+
+    /// Sets a photo filter for one captured slot, or for all captured slots when `slot == nil`.
+    public func setFilter(_ preset: PhotoFilterPreset, forCapturedSlot slot: Int?) {
+        guard !isSavingPendingSession, !capturedPhotos.isEmpty else { return }
+        if capturedPhotoFilters.count < capturedPhotos.count {
+            capturedPhotoFilters.append(contentsOf: Array(repeating: .none, count: capturedPhotos.count - capturedPhotoFilters.count))
+        }
+        if let slot {
+            guard slot >= 0, slot < capturedPhotoFilters.count else { return }
+            capturedPhotoFilters[slot] = preset
+        } else {
+            for idx in 0..<capturedPhotoFilters.count {
+                capturedPhotoFilters[idx] = preset
+            }
+        }
+        refreshProofImageAsync()
+    }
+
+    /// Re-shoots a specific slot from the Visitor Review Sheet and returns to Review once captured.
+    public func retakeSlotFromReview(_ slot: Int) {
+        guard !isCapturingSequence, !isSavingPendingSession,
+              slot >= 0, slot < capturedPhotos.count, slot < capturedRawJPEGs.count else { return }
+        returnToReviewSheetAfterRetake = showVisitorReviewSheet || (filterReviewStyle == .sheet)
+        showVisitorReviewSheet = false
+        selectedRetakeSlotIndex = slot
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.startCaptureSequence()
+        }
+    }
+
+    /// Commits the pending reviewed session: bakes each photo's chosen filter into collage, GIF, and originals once.
+    public func savePendingSession() {
+        guard !isSavingPendingSession, !isCapturingSequence, !isRunningDryRun else { return }
+        let needed = max(1, editor.document.captureCount)
+        guard capturedRawJPEGs.count >= needed,
+              let ev = events.first(where: { $0.id == selectedEventID }) else { return }
+
+        savePendingGeneration &+= 1
+        let gen = savePendingGeneration
+        isSavingPendingSession = true
+
+        let rawDatas = Array(capturedRawJPEGs.prefix(needed))
+        let chosenFilters: [PhotoFilterPreset] = (0..<needed).map { idx in
+            idx < capturedPhotoFilters.count ? capturedPhotoFilters[idx] : .none
+        }
+        let docSnapshot = editor.document
+        let storeCopy = store
+        let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
+        let existingID = currentSessionID
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.savePendingGeneration == gen {
+                    self.isSavingPendingSession = false
+                }
+            }
+
+            let saved: (SessionSummary, CGImage?)? = await Task.detached(priority: .userInitiated) {
+                guard let finalCG = CollageRenderer.renderCGImage(
+                    document: docSnapshot,
+                    photoJPEGs: rawDatas,
+                    photoFilters: chosenFilters,
+                    scale: 1.0
+                ),
+                      let collageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
+                    return nil
+                }
+                let filteredPhotos: [Data] = rawDatas.enumerated().map { idx, data in
+                    PhotoProcessor.processJPEGData(data, mirror: false, filter: chosenFilters[idx], quality: 0.94)
+                }
+                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, filters: chosenFilters) : nil
+                guard let summary = try? storeCopy.saveCompletedSession(
+                    event: ev,
+                    captureImages: filteredPhotos,
+                    collageJPEG: collageData,
+                    animatedGIF: gifData,
+                    existingSessionID: existingID
+                ) else {
+                    return nil
+                }
+                let proofCG = CollageRenderer.renderCGImage(
+                    document: docSnapshot,
+                    photoJPEGs: rawDatas,
+                    photoFilters: chosenFilters,
+                    scale: 0.4
+                )
+                return (summary, proofCG)
+            }.value
+
+            guard !Task.isCancelled, self.savePendingGeneration == gen else { return }
+            guard let (summary, proofCG) = saved else {
+                self.statusMessage = "Could not save session. Please try again."
+                return
+            }
+
+            self.showVisitorReviewSheet = false
+            self.isReviewingPendingSession = false
+            self.returnToReviewSheetAfterRetake = false
+            self.selectedRetakeSlotIndex = nil
+            self.currentSessionID = nil
+            self.capturedPhotos.removeAll()
+            self.capturedRawJPEGs.removeAll()
+            self.capturedPhotoFilters.removeAll()
+            self.filterSwatchesBySlot.removeAll()
+            if let proofCG {
+                let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
+                self.lastProofImage = ns
+                self.proofImage = ns
+            }
+            let suffix = summary.gifURL != nil ? " + GIF" : ""
+            self.statusMessage = "Saved session \(summary.id.prefix(8).uppercased())\(suffix)"
+            self.refreshEventStats()
+            self.refreshSessionsAsync()
+            if self.driveAutoUpload {
+                await self.runWatchlistScanOnce()
+            }
+        }
+    }
+
+    public func discardPendingSession() {
+        guard !isSavingPendingSession else { return }
+        clearCaptureSession()
+        statusMessage = "Session discarded"
+    }
+
     public func toggleRetakeSlot(_ index: Int) {
-        guard !isCapturingSequence, index >= 0, index < capturedPhotos.count, index < capturedRawJPEGs.count else {
+        guard !isCapturingSequence, !isSavingPendingSession,
+              index >= 0, index < capturedPhotos.count, index < capturedRawJPEGs.count else {
             return
         }
         selectedRetakeSlotIndex = (selectedRetakeSlotIndex == index) ? nil : index
     }
 
     public func retakeLastPhoto() {
-        guard !isCapturingSequence, countdownValue == nil, !capturedPhotos.isEmpty else { return }
+        guard !isCapturingSequence, !isSavingPendingSession, countdownValue == nil, !capturedPhotos.isEmpty else { return }
+        let removedIndex = capturedPhotos.count - 1
         capturedPhotos.removeLast()
         if !capturedRawJPEGs.isEmpty { capturedRawJPEGs.removeLast() }
+        if !capturedPhotoFilters.isEmpty { capturedPhotoFilters.removeLast() }
+        filterSwatchesBySlot.removeValue(forKey: removedIndex)
+        resetPendingReviewState()
         if let sel = selectedRetakeSlotIndex, sel >= capturedPhotos.count {
             selectedRetakeSlotIndex = nil
         }
@@ -1290,11 +1480,15 @@ public final class StudioAppState {
     }
 
     public func clearCaptureSession() {
+        guard !isSavingPendingSession else { return }
         cancelActiveCountdown()
+        resetPendingReviewState()
         selectedRetakeSlotIndex = nil
         currentSessionID = nil
         capturedPhotos.removeAll()
         capturedRawJPEGs.removeAll()
+        capturedPhotoFilters.removeAll()
+        filterSwatchesBySlot.removeAll()
         lastProofImage = nil
         refreshProofImageAsync()
     }
@@ -1305,14 +1499,17 @@ public final class StudioAppState {
         captureTask = nil
         countdownValue = nil
         isCapturingSequence = false
+        returnToReviewSheetAfterRetake = false
     }
 
     public func startCaptureSequence() {
-        guard !isCapturingSequence, countdownValue == nil, !isRunningDryRun else { return }
+        guard !isCapturingSequence, countdownValue == nil, !isRunningDryRun, !isSavingPendingSession else { return }
         let needed = max(1, editor.document.captureCount)
         let activeEv = events.first(where: { $0.id == selectedEventID })
         let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
         let betweenDelay = max(0, activeEv?.settings.betweenShotDelay ?? 1)
+        let useFilterReview = isFiltersAllowedForActiveEvent
+        let defaultFilter = useFilterReview ? camera.activeFilter : .none
         let docSnapshot = editor.document
         let storeCopy = store
 
@@ -1350,10 +1547,13 @@ public final class StudioAppState {
             } else {
                 let startIndex = self.capturedPhotos.count < needed ? self.capturedPhotos.count : 0
                 if startIndex == 0 {
+                    self.resetPendingReviewState()
                     self.currentSessionID = nil
                     if !self.capturedPhotos.isEmpty {
                         self.capturedPhotos.removeAll()
                         self.capturedRawJPEGs.removeAll()
+                        self.capturedPhotoFilters.removeAll()
+                        self.filterSwatchesBySlot.removeAll()
                     }
                 }
                 targetSlots = Array(startIndex..<needed)
@@ -1375,13 +1575,16 @@ public final class StudioAppState {
                 self.countdownValue = nil
 
                 var didCaptureShot = false
-                if let jpeg = await self.camera.captureStillJPEGAsync() {
+                // Non-destructive when filters are enabled: keep clean mirrored color so every guest can switch freely.
+                if let jpeg = await self.camera.captureStillJPEGAsync(bakeFilter: !useFilterReview) {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
-                    let decodedThumb: CGImage? = await Task.detached(priority: .userInitiated) {
-                        PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)
+                    let decoded: (CGImage?, [PhotoFilterPreset: CGImage]) = await Task.detached(priority: .userInitiated) {
+                        let thumb = PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)
+                        let swatches = useFilterReview ? PhotoProcessor.generateFilterSwatches(from: jpeg, maxPixelSize: 180) : [:]
+                        return (thumb, swatches)
                     }.value
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
-                    let img = decodedThumb.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+                    let img = decoded.0.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
                         ?? NSImage(data: jpeg)
                     if let img {
                         didCaptureShot = true
@@ -1389,9 +1592,22 @@ public final class StudioAppState {
                         if take < self.capturedPhotos.count && take < self.capturedRawJPEGs.count {
                             self.capturedPhotos[take] = img
                             self.capturedRawJPEGs[take] = jpeg
+                            if take < self.capturedPhotoFilters.count {
+                                // Preserve existing filter choice when retaking this slot.
+                            } else {
+                                self.capturedPhotoFilters.append(defaultFilter)
+                            }
                         } else {
                             self.capturedPhotos.append(img)
                             self.capturedRawJPEGs.append(jpeg)
+                            self.capturedPhotoFilters.append(defaultFilter)
+                        }
+                        if !decoded.1.isEmpty {
+                            var swatchNS: [PhotoFilterPreset: NSImage] = [:]
+                            for (preset, cg) in decoded.1 {
+                                swatchNS[preset] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                            }
+                            self.filterSwatchesBySlot[take] = swatchNS
                         }
                     }
                 }
@@ -1401,12 +1617,22 @@ public final class StudioAppState {
                     self.statusMessage = retakeSlot != nil
                         ? "Retake failed. Check camera connection."
                         : "Capture failed on Photo \(take + 1). Check camera connection."
+                    if self.returnToReviewSheetAfterRetake && self.isReviewingPendingSession {
+                        self.returnToReviewSheetAfterRetake = false
+                        self.showVisitorReviewSheet = true
+                    }
                     return
                 }
 
                 let currentJPEGs = self.capturedRawJPEGs
+                let currentFilters = self.capturedPhotoFilters
                 let proofCG = await Task.detached(priority: .userInitiated) {
-                    CollageRenderer.renderCGImage(document: docSnapshot, photoJPEGs: currentJPEGs, scale: 0.4)
+                    CollageRenderer.renderCGImage(
+                        document: docSnapshot,
+                        photoJPEGs: currentJPEGs,
+                        photoFilters: currentFilters,
+                        scale: 0.4
+                    )
                 }.value
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                 if let proofCG {
@@ -1423,6 +1649,17 @@ public final class StudioAppState {
 
             if Task.isCancelled || self.captureSequenceGeneration != seqGen || !didCaptureAny { return }
             if self.capturedRawJPEGs.count >= needed, let ev = activeEv {
+                if useFilterReview {
+                    self.isReviewingPendingSession = true
+                    if self.filterReviewStyle == .sheet || self.returnToReviewSheetAfterRetake {
+                        self.showVisitorReviewSheet = true
+                    }
+                    self.returnToReviewSheetAfterRetake = false
+                    self.statusMessage = "Review photos and pick filters, then click Save & Finish"
+                    return
+                }
+
+                // Filters disabled for this event: keep instant auto-save behavior.
                 let rawDatas = Array(self.capturedRawJPEGs.prefix(needed))
                 let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
                 let existingID = retakeSlot != nil ? self.currentSessionID : nil

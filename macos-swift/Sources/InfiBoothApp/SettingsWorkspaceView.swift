@@ -230,6 +230,19 @@ struct SettingsWorkspaceView: View {
                 .pickerStyle(.segmented)
             }
 
+            Section("Capture & Filter Review") {
+                Picker("Visitor Filter Picker", selection: $state.filterReviewStyle) {
+                    ForEach(FilterReviewStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text("Shown after the last shot before saving whenever Photo Filters are enabled for the event.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Frame Editor Canvas") {
                 Picker("Drafting Mat Style", selection: $state.canvasBackdrop) {
                     ForEach(CanvasBackdropStyle.allCases) { style in
