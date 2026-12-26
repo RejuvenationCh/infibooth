@@ -21,7 +21,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 struct SettingsWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @State private var selectedSection: SettingsSection = .appearance
     @State private var hexInput: String = ""
     @State private var pickerColor: Color = Color(studioHex: "#D9462F")
@@ -30,7 +30,6 @@ struct SettingsWorkspaceView: View {
     var body: some View {
         let p = state.palette
         HSplitView {
-            // Left settings category sidebar
             VStack(spacing: 0) {
                 HStack {
                     Text("Settings")
@@ -72,7 +71,6 @@ struct SettingsWorkspaceView: View {
             .frame(minWidth: 155, idealWidth: 195, maxWidth: 250)
             .background(Color(studioHex: p.bgPanel))
 
-            // Right detail form
             Group {
                 switch selectedSection {
                 case .appearance: appearanceForm(p)
@@ -92,7 +90,6 @@ struct SettingsWorkspaceView: View {
         }
     }
 
-    // MARK: - 1. Appearance & Theme
     private func appearanceForm(_ p: StudioPalette) -> some View {
         Form {
             Section("Studio Palette (60 / 30 / 10)") {
@@ -106,7 +103,6 @@ struct SettingsWorkspaceView: View {
                             pickerColor = Color(studioHex: state.palette.accent)
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                // Mini 60/30/10 swatch strip
                                 HStack(spacing: 3) {
                                     RoundedRectangle(cornerRadius: 4).fill(Color(studioHex: pal.bgCanvas))
                                     RoundedRectangle(cornerRadius: 4).fill(Color(studioHex: pal.bgPanel))
@@ -198,9 +194,9 @@ struct SettingsWorkspaceView: View {
         }
     }
 
-    // MARK: - 2. Workspace & Canvas
     private func workspaceForm(_ p: StudioPalette) -> some View {
-        Form {
+        @Bindable var state = state
+        return Form {
             Section("UI Zoom & Scale") {
                 HStack(spacing: 10) {
                     Text("Interface Scale")
@@ -249,9 +245,9 @@ struct SettingsWorkspaceView: View {
         }
     }
 
-    // MARK: - 3. Top Header & Identity
     private func headerAndIdentityForm(_ p: StudioPalette) -> some View {
-        Form {
+        @Bindable var state = state
+        return Form {
             Section("Studio Identity") {
                 TextField("Studio Display Name", text: $state.studioName)
                 Text("Shown in the top-left window header so your booth feels personal.")
@@ -268,7 +264,6 @@ struct SettingsWorkspaceView: View {
         }
     }
 
-    // MARK: - 4. Storage & Delivery
     private func storageForm(_ p: StudioPalette) -> some View {
         Form {
             Section("Local Library Paths") {
@@ -312,9 +307,16 @@ struct SettingsWorkspaceView: View {
             }
 
             Section("Google Drive Delivery") {
-                let connected = FileManager.default.fileExists(atPath: state.paths.driveTokensFile.path)
+                let connected = state.isDriveConfigured
+                let statusText: String = {
+                    if !state.driveAccounts.isEmpty {
+                        let count = state.driveAccounts.count
+                        return "Connected (\(count) \(count == 1 ? "account" : "accounts"))"
+                    }
+                    return connected ? "Connected" : "Not signed in"
+                }()
                 LabeledContent("Status") {
-                    Text(connected ? "Connected" : "Not signed in")
+                    Text(statusText)
                         .foregroundStyle(connected ? Color(studioHex: p.success) : .secondary)
                 }
                 Text("Sessions automatically save to your local event archive and can share QR links when Google Drive is linked.")

@@ -12,6 +12,29 @@ public enum CollageRenderer {
         photos: [NSImage],
         scale: CGFloat = 1.0
     ) -> NSImage? {
+        let cgs: [CGImage?] = photos.map { cgImage(from: $0) }
+        guard let outCG = renderCGImage(document: document, photoCGImages: cgs, scale: scale) else { return nil }
+        return NSImage(cgImage: outCG, size: NSSize(width: outCG.width, height: outCG.height))
+    }
+
+    /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers.
+    public static func renderCGImage(
+        document: LayoutDocument,
+        photoJPEGs: [Data],
+        scale: CGFloat = 1.0
+    ) -> CGImage? {
+        let cgs: [CGImage?] = photoJPEGs.map { data in
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        }
+        return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
+    }
+
+    private static func renderCGImage(
+        document: LayoutDocument,
+        photoCGImages: [CGImage?],
+        scale: CGFloat = 1.0
+    ) -> CGImage? {
         let width = max(1, Int(round(CGFloat(document.page.width) * scale)))
         let height = max(1, Int(round(CGFloat(document.page.height) * scale)))
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -42,7 +65,7 @@ public enum CollageRenderer {
             switch layer.type {
             case .photo:
                 let idx = layer.source ?? 0
-                if idx >= 0, idx < photos.count, let cg = cgImage(from: photos[idx]) {
+                if idx >= 0, idx < photoCGImages.count, let cg = photoCGImages[idx] {
                     drawImageCover(cg, in: rect, crop: layer.crop ?? LayoutCrop(), ctx: ctx)
                 } else {
                     ctx.setFillColor(NSColor(calibratedWhite: 0.90, alpha: 1).cgColor)
@@ -63,8 +86,7 @@ public enum CollageRenderer {
             ctx.restoreGState()
         }
 
-        guard let outCG = ctx.makeImage() else { return nil }
-        return NSImage(cgImage: outCG, size: NSSize(width: width, height: height))
+        return ctx.makeImage()
     }
 
     public static func jpegData(from image: NSImage, quality: CGFloat = 0.92) -> Data? {

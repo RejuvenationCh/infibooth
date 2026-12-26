@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SharingWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
 
     enum QRTargetMode: String, CaseIterable, Identifiable {
         case eventFolder = "Drive Folder"
@@ -30,11 +30,10 @@ struct SharingWorkspaceView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         let p = state.palette
         HSplitView {
-            // Left: Per-App Accounts, Drive Folder Browser, and Watchlist Auto-Uploader
             Form {
-                // 1. Multi-Account Google Drive Switcher
                 Section("Google Drive Account (Per-App)") {
                     if state.driveAccounts.isEmpty {
                         HStack(spacing: 8) {
@@ -91,10 +90,9 @@ struct SharingWorkspaceView: View {
                     }
                 }
 
-                // 2. Drive Destination Folder
-                Section("Google Drive Destination Folder") {
+                Section("Google Drive Destination Folder (Saved Per Event)") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Paste a Drive folder URL / ID, or browse your signed-in Google Drive")
+                        Text("Saved for \(state.activeEvent?.name ?? "this booth"). Paste a Drive folder URL / ID or browse your Drive.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
@@ -131,7 +129,7 @@ struct SharingWorkspaceView: View {
                             Label("Create Event Folder", systemImage: "folder.badge.plus")
                         }
                         .studioButton(p, variant: .primary, compact: true)
-                        .disabled(!state.drive.isConfigured)
+                        .disabled(!state.isDriveConfigured)
 
                         Button {
                             showFolderBrowser = true
@@ -139,7 +137,7 @@ struct SharingWorkspaceView: View {
                             Label("Browse Folders", systemImage: "folder")
                         }
                         .studioButton(p, variant: .secondary, compact: true)
-                        .disabled(!state.drive.isConfigured)
+                        .disabled(!state.isDriveConfigured)
 
                         if let urlStr = state.resolvedDriveFolderURL, let url = URL(string: urlStr) {
                             Button {
@@ -159,7 +157,6 @@ struct SharingWorkspaceView: View {
                     }
                 }
 
-                // 3. Watchlist Auto-Uploader + Optional raw/ Subfolder
                 Section("Watchlist Auto-Upload") {
                     Toggle("Watch & Auto-Upload New Exports", isOn: $state.driveAutoUpload)
 
@@ -188,7 +185,6 @@ struct SharingWorkspaceView: View {
                     Toggle("Also upload camera originals to raw/ subfolder", isOn: $state.uploadOriginalsToRaw)
                     Toggle("Public guest links (anyone with link can view)", isOn: $state.driveMakePublic)
 
-                    // Local watched folder (Event sessions by default, optional custom override)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Watched Local Folder")
@@ -223,7 +219,6 @@ struct SharingWorkspaceView: View {
                         }
                     }
 
-                    // Live Watchlist Status & Trigger
                     HStack(spacing: 10) {
                         Button {
                             Task { await state.runWatchlistScanOnce() }
@@ -263,7 +258,6 @@ struct SharingWorkspaceView: View {
                     }
                 }
 
-                // 4. Guest QR Caption
                 Section("Guest QR Caption") {
                     TextField("Scan to download your photos", text: $state.qrCaption)
                         .textFieldStyle(.plain)
@@ -279,17 +273,16 @@ struct SharingWorkspaceView: View {
             .background(Color(studioHex: p.bgApp))
             .frame(minWidth: 320, maxWidth: .infinity)
 
-            // Right: Live Guest QR Preview & Export Station
             qrStationPane(p)
                 .frame(minWidth: 260, idealWidth: 330, maxWidth: 430)
         }
         .sheet(isPresented: $showOAuthSheet) {
             DriveOAuthSetupSheet()
-                .environmentObject(state)
+                .environment(state)
         }
         .sheet(isPresented: $showFolderBrowser) {
             DriveFolderBrowserSheet()
-                .environmentObject(state)
+                .environment(state)
         }
     }
 
@@ -464,17 +457,22 @@ struct SharingWorkspaceView: View {
               let png = rep.representation(using: .png, properties: [:]) else { return }
         let safeEvent = (state.activeEvent?.name ?? "InfiBooth").replacingOccurrences(of: "/", with: "-")
         let target = state.paths.exportsDir.appendingPathComponent("\(safeEvent)-Drive-QR.png")
-        try? FileManager.default.createDirectory(at: state.paths.exportsDir, withIntermediateDirectories: true)
-        if (try? png.write(to: target, options: .atomic)) != nil {
-            exportedNotice = "Saved to PhotoExports/\(target.lastPathComponent)"
-            NSWorkspace.shared.activateFileViewerSelecting([target])
+        let exportsDir = state.paths.exportsDir
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+            if (try? png.write(to: target, options: .atomic)) != nil {
+                await MainActor.run {
+                    exportedNotice = "Saved to PhotoExports/\(target.lastPathComponent)"
+                    NSWorkspace.shared.activateFileViewerSelecting([target])
+                }
+            }
         }
     }
 }
 
 // MARK: - OAuth Client Setup Sheet
 private struct DriveOAuthSetupSheet: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @Environment(\.dismiss) private var dismiss
     @State private var clientID: String = ""
     @State private var clientSecret: String = ""
@@ -535,7 +533,7 @@ private struct DriveOAuthSetupSheet: View {
 
 // MARK: - Interactive Google Drive Folder Browser Sheet
 private struct DriveFolderBrowserSheet: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @Environment(\.dismiss) private var dismiss
 
     @State private var breadcrumb: [DriveFolderItem] = [DriveFolderItem(id: "root", name: "My Drive")]
@@ -551,7 +549,6 @@ private struct DriveFolderBrowserSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Breadcrumb bar
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(breadcrumb.enumerated()), id: \.element.id) { idx, item in
@@ -601,7 +598,6 @@ private struct DriveFolderBrowserSheet: View {
 
                 Divider()
 
-                // Quick create subfolder
                 HStack(spacing: 8) {
                     TextField("New folder name (e.g. \(state.activeEvent?.name ?? "Event"))", text: $newFolderName)
                         .textFieldStyle(.roundedBorder)

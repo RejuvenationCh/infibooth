@@ -3,11 +3,12 @@ import InfiBoothCore
 import SwiftUI
 
 struct EventLauncherView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @State private var searchText: String = ""
     @State private var showCreateSheet: Bool = false
     @State private var pendingDeleteEvent: EventRecord?
     @State private var eventPreviews: [String: NSImage] = [:]
+    @State private var lastTapInfo: (id: String, at: Date)?
 
     private var filteredEvents: [EventRecord] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -25,14 +26,13 @@ struct EventLauncherView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         let p = state.palette
         let tileMinWidth = round(170 * state.browserZoom)
         let previewHeight = round(165 * state.browserZoom)
 
         HSplitView {
-            // Left / Main Event Browser (Poster Grid + Bottom Zoom Bar)
             VStack(spacing: 0) {
-                // Quiet Studio Header Bar
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         browserHeaderTitle
@@ -84,7 +84,6 @@ struct EventLauncherView: View {
 
                 Divider()
 
-                // Native macOS Bottom Status + Grid Zoom Rocker
                 HStack(spacing: 10) {
                     Text("\(filteredEvents.count) \(filteredEvents.count == 1 ? "event" : "events")  ·  Double-click an event to open")
                         .font(.caption2)
@@ -106,7 +105,6 @@ struct EventLauncherView: View {
             }
             .frame(minWidth: 320, maxWidth: .infinity)
 
-            // Right Selected Event Inspector (eliminates dead space & repeated CTAs)
             inspectorPane(p)
                 .frame(minWidth: 235, idealWidth: 295, maxWidth: 370)
         }
@@ -114,12 +112,13 @@ struct EventLauncherView: View {
             if state.selectedEventID == nil {
                 state.selectedEventID = state.events.first?.id
             }
-            loadPreviews()
         }
-        .onChange(of: state.events.count) { _, _ in loadPreviews() }
+        .task(id: state.events.map(\.id)) {
+            await loadPreviewsAsync()
+        }
         .sheet(isPresented: $showCreateSheet) {
             CreateEventSheet()
-                .environmentObject(state)
+                .environment(state)
         }
         .alert("Delete Event?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
@@ -129,7 +128,7 @@ struct EventLauncherView: View {
             Button("Delete", role: .destructive) {
                 if let ev = pendingDeleteEvent {
                     try? state.store.deleteEvent(id: ev.id)
-                    state.reloadLibrary()
+                    state.reloadLibraryAsync()
                 }
                 pendingDeleteEvent = nil
             }
@@ -176,7 +175,6 @@ struct EventLauncherView: View {
         }
     }
 
-    // Clean Poster Tile: visual preview + title + quiet metadata. No repeated CTAs or decorative dots.
     private func eventPosterTile(_ ev: EventRecord, previewHeight: CGFloat, p: StudioPalette) -> some View {
         let isSelected = selectedEvent?.id == ev.id
         let stats = state.eventStats[ev.id] ?? (frames: 0, sessions: 0)
@@ -199,7 +197,7 @@ struct EventLauncherView: View {
                         Image(systemName: "rectangle.portrait.on.rectangle.portrait")
                             .font(.title2)
                             .foregroundStyle(.tertiary)
-                        Text("No frame yet")
+                        Text(frameCount > 0 ? "Loading preview…" : "No frame yet")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -225,11 +223,16 @@ struct EventLauncherView: View {
             .padding(.horizontal, 2)
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            state.enterEvent(ev, openTab: .capture)
-        }
-        .onTapGesture(count: 1) {
-            state.selectedEventID = ev.id
+        .onTapGesture {
+            // Instant 0ms single-click selection; second click within 0.35s opens event without delaying single-clicks.
+            let now = Date()
+            if let last = lastTapInfo, last.id == ev.id, now.timeIntervalSince(last.at) <= 0.35 {
+                lastTapInfo = nil
+                state.enterEvent(ev, openTab: .capture)
+            } else {
+                lastTapInfo = (ev.id, now)
+                state.selectedEventID = ev.id
+            }
         }
         .contextMenu {
             Button("Open Booth") { state.enterEvent(ev, openTab: .capture) }
@@ -238,7 +241,7 @@ struct EventLauncherView: View {
             Divider()
             Button("Duplicate Event") {
                 if let copy = try? state.store.duplicateEvent(ev) {
-                    state.reloadLibrary()
+                    state.reloadLibraryAsync()
                     state.selectedEventID = copy.id
                 }
             }
@@ -249,7 +252,6 @@ struct EventLauncherView: View {
         .accessibilityElement(children: .combine)
     }
 
-    // Selected Event Detail Inspector (single deliberate accent CTA)
     private func inspectorPane(_ p: StudioPalette) -> some View {
         VStack(spacing: 0) {
             if let ev = selectedEvent {
@@ -259,7 +261,6 @@ struct EventLauncherView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        // Large Strip Preview
                         ZStack {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color(studioHex: p.bgCanvas))
@@ -292,7 +293,6 @@ struct EventLauncherView: View {
                             }
                         }
 
-                        // Primary CTA (the one deliberate focal accent on the screen)
                         Button {
                             state.enterEvent(ev, openTab: .capture)
                         } label: {
@@ -314,7 +314,6 @@ struct EventLauncherView: View {
 
                         Divider()
 
-                        // Real Event Metadata
                         VStack(alignment: .leading, spacing: 8) {
                             inspectorRow("Frames", value: "\(frameCount)")
                             inspectorRow("Sessions", value: "\(sessionCount)")
@@ -328,7 +327,7 @@ struct EventLauncherView: View {
                         HStack(spacing: 8) {
                             Button("Duplicate") {
                                 if let copy = try? state.store.duplicateEvent(ev) {
-                                    state.reloadLibrary()
+                                    state.reloadLibraryAsync()
                                     state.selectedEventID = copy.id
                                 }
                             }
@@ -366,19 +365,29 @@ struct EventLauncherView: View {
         }
     }
 
-    private func loadPreviews() {
-        for ev in state.events {
-            if let first = state.store.listTemplates(forEventID: ev.id).first,
-               let doc = try? LayoutDocument.load(from: first.url),
-               let img = CollageRenderer.render(document: doc, photos: [], scale: 0.22) {
-                eventPreviews[ev.id] = img
+    private func loadPreviewsAsync() async {
+        let eventsCopy = state.events
+        let storeCopy = state.store
+        for ev in eventsCopy {
+            if Task.isCancelled { return }
+            let eventID = ev.id
+            let cg = await Task.detached(priority: .utility) {
+                guard let first = storeCopy.listTemplates(forEventID: eventID).first,
+                      let doc = try? LayoutDocument.load(from: first.url) else {
+                    return nil as CGImage?
+                }
+                return CollageRenderer.renderCGImage(document: doc, photoJPEGs: [], scale: 0.22)
+            }.value
+            if Task.isCancelled { return }
+            if let cg {
+                eventPreviews[eventID] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }
         }
     }
 }
 
 private struct CreateEventSheet: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @Environment(\.dismiss) private var dismiss
 
     enum StarterPreset: String, CaseIterable, Identifiable {
@@ -440,7 +449,7 @@ private struct CreateEventSheet: View {
                             )
                         )
                         try? state.store.saveEvent(ev)
-                        state.reloadLibrary()
+                        state.events.insert(ev, at: 0)
                         state.enterEvent(ev, openTab: openDestination)
 
                         switch starterPreset {

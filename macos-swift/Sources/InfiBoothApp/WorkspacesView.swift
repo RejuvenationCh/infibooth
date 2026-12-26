@@ -2,21 +2,68 @@ import AppKit
 import InfiBoothCore
 import SwiftUI
 
+// MARK: - Async Cached Session Thumbnail View
+private struct AsyncSessionThumbnailView: View {
+    let url: URL?
+    let maxPixelSize: CGFloat
+    var contentMode: ContentMode = .fill
+
+    @State private var loadedImage: NSImage?
+
+    var body: some View {
+        let displayImage = loadedImage ?? url.flatMap { CollageRenderer.cachedThumbnailImage(at: $0, maxPixelSize: maxPixelSize) }
+        Group {
+            if let img = displayImage {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else {
+                Image(systemName: "photo")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .task(id: url?.path ?? "") {
+            guard let url else {
+                loadedImage = nil
+                return
+            }
+            if let cached = CollageRenderer.cachedThumbnailImage(at: url, maxPixelSize: maxPixelSize) {
+                loadedImage = cached
+                return
+            }
+            let maxPx = maxPixelSize
+            let cg: CGImage? = await Task.detached(priority: .utility) {
+                guard let img = CollageRenderer.thumbnailImage(at: url, maxPixelSize: maxPx) else { return nil }
+                var rect = CGRect(origin: .zero, size: img.size)
+                return img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+            }.value
+            if !Task.isCancelled, let cg {
+                loadedImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }
+        }
+    }
+}
+
 // MARK: - Capture Workspace
 struct CaptureWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @ScaledMetric(relativeTo: .body) private var thumbWidth: CGFloat = 96
     @ScaledMetric(relativeTo: .body) private var thumbHeight: CGFloat = 60
+    @State private var keyMonitor: Any?
+
+    private var proofKey: String {
+        "\(state.editor.document.id):\(state.editor.document.layers.count):\(state.capturedPhotos.count):\(state.activeTemplateURL?.lastPathComponent ?? "")"
+    }
 
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Responsive inline capture context strip
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 14) {
                     captureContextControls
                     Spacer(minLength: 8)
-                    Text("Space: Capture  ·  R: Retake")
+                    Text("Space: Capture  ·  R: Retake  ·  Esc: Cancel")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -41,10 +88,62 @@ struct CaptureWorkspaceView: View {
             }
         }
         .sensoryFeedback(.success, trigger: state.capturedPhotos.count)
+        .task(id: proofKey) {
+            state.refreshProofImageAsync()
+        }
+        .onAppear {
+            installCaptureKeyMonitor()
+        }
+        .onDisappear {
+            removeCaptureKeyMonitor()
+        }
+    }
+
+    private func installCaptureKeyMonitor() {
+        removeCaptureKeyMonitor()
+        let appState = state
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard appState.hasEnteredEvent, appState.activeTab == .capture else { return event }
+            guard NSApp.keyWindow?.attachedSheet == nil,
+                  !(NSApp.keyWindow?.firstResponder is NSTextView) else {
+                return event
+            }
+            let mods = event.modifierFlags.intersection([.command, .option, .control])
+            guard mods.isEmpty else { return event }
+
+            switch event.keyCode {
+            case 49: // Space
+                if appState.camera.status.available && appState.countdownValue == nil {
+                    appState.startCaptureSequence()
+                    return nil
+                }
+            case 15: // R
+                if !appState.capturedPhotos.isEmpty && appState.countdownValue == nil {
+                    appState.retakeLastPhoto()
+                    return nil
+                }
+            case 53: // Escape
+                if appState.countdownValue != nil {
+                    appState.cancelActiveCountdown()
+                    return nil
+                }
+            default:
+                break
+            }
+            return event
+        }
+    }
+
+    private func removeCaptureKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
     }
 
     @ViewBuilder
     private var captureContextControls: some View {
+        @Bindable var state = state
         let p = state.palette
         HStack(spacing: 6) {
             Text("Event")
@@ -124,7 +223,6 @@ struct CaptureWorkspaceView: View {
                     .frame(maxWidth: 460)
                 }
 
-                // Floating Liquid Glass telemetry pill (controls/chrome layer)
                 VStack {
                     HStack {
                         HStack(spacing: 6) {
@@ -152,11 +250,16 @@ struct CaptureWorkspaceView: View {
                 if let count = state.countdownValue {
                     ZStack {
                         Color.black.opacity(0.45)
-                        Text("\(count)")
-                            .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-                            .scaleEffect(2.4)
-                            .foregroundStyle(.white)
-                            .contentTransition(.numericText())
+                        VStack(spacing: 18) {
+                            Text("\(count)")
+                                .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
+                                .scaleEffect(2.4)
+                                .foregroundStyle(.white)
+                                .contentTransition(.numericText())
+                            Text("Press Esc to cancel")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
                     }
                 }
             }
@@ -214,12 +317,15 @@ struct CaptureWorkspaceView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(studioHex: p.bgCanvas))
-                if let proof = state.lastProofImage ?? CollageRenderer.render(document: state.editor.document, photos: state.capturedPhotos, scale: 0.3) {
+                if let proof = state.lastProofImage ?? state.proofImage {
                     Image(nsImage: proof)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .padding(12)
                         .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -236,23 +342,22 @@ struct CaptureWorkspaceView: View {
             .disabled(!state.camera.status.available || state.countdownValue != nil)
 
             Button {
-                if !state.capturedPhotos.isEmpty { state.capturedPhotos.removeLast() }
+                state.retakeLastPhoto()
             } label: {
                 Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
             }
             .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-            .disabled(state.capturedPhotos.isEmpty)
+            .disabled(state.capturedPhotos.isEmpty || state.countdownValue != nil)
 
             Button(role: .destructive) {
-                state.capturedPhotos.removeAll()
-                state.lastProofImage = nil
+                state.clearCaptureSession()
             } label: {
                 Text("Clear Session")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
-            .disabled(state.capturedPhotos.isEmpty && state.lastProofImage == nil)
+            .disabled(state.capturedPhotos.isEmpty && state.lastProofImage == nil && state.countdownValue == nil)
         }
         .padding(14)
         .background(Color(studioHex: p.bgPanel))
@@ -261,7 +366,7 @@ struct CaptureWorkspaceView: View {
 
 // MARK: - Events Workspace
 struct EventsWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @State private var searchText: String = ""
     @State private var pendingDeleteEvent: EventRecord?
     @State private var templateThumbnails: [String: NSImage] = [:]
@@ -276,9 +381,9 @@ struct EventsWorkspaceView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         let p = state.palette
         HSplitView {
-            // Left Events Sidebar
             VStack(spacing: 0) {
                 VStack(spacing: 6) {
                     Button {
@@ -291,8 +396,9 @@ struct EventsWorkspaceView: View {
                             )
                         )
                         try? state.store.saveEvent(ev)
-                        state.reloadLibrary()
+                        state.events.insert(ev, at: 0)
                         state.selectedEventID = ev.id
+                        state.refreshEventStats()
                     } label: {
                         Label("New Event", systemImage: "plus")
                     }
@@ -352,7 +458,7 @@ struct EventsWorkspaceView: View {
                         .contextMenu {
                             Button("Duplicate Event") {
                                 if let copy = try? state.store.duplicateEvent(ev) {
-                                    state.reloadLibrary()
+                                    state.reloadLibraryAsync()
                                     state.selectedEventID = copy.id
                                 }
                             }
@@ -372,7 +478,6 @@ struct EventsWorkspaceView: View {
             .frame(minWidth: 175, idealWidth: 235, maxWidth: 320)
             .background(Color(studioHex: p.bgPanel))
 
-            // Right Event Builder Detail with responsive pinned Action Bar
             if let idx = state.events.firstIndex(where: { $0.id == state.selectedEventID }) {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
@@ -394,7 +499,7 @@ struct EventsWorkspaceView: View {
                             HStack(spacing: 6) {
                                 Button("Duplicate") {
                                     if let copy = try? state.store.duplicateEvent(state.events[idx]) {
-                                        state.reloadLibrary()
+                                        state.reloadLibraryAsync()
                                         state.selectedEventID = copy.id
                                     }
                                 }
@@ -406,18 +511,13 @@ struct EventsWorkspaceView: View {
                                 .studioButton(p, variant: .destructive, compact: true)
 
                                 Button("Open in Capture") {
-                                    try? state.store.saveEvent(state.events[idx])
+                                    saveEventAsync(state.events[idx])
                                     state.activeTab = .capture
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
 
                                 Button("Save") {
-                                    try? state.store.saveEvent(state.events[idx])
-                                    state.statusMessage = "Saved event \(state.events[idx].name)"
-                                    savedBannerVisible = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                        savedBannerVisible = false
-                                    }
+                                    saveEventAsync(state.events[idx])
                                 }
                                 .studioButton(p, variant: .primary, compact: true)
                             }
@@ -425,12 +525,12 @@ struct EventsWorkspaceView: View {
                             HStack(spacing: 6) {
                                 Menu {
                                     Button("Open in Capture") {
-                                        try? state.store.saveEvent(state.events[idx])
+                                        saveEventAsync(state.events[idx])
                                         state.activeTab = .capture
                                     }
                                     Button("Duplicate Event") {
                                         if let copy = try? state.store.duplicateEvent(state.events[idx]) {
-                                            state.reloadLibrary()
+                                            state.reloadLibraryAsync()
                                             state.selectedEventID = copy.id
                                         }
                                     }
@@ -447,12 +547,7 @@ struct EventsWorkspaceView: View {
                                 .fixedSize()
 
                                 Button("Save") {
-                                    try? state.store.saveEvent(state.events[idx])
-                                    state.statusMessage = "Saved event \(state.events[idx].name)"
-                                    savedBannerVisible = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                        savedBannerVisible = false
-                                    }
+                                    saveEventAsync(state.events[idx])
                                 }
                                 .studioButton(p, variant: .primary, compact: true)
                             }
@@ -464,208 +559,202 @@ struct EventsWorkspaceView: View {
                     Divider()
 
                     Form {
-                    // 1. Live Guest Branding Preview + Identity
-                    Section("Guest Branding & Identity") {
-                        // Live Banner Preview
-                        HStack(spacing: 12) {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(studioHex: state.events[idx].branding.accentColor))
-                                .frame(width: 6, height: 42)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(state.events[idx].branding.title.isEmpty ? state.events[idx].name : state.events[idx].branding.title)
-                                    .font(.headline)
-                                Text(state.events[idx].branding.subtitle.isEmpty ? "Welcome to the Photo Booth" : state.events[idx].branding.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("\(state.events[idx].settings.countdown)s")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color(studioHex: state.events[idx].branding.accentColor).opacity(0.16), in: Capsule())
-                        }
-                        .padding(.vertical, 4)
-
-                        TextField("Event Name (Internal)", text: $state.events[idx].name)
-                        TextField("Guest Display Title", text: $state.events[idx].branding.title)
-                        TextField("Guest Subtitle / Prompt", text: $state.events[idx].branding.subtitle)
-
-                        LabeledContent("Event Accent Color") {
-                            HStack(spacing: 8) {
-                                Text(state.events[idx].branding.accentColor)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                ColorPicker("", selection: Binding(
-                                    get: { Color(studioHex: state.events[idx].branding.accentColor) },
-                                    set: { col in
-                                        if let hex = col.toStudioHex() {
-                                            state.events[idx].branding.accentColor = hex
-                                        }
-                                    }
-                                ), supportsOpacity: false)
-                                .labelsHidden()
-                            }
-                        }
-                    }
-
-                    // 2. Event-Specific Frames & Strips
-                    Section {
-                        let eventTemplates = state.store.listTemplates(forEventID: state.events[idx].id)
-                        let cardMinWidth = round(160 * state.browserZoom)
-                        let cardThumbHeight = round(135 * state.browserZoom)
-
-                        if eventTemplates.isEmpty {
-                            Text("No frames in this event yet. Create a new frame or import one from your shared library below.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: cardMinWidth), spacing: 10)], spacing: 10) {
-                                ForEach(eventTemplates, id: \.filename) { item in
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(Color(studioHex: p.bgCanvas))
-                                            if let thumb = templateThumbnails[item.url.path] {
-                                                Image(nsImage: thumb)
-                                                    .resizable()
-                                                    .aspectRatio(contentMode: .fit)
-                                                    .padding(6)
-                                            } else {
-                                                Image(systemName: "photo.on.rectangle")
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .frame(height: cardThumbHeight)
-
-                                        Text(item.name)
-                                            .font(.caption.weight(.semibold))
-                                            .lineLimit(1)
-
-                                        HStack(spacing: 5) {
-                                            Button("Edit") {
-                                                state.loadTemplate(url: item.url)
-                                                state.activeTab = .frames
-                                            }
-                                            .studioButton(p, variant: .primary, compact: true, fullWidth: true)
-
-                                            Button {
-                                                state.duplicateTemplate(url: item.url)
-                                                loadTemplateThumbnails()
-                                            } label: {
-                                                Image(systemName: "plus.square.on.square")
-                                            }
-                                            .studioButton(p, variant: .secondary, compact: true)
-                                            .help("Duplicate frame")
-
-                                            Button {
-                                                state.deleteTemplate(url: item.url)
-                                            } label: {
-                                                Image(systemName: "trash")
-                                            }
-                                            .studioButton(p, variant: .destructive, compact: true)
-                                            .help("Delete frame")
-                                        }
-                                    }
-                                    .padding(8)
-                                    .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(Color(studioHex: p.border), lineWidth: 1)
-                                    )
+                        Section("Guest Branding & Identity") {
+                            HStack(spacing: 12) {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(studioHex: state.events[idx].branding.accentColor))
+                                    .frame(width: 6, height: 42)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(state.events[idx].branding.title.isEmpty ? state.events[idx].name : state.events[idx].branding.title)
+                                        .font(.headline)
+                                    Text(state.events[idx].branding.subtitle.isEmpty ? "Welcome to the Photo Booth" : state.events[idx].branding.subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                Text("\(state.events[idx].settings.countdown)s")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color(studioHex: state.events[idx].branding.accentColor).opacity(0.16), in: Capsule())
                             }
                             .padding(.vertical, 4)
-                        }
 
-                        HStack(spacing: 8) {
-                            Button {
-                                _ = state.createNewTemplate(name: "\(state.events[idx].name) 2x6", width: 600, height: 1800)
-                                state.activeTab = .frames
-                            } label: {
-                                Label("New 2×6 Strip", systemImage: "plus.rectangle.portrait")
-                            }
-                            .studioButton(p, variant: .secondary, compact: true)
+                            TextField("Event Name (Internal)", text: $state.events[idx].name)
+                            TextField("Guest Display Title", text: $state.events[idx].branding.title)
+                            TextField("Guest Subtitle / Prompt", text: $state.events[idx].branding.subtitle)
 
-                            Button {
-                                _ = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800)
-                                state.activeTab = .frames
-                            } label: {
-                                Label("New 4×6 Frame", systemImage: "plus.rectangle")
-                            }
-                            .studioButton(p, variant: .secondary, compact: true)
-
-                            if !state.sharedTemplates.isEmpty {
-                                Menu {
-                                    ForEach(state.sharedTemplates, id: \.filename) { shared in
-                                        Button(shared.name) {
-                                            state.importSharedTemplate(url: shared.url)
-                                            loadTemplateThumbnails()
+                            LabeledContent("Event Accent Color") {
+                                HStack(spacing: 8) {
+                                    Text(state.events[idx].branding.accentColor)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    ColorPicker("", selection: Binding(
+                                        get: { Color(studioHex: state.events[idx].branding.accentColor) },
+                                        set: { col in
+                                            if let hex = col.toStudioHex() {
+                                                state.events[idx].branding.accentColor = hex
+                                            }
                                         }
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "square.and.arrow.down")
-                                            .font(.caption)
-                                        Text("Import Shared")
-                                            .font(.callout.weight(.medium))
-                                        Image(systemName: "chevron.down")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .foregroundStyle(Color(studioHex: p.text))
+                                    ), supportsOpacity: false)
+                                    .labelsHidden()
                                 }
-                                .menuStyle(.borderlessButton)
-                                .studioMenuChrome(p)
-                                .fixedSize()
                             }
                         }
-                    } header: {
-                        HStack {
-                            Text("Frames for This Event")
-                            Spacer()
-                            StudioGridZoomRocker(
-                                value: $state.browserZoom,
-                                range: 0.7...1.8,
-                                palette: p,
-                                showPercentage: false
-                            )
-                        }
-                    }
 
-                    // 3. Capture, Print & Sharing Behavior
-                    Section("Booth Behavior & Delivery") {
-                        Stepper(value: $state.events[idx].settings.countdown, in: 1...15) {
-                            LabeledContent("Countdown Timer") {
-                                Text("\(state.events[idx].settings.countdown) sec")
-                                    .monospacedDigit()
-                                    .contentTransition(.numericText())
+                        Section {
+                            let eventTemplates = state.templates
+                            let cardMinWidth = round(160 * state.browserZoom)
+                            let cardThumbHeight = round(135 * state.browserZoom)
+
+                            if eventTemplates.isEmpty {
+                                Text("No frames in this event yet. Create a new frame or import one from your shared library below.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: cardMinWidth), spacing: 10)], spacing: 10) {
+                                    ForEach(eventTemplates, id: \.filename) { item in
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(Color(studioHex: p.bgCanvas))
+                                                if let thumb = templateThumbnails[item.url.path] {
+                                                    Image(nsImage: thumb)
+                                                        .resizable()
+                                                        .aspectRatio(contentMode: .fit)
+                                                        .padding(6)
+                                                } else {
+                                                    Image(systemName: "photo.on.rectangle")
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                            .frame(height: cardThumbHeight)
+
+                                            Text(item.name)
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+
+                                            HStack(spacing: 5) {
+                                                Button("Edit") {
+                                                    state.loadTemplate(url: item.url)
+                                                    state.activeTab = .frames
+                                                }
+                                                .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+
+                                                Button {
+                                                    state.duplicateTemplate(url: item.url)
+                                                } label: {
+                                                    Image(systemName: "plus.square.on.square")
+                                                }
+                                                .studioButton(p, variant: .secondary, compact: true)
+                                                .help("Duplicate frame")
+
+                                                Button {
+                                                    state.deleteTemplate(url: item.url)
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                }
+                                                .studioButton(p, variant: .destructive, compact: true)
+                                                .help("Delete frame")
+                                            }
+                                        }
+                                        .padding(8)
+                                        .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(Color(studioHex: p.border), lineWidth: 1)
+                                        )
+                                    }
+                                }
+                                .padding(.vertical, 4)
                             }
-                        }
-                        Stepper(value: $state.events[idx].settings.betweenShotDelay, in: 0...10) {
-                            LabeledContent("Delay Between Shots") {
-                                Text("\(state.events[idx].settings.betweenShotDelay) sec")
-                                    .monospacedDigit()
-                                    .contentTransition(.numericText())
-                            }
-                        }
-                        Toggle("Allow Photo Filters", isOn: $state.events[idx].settings.filters)
-                        Toggle("Enable Printing", isOn: $state.events[idx].settings.printEnabled)
-                        if state.events[idx].settings.printEnabled {
-                            Stepper(value: $state.events[idx].settings.printCopies, in: 1...6) {
-                                LabeledContent("Default Print Copies") {
-                                    Text("\(state.events[idx].settings.printCopies)")
-                                        .monospacedDigit()
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    _ = state.createNewTemplate(name: "\(state.events[idx].name) 2x6", width: 600, height: 1800)
+                                    state.activeTab = .frames
+                                } label: {
+                                    Label("New 2×6 Strip", systemImage: "plus.rectangle.portrait")
+                                }
+                                .studioButton(p, variant: .secondary, compact: true)
+
+                                Button {
+                                    _ = state.createNewTemplate(name: "\(state.events[idx].name) 4x6", width: 1200, height: 1800)
+                                    state.activeTab = .frames
+                                } label: {
+                                    Label("New 4×6 Frame", systemImage: "plus.rectangle")
+                                }
+                                .studioButton(p, variant: .secondary, compact: true)
+
+                                if !state.sharedTemplates.isEmpty {
+                                    Menu {
+                                        ForEach(state.sharedTemplates, id: \.filename) { shared in
+                                            Button(shared.name) {
+                                                state.importSharedTemplate(url: shared.url)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "square.and.arrow.down")
+                                                .font(.caption)
+                                            Text("Import Shared")
+                                                .font(.callout.weight(.medium))
+                                            Image(systemName: "chevron.down")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .foregroundStyle(Color(studioHex: p.text))
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .studioMenuChrome(p)
+                                    .fixedSize()
                                 }
                             }
+                        } header: {
+                            HStack {
+                                Text("Frames for This Event")
+                                Spacer()
+                                StudioGridZoomRocker(
+                                    value: $state.browserZoom,
+                                    range: 0.7...1.8,
+                                    palette: p,
+                                    showPercentage: false
+                                )
+                            }
                         }
-                        Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
-                        Toggle("Include in Public Event Gallery", isOn: $state.events[idx].settings.publicGallery)
+
+                        Section("Booth Behavior & Delivery") {
+                            Stepper(value: $state.events[idx].settings.countdown, in: 1...15) {
+                                LabeledContent("Countdown Timer") {
+                                    Text("\(state.events[idx].settings.countdown) sec")
+                                        .monospacedDigit()
+                                        .contentTransition(.numericText())
+                                }
+                            }
+                            Stepper(value: $state.events[idx].settings.betweenShotDelay, in: 0...10) {
+                                LabeledContent("Delay Between Shots") {
+                                    Text("\(state.events[idx].settings.betweenShotDelay) sec")
+                                        .monospacedDigit()
+                                        .contentTransition(.numericText())
+                                }
+                            }
+                            Toggle("Allow Photo Filters", isOn: $state.events[idx].settings.filters)
+                            Toggle("Enable Printing", isOn: $state.events[idx].settings.printEnabled)
+                            if state.events[idx].settings.printEnabled {
+                                Stepper(value: $state.events[idx].settings.printCopies, in: 1...6) {
+                                    LabeledContent("Default Print Copies") {
+                                        Text("\(state.events[idx].settings.printCopies)")
+                                            .monospacedDigit()
+                                    }
+                                }
+                            }
+                            Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
+                            Toggle("Include in Public Event Gallery", isOn: $state.events[idx].settings.publicGallery)
+                        }
                     }
-                }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .background(Color(studioHex: p.bgApp))
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    .background(Color(studioHex: p.bgApp))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -678,9 +767,9 @@ struct EventsWorkspaceView: View {
                 .background(Color(studioHex: p.bgApp))
             }
         }
-        .onAppear { loadTemplateThumbnails() }
-        .onChange(of: state.templates.count) { _, _ in loadTemplateThumbnails() }
-        .onChange(of: state.selectedEventID) { _, _ in loadTemplateThumbnails() }
+        .task(id: state.templates.map { $0.url.path }) {
+            await loadTemplateThumbnailsAsync()
+        }
         .alert("Delete Event?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
@@ -689,7 +778,7 @@ struct EventsWorkspaceView: View {
             Button("Delete", role: .destructive) {
                 if let ev = pendingDeleteEvent {
                     try? state.store.deleteEvent(id: ev.id)
-                    state.reloadLibrary()
+                    state.reloadLibraryAsync()
                 }
                 pendingDeleteEvent = nil
             }
@@ -698,12 +787,33 @@ struct EventsWorkspaceView: View {
         }
     }
 
-    private func loadTemplateThumbnails() {
-        for item in state.templates {
-            if templateThumbnails[item.url.path] != nil { continue }
-            if let doc = try? LayoutDocument.load(from: item.url),
-               let img = CollageRenderer.render(document: doc, photos: [], scale: 0.16) {
-                templateThumbnails[item.url.path] = img
+    private func saveEventAsync(_ ev: EventRecord) {
+        let storeCopy = state.store
+        state.statusMessage = "Saved event \(ev.name)"
+        savedBannerVisible = true
+        Task {
+            await Task.detached(priority: .utility) {
+                try? storeCopy.saveEvent(ev)
+            }.value
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            savedBannerVisible = false
+        }
+    }
+
+    private func loadTemplateThumbnailsAsync() async {
+        let items = state.templates
+        for item in items {
+            if Task.isCancelled { return }
+            let path = item.url.path
+            if templateThumbnails[path] != nil { continue }
+            let url = item.url
+            let cg = await Task.detached(priority: .utility) {
+                guard let doc = try? LayoutDocument.load(from: url) else { return nil as CGImage? }
+                return CollageRenderer.renderCGImage(document: doc, photoJPEGs: [], scale: 0.16)
+            }.value
+            if Task.isCancelled { return }
+            if let cg {
+                templateThumbnails[path] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }
         }
     }
@@ -711,10 +821,11 @@ struct EventsWorkspaceView: View {
 
 // MARK: - Sessions Workspace (Read-Only Archive)
 struct SessionsWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @State private var showQR: Bool = false
 
     var body: some View {
+        @Bindable var state = state
         let p = state.palette
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -786,17 +897,9 @@ struct SessionsWorkspaceView: View {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                                             .fill(Color(studioHex: p.bgRaised))
-                                        if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
-                                            Image(nsImage: img)
-                                                .resizable()
-                                                .aspectRatio(contentMode: .fill)
-                                                .frame(height: 124)
-                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        } else {
-                                            Image(systemName: "photo")
-                                                .foregroundStyle(.secondary)
-                                                .accessibilityHidden(true)
-                                        }
+                                        AsyncSessionThumbnailView(url: sess.previewImageURL, maxPixelSize: 360, contentMode: .fill)
+                                            .frame(height: 124)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     }
                                     .frame(height: 124)
 
@@ -833,12 +936,10 @@ struct SessionsWorkspaceView: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(Color(studioHex: p.bgCanvas))
-                                if let url = sess.previewImageURL, let img = NSImage(contentsOf: url) {
-                                    Image(nsImage: img)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fit)
-                                        .padding(12)
-                                }
+                                let detailURL = sess.directory.appendingPathComponent("outputs/collage.jpg")
+                                let previewTarget = FileManager.default.fileExists(atPath: detailURL.path) ? detailURL : sess.previewImageURL
+                                AsyncSessionThumbnailView(url: previewTarget, maxPixelSize: 960, contentMode: .fit)
+                                    .padding(12)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -871,6 +972,14 @@ struct SessionsWorkspaceView: View {
                                         }
                                         .padding(16)
                                     }
+                                } else if state.isDriveConfigured {
+                                    Button {
+                                        state.uploadSessionToDrive(sess)
+                                    } label: {
+                                        Label(state.isUploadingToDrive ? "Uploading…" : "Upload", systemImage: "icloud.and.arrow.up")
+                                    }
+                                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                                    .disabled(state.isUploadingToDrive)
                                 }
                             }
                         }
@@ -903,7 +1012,7 @@ struct SessionsWorkspaceView: View {
 
 // MARK: - Camera Workspace
 struct CameraWorkspaceView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
 
     var body: some View {
         let p = state.palette
@@ -961,6 +1070,33 @@ struct CameraWorkspaceView: View {
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+
+                Section("Capture Resolution") {
+                    if state.cameraBackend == .webcam {
+                        Picker("Resolution Preset", selection: Binding(
+                            get: { state.camera.resolutionPreset },
+                            set: { state.setCameraResolutionPreset($0) }
+                        )) {
+                            ForEach(CameraResolutionPreset.allCases) { preset in
+                                Text(preset.label).tag(preset)
+                            }
+                        }
+                    } else {
+                        LabeledContent("DSLR Resolution") {
+                            Text("Camera Native Sensor")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let sensor = state.camera.detectedSensorSize {
+                        LabeledContent("Detected Frame") {
+                            Text("\(Int(sensor.width)) × \(Int(sensor.height)) px")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 

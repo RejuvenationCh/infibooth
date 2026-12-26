@@ -4,35 +4,82 @@ import SwiftUI
 
 @main
 struct InfiBoothMainApp: App {
-    @StateObject private var state = StudioAppState()
+    @State private var state = StudioAppState()
+
+    private var isEditingText: Bool {
+        NSApp.keyWindow?.firstResponder is NSTextView
+    }
 
     var body: some Scene {
         WindowGroup {
             StudioRootView()
-                .environmentObject(state)
+                .environment(state)
                 .frame(minWidth: 680, minHeight: 520)
                 .tint(Color(studioHex: state.palette.accent))
                 .dynamicTypeSize(state.effectiveDynamicTypeSize)
                 .controlSize(state.effectiveControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    state.flushPendingPreferences()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { state.activeTab = .settings }
-                    .keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") {
+                    state.requestGuardedNavigation { state.activeTab = .settings }
+                }
+                .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { _ = state.editor.undo() }
-                    .keyboardShortcut("z", modifiers: .command)
-                Button("Redo") { _ = state.editor.redo() }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                Button("Undo") {
+                    if isEditingText {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    } else {
+                        _ = state.editor.undo()
+                    }
+                }
+                .keyboardShortcut("z", modifiers: .command)
+
+                Button("Redo") {
+                    if isEditingText {
+                        NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    } else {
+                        _ = state.editor.redo()
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save Layout") { state.saveCurrentTemplate(asCopy: false) }
                     .keyboardShortcut("s", modifiers: .command)
                 Button("Save Layout Copy") { state.saveCurrentTemplate(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Copy Selected Layers") {
+                    if isEditingText {
+                        NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                    } else if state.hasEnteredEvent && state.activeTab == .frames {
+                        state.layerClipboard = state.editor.copySelectedLayers()
+                    }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+
+                Button("Paste Layers") {
+                    if state.hasEnteredEvent && state.activeTab == .frames {
+                        state.editor.pasteLayers(state.layerClipboard)
+                    }
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+
+                Button("Select All Layers") {
+                    if state.hasEnteredEvent && state.activeTab == .frames {
+                        state.editor.selectAll()
+                    }
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
                 Button("Zoom In") { state.zoomIn() }
@@ -46,31 +93,39 @@ struct InfiBoothMainApp: App {
                 Divider()
             }
             CommandMenu("Workspace") {
-                Button("All Events") { state.returnToEventLauncher() }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("All Events") {
+                    state.requestGuardedNavigation { state.returnToEventLauncher() }
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
                 Divider()
                 ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { index, tab in
                     Button(tab.rawValue) {
-                        state.hasEnteredEvent = true
-                        state.activeTab = tab
+                        state.requestGuardedNavigation {
+                            state.hasEnteredEvent = true
+                            state.activeTab = tab
+                        }
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 Divider()
                 Button("Duplicate Selected Layer") { state.editor.duplicateSelected() }
                     .keyboardShortcut("d", modifiers: .command)
-                Button("Delete Selected Layer") { state.editor.deleteSelected() }
-                    .keyboardShortcut(.delete, modifiers: [])
+                Button("Delete Selected Layer") {
+                    if !isEditingText && state.hasEnteredEvent && state.activeTab == .frames {
+                        state.editor.deleteSelected()
+                    }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
             }
         }
     }
 }
 
 struct StudioRootView: View {
-    @EnvironmentObject var state: StudioAppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(StudioAppState.self) private var state
 
     var body: some View {
+        @Bindable var state = state
         let p = state.palette
         VStack(spacing: 0) {
             unifiedTopNavbar(p)
@@ -98,19 +153,33 @@ struct StudioRootView: View {
         .ignoresSafeArea(.all, edges: .top)
         .background(Color(studioHex: p.bgApp))
         .foregroundStyle(Color(studioHex: p.text))
+        .alert("Unsaved Frame Changes", isPresented: $state.showUnsavedFrameAlert) {
+            Button("Save & Continue") {
+                state.confirmSaveAndContinueNavigation()
+            }
+            Button("Discard Changes", role: .destructive) {
+                state.confirmDiscardAndContinueNavigation()
+            }
+            Button("Cancel", role: .cancel) {
+                state.cancelPendingNavigation()
+            }
+        } message: {
+            Text("Save changes to \"\(state.editor.document.name)\" before leaving the Frame Editor?")
+        }
     }
 
     // True-centered navbar: workspace tabs mathematically centered; comfortable Back pill on left;
     // Folder & Settings pinned to the far right edge.
     private func unifiedTopNavbar(_ p: StudioPalette) -> some View {
         ZStack {
-            // Left + Right edge controls
             HStack(spacing: 8) {
                 if state.hasEnteredEvent || state.activeTab == .settings {
                     Button {
-                        state.returnToEventLauncher()
-                        if state.activeTab == .settings {
-                            state.activeTab = .capture
+                        state.requestGuardedNavigation {
+                            state.returnToEventLauncher()
+                            if state.activeTab == .settings {
+                                state.activeTab = .capture
+                            }
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -139,12 +208,13 @@ struct StudioRootView: View {
 
                 Spacer(minLength: 12)
 
-                // Rightmost cluster: Camera chip + Folder + Settings pinned to far right
                 HStack(spacing: 6) {
                     if state.showCameraChipInToolbar {
                         Button {
-                            state.hasEnteredEvent = true
-                            switchTab(.camera)
+                            state.requestGuardedNavigation {
+                                state.hasEnteredEvent = true
+                                state.activeTab = .camera
+                            }
                         } label: {
                             HStack(spacing: 6) {
                                 Circle()
@@ -174,9 +244,11 @@ struct StudioRootView: View {
 
                     Button {
                         if state.activeTab == .settings {
-                            switchTab(.capture)
+                            state.activeTab = .capture
                         } else {
-                            switchTab(.settings)
+                            state.requestGuardedNavigation {
+                                state.activeTab = .settings
+                            }
                         }
                     } label: {
                         if state.showSettingsLabel {
@@ -195,13 +267,14 @@ struct StudioRootView: View {
             .padding(.leading, 80)
             .padding(.trailing, 12)
 
-            // Dead-center workspace tabs
             if state.hasEnteredEvent {
                 HStack(spacing: 2) {
                     ForEach(StudioTab.primaryTabs) { tab in
                         let active = state.activeTab == tab
                         Button {
-                            switchTab(tab)
+                            state.requestGuardedNavigation {
+                                state.activeTab = tab
+                            }
                         } label: {
                             Text(tab.rawValue)
                                 .font(.callout.weight(active ? .semibold : .medium))
@@ -228,16 +301,6 @@ struct StudioRootView: View {
             ZStack {
                 Color(studioHex: p.bgPanel)
                 WindowTitlebarGestureView()
-            }
-        }
-    }
-
-    private func switchTab(_ tab: StudioTab) {
-        if reduceMotion {
-            state.activeTab = tab
-        } else {
-            withAnimation(.snappy(duration: 0.16)) {
-                state.activeTab = tab
             }
         }
     }

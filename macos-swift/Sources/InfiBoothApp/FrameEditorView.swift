@@ -3,8 +3,215 @@ import InfiBoothCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Commit-on-Enter / Unfocus Input Controls
+private struct CommittedNumberField: View {
+    let label: String
+    let value: Double
+    let palette: StudioPalette
+    var precision: Int = 0
+    let onCommit: (Double) -> Void
+
+    @State private var draft: String = ""
+    @FocusState private var isFocused: Bool
+
+    private func formatted(_ val: Double) -> String {
+        if precision <= 0 {
+            return String(Int(round(val)))
+        }
+        return String(format: "%.\(precision)f", val)
+    }
+
+    private func commit() {
+        let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Double(cleaned) {
+            if abs(parsed - value) > 0.001 {
+                onCommit(parsed)
+            }
+            draft = formatted(parsed)
+        } else {
+            draft = formatted(value)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .frame(width: 22, alignment: .leading)
+            TextField(label, text: $draft)
+                .labelsHidden()
+                .textFieldStyle(.plain)
+                .font(.caption.monospacedDigit())
+                .focused($isFocused)
+                .onSubmit {
+                    commit()
+                    isFocused = false
+                }
+                .onExitCommand {
+                    draft = formatted(value)
+                    isFocused = false
+                }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3.5)
+        .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(isFocused ? Color(studioHex: palette.accent) : Color.clear, lineWidth: 1)
+        )
+        .onAppear {
+            draft = formatted(value)
+        }
+        .onChange(of: value) { _, newValue in
+            if !isFocused {
+                draft = formatted(newValue)
+            }
+        }
+        .onChange(of: isFocused) { wasFocused, nowFocused in
+            if wasFocused && !nowFocused {
+                commit()
+            } else if !wasFocused && nowFocused {
+                draft = formatted(value)
+            }
+        }
+    }
+}
+
+private struct CommittedTextField: View {
+    let placeholder: String
+    let text: String
+    let palette: StudioPalette
+    let onCommit: (String) -> Void
+
+    @State private var draft: String = ""
+    @FocusState private var isFocused: Bool
+
+    private func commit() {
+        if draft != text {
+            onCommit(draft)
+        }
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $draft)
+            .textFieldStyle(.plain)
+            .font(.callout)
+            .focused($isFocused)
+            .onSubmit {
+                commit()
+                isFocused = false
+            }
+            .onExitCommand {
+                draft = text
+                isFocused = false
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(isFocused ? Color(studioHex: palette.accent) : Color(studioHex: palette.border), lineWidth: 1)
+            )
+            .onAppear {
+                draft = text
+            }
+            .onChange(of: text) { _, newValue in
+                if !isFocused {
+                    draft = newValue
+                }
+            }
+            .onChange(of: isFocused) { wasFocused, nowFocused in
+                if wasFocused && !nowFocused {
+                    commit()
+                }
+            }
+    }
+}
+
+// MARK: - Equatable Tiled Drafting Mat (Eliminates 3,000+ Per-Render Canvas Draw Calls)
+private struct DraftingMatView: View, Equatable {
+    let style: CanvasBackdropStyle
+    let bgHex: String
+    let markHex: String
+    let isDark: Bool
+
+    private nonisolated(unsafe) static var tileCache: [String: NSImage] = [:]
+
+    private static func patternTile(style: CanvasBackdropStyle, markHex: String, isDark: Bool) -> NSImage {
+        let key = "\(style.rawValue):\(markHex):\(isDark)"
+        if let cached = tileCache[key] { return cached }
+        let step = style == .crosshair ? 28 : 18
+        let size = NSSize(width: step, height: step)
+        let img = NSImage(size: size, flipped: false) { _ in
+            let rgb = StudioPalette.rgbComponents(markHex)
+            let alpha: CGFloat = isDark ? 0.09 : 0.12
+            NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: alpha).set()
+            let mid = CGFloat(step) / 2.0
+            if style == .crosshair {
+                let h = NSBezierPath()
+                h.lineWidth = 0.8
+                h.move(to: NSPoint(x: mid - 2.5, y: mid))
+                h.line(to: NSPoint(x: mid + 2.5, y: mid))
+                h.stroke()
+                let v = NSBezierPath()
+                v.lineWidth = 0.8
+                v.move(to: NSPoint(x: mid, y: mid - 2.5))
+                v.line(to: NSPoint(x: mid, y: mid + 2.5))
+                v.stroke()
+            } else {
+                NSBezierPath(ovalIn: NSRect(x: mid - 0.8, y: mid - 0.8, width: 1.6, height: 1.6)).fill()
+            }
+            return true
+        }
+        tileCache[key] = img
+        return img
+    }
+
+    var body: some View {
+        ZStack {
+            Color(studioHex: bgHex)
+            if style != .plain {
+                Image(nsImage: Self.patternTile(style: style, markHex: markHex, isDark: isDark))
+                    .resizable(resizingMode: .tile)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+// MARK: - Sample Studio Portrait Generator (For Live Overlay Alignment Verification)
+private enum SamplePreviewPhoto {
+    private nonisolated(unsafe) static var cache: [Int: NSImage] = [:]
+
+    static func image(forSlot slot: Int) -> NSImage {
+        let key = slot % 4
+        if let cached = cache[key] { return cached }
+        let hues: [(NSColor, NSColor)] = [
+            (NSColor(srgbRed: 0.28, green: 0.34, blue: 0.44, alpha: 1), NSColor(srgbRed: 0.56, green: 0.42, blue: 0.34, alpha: 1)),
+            (NSColor(srgbRed: 0.34, green: 0.28, blue: 0.40, alpha: 1), NSColor(srgbRed: 0.62, green: 0.46, blue: 0.36, alpha: 1)),
+            (NSColor(srgbRed: 0.22, green: 0.36, blue: 0.34, alpha: 1), NSColor(srgbRed: 0.52, green: 0.44, blue: 0.34, alpha: 1)),
+            (NSColor(srgbRed: 0.38, green: 0.30, blue: 0.28, alpha: 1), NSColor(srgbRed: 0.64, green: 0.50, blue: 0.38, alpha: 1)),
+        ]
+        let (bg, warm) = hues[key]
+        let size = NSSize(width: 600, height: 400)
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSGradient(starting: bg, ending: warm)?.draw(in: rect, angle: -35)
+            // Soft silhouette to verify face framing and crop pan/zoom
+            NSColor(white: 1.0, alpha: 0.22).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 245, y: 195, width: 110, height: 120)).fill()
+            NSBezierPath(ovalIn: NSRect(x: 175, y: 30, width: 250, height: 175)).fill()
+            return true
+        }
+        cache[key] = img
+        return img
+    }
+}
+
+// MARK: - Frame Editor Workspace
 struct FrameEditorView: View {
-    @EnvironmentObject var state: StudioAppState
+    @Environment(StudioAppState.self) private var state
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ScaledMetric(relativeTo: .caption) private var baseToolSize: CGFloat = 26
@@ -26,11 +233,17 @@ struct FrameEditorView: View {
     @State private var guidesEnabled: Bool = true
     @State private var measureEnabled: Bool = true
     @State private var overlayHidden: Bool = false
+    @State private var samplePhotoPreview: Bool = false
     @State private var cropMode: Bool = false
+    @State private var cutoutBleed: Double = 4.0
+    @State private var isDropTargeted: Bool = false
+    @State private var editorNotice: String = ""
     @State private var dragStartPos: CGPoint?
+    @State private var cropDragStart: CGPoint?
     @State private var resizeStartRect: CGRect?
     @State private var toolTrigger: Int = 0
     @State private var defaultsLoaded: Bool = false
+    @State private var keyMonitor: Any?
 
     private var densityScale: CGFloat { state.effectiveScaleFactor }
     private var toolButtonSize: CGFloat { round(baseToolSize * densityScale) }
@@ -39,7 +252,7 @@ struct FrameEditorView: View {
     var body: some View {
         let p = state.palette
         let layersIdeal = round(204 * densityScale)
-        let propsIdeal = round(244 * densityScale)
+        let propsIdeal = round(252 * densityScale)
 
         VStack(spacing: 0) {
             documentContextBar(p)
@@ -48,7 +261,7 @@ struct FrameEditorView: View {
             HSplitView {
                 if state.panelsSwapped {
                     if showRightInspector {
-                        propertiesPane(p).frame(minWidth: 175, idealWidth: propsIdeal, maxWidth: 340)
+                        propertiesPane(p).frame(minWidth: 185, idealWidth: propsIdeal, maxWidth: 350)
                     }
                     canvasPane(p).frame(minWidth: 240, maxWidth: .infinity)
                     if showLeftSidebar {
@@ -60,7 +273,7 @@ struct FrameEditorView: View {
                     }
                     canvasPane(p).frame(minWidth: 240, maxWidth: .infinity)
                     if showRightInspector {
-                        propertiesPane(p).frame(minWidth: 175, idealWidth: propsIdeal, maxWidth: 340)
+                        propertiesPane(p).frame(minWidth: 185, idealWidth: propsIdeal, maxWidth: 350)
                     }
                 }
             }
@@ -73,6 +286,10 @@ struct FrameEditorView: View {
                 measureEnabled = state.defaultMeasurements
                 defaultsLoaded = true
             }
+            installEditorKeyMonitor()
+        }
+        .onDisappear {
+            removeEditorKeyMonitor()
         }
         .alert("Delete Frame?", isPresented: Binding(
             get: { pendingDeleteTemplate != nil },
@@ -90,6 +307,85 @@ struct FrameEditorView: View {
         }
     }
 
+    // MARK: - Scoped Editor Keyboard Monitor (Nudge, Delete, Copy/Paste, Escape)
+    private func installEditorKeyMonitor() {
+        removeEditorKeyMonitor()
+        let appState = state
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard appState.hasEnteredEvent, appState.activeTab == .frames else { return event }
+            guard NSApp.keyWindow?.attachedSheet == nil,
+                  !(NSApp.keyWindow?.firstResponder is NSTextView) else {
+                return event
+            }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+            if flags == .command {
+                if event.keyCode == 8 { // Cmd+C
+                    appState.layerClipboard = appState.editor.copySelectedLayers()
+                    return nil
+                }
+                if event.keyCode == 9 { // Cmd+V
+                    appState.editor.pasteLayers(appState.layerClipboard)
+                    return nil
+                }
+                if event.keyCode == 0 { // Cmd+A
+                    appState.editor.selectAll()
+                    return nil
+                }
+            }
+
+            if flags.intersection([.command, .option, .control]).isEmpty {
+                let step: Double = flags.contains(.shift) ? 10.0 : 1.0
+                switch event.keyCode {
+                case 123: // Left
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.nudgeSelected(dx: -step, dy: 0)
+                        return nil
+                    }
+                case 124: // Right
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.nudgeSelected(dx: step, dy: 0)
+                        return nil
+                    }
+                case 125: // Down
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.nudgeSelected(dx: 0, dy: step)
+                        return nil
+                    }
+                case 126: // Up
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.nudgeSelected(dx: 0, dy: -step)
+                        return nil
+                    }
+                case 51, 117: // Delete / Forward Delete
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.deleteSelected()
+                        return nil
+                    }
+                case 53: // Escape
+                    if cropMode {
+                        cropMode = false
+                        return nil
+                    }
+                    if !appState.editor.selectedIDs.isEmpty {
+                        appState.editor.selectedIDs = []
+                        return nil
+                    }
+                default:
+                    break
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeEditorKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
     // MARK: - Responsive Document Context Bar
     private func documentContextBar(_ p: StudioPalette) -> some View {
         HStack(spacing: 6) {
@@ -104,17 +400,27 @@ struct FrameEditorView: View {
 
             Menu {
                 ForEach(state.templates, id: \.filename) { item in
-                    Button(item.name) { state.loadTemplate(url: item.url) }
+                    Button(item.name) {
+                        state.requestGuardedNavigation {
+                            state.loadTemplate(url: item.url)
+                        }
+                    }
                 }
                 Divider()
                 Button("New 2×6 Strip (600×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                    state.requestGuardedNavigation {
+                        _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                    }
                 }
                 Button("New 4×6 Portrait (1200×1800)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                    state.requestGuardedNavigation {
+                        _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                    }
                 }
                 Button("New 4×6 Landscape (1800×1200)") {
-                    _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                    state.requestGuardedNavigation {
+                        _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                    }
                 }
             } label: {
                 Label(state.editor.document.name + (state.editor.isDirty ? " *" : ""), systemImage: "doc.richtext")
@@ -128,7 +434,6 @@ struct FrameEditorView: View {
             Spacer(minLength: 4)
 
             ViewThatFits(in: .horizontal) {
-                // Wide layout: all controls visible
                 HStack(spacing: 6) {
                     Text("\(String(state.editor.document.page.dpi)) DPI")
                         .font(.caption.monospacedDigit())
@@ -136,6 +441,15 @@ struct FrameEditorView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color(studioHex: p.bgRaised), in: Capsule())
+
+                    Button {
+                        samplePhotoPreview.toggle()
+                    } label: {
+                        Label("Sample", systemImage: samplePhotoPreview ? "person.crop.rectangle.fill" : "person.crop.rectangle")
+                    }
+                    .studioButton(p, variant: samplePhotoPreview ? .primary : .secondary, compact: true)
+                    .help("Preview sample photos behind overlay cutouts")
+                    .fixedSize()
 
                     Button {
                         overlayHidden.toggle()
@@ -165,11 +479,11 @@ struct FrameEditorView: View {
                     .fixedSize()
                 }
 
-                // Compact layout: narrow windows
                 HStack(spacing: 5) {
                     undoRedoControlGroup(p)
 
                     Menu {
+                        Button(samplePhotoPreview ? "Hide Sample Photos" : "Preview Sample Photos") { samplePhotoPreview.toggle() }
                         Button(overlayHidden ? "Show Overlay" : "Hide Overlay") { overlayHidden.toggle() }
                         Divider()
                         Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
@@ -288,16 +602,24 @@ struct FrameEditorView: View {
 
                 Menu {
                     Button("2×6 Photo Strip (600×1800)") {
-                        _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                        state.requestGuardedNavigation {
+                            _ = state.createNewTemplate(name: "Untitled 2x6 Strip", width: 600, height: 1800)
+                        }
                     }
                     Button("4×6 Portrait (1200×1800)") {
-                        _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                        state.requestGuardedNavigation {
+                            _ = state.createNewTemplate(name: "Untitled 4x6 Portrait", width: 1200, height: 1800)
+                        }
                     }
                     Button("4×6 Landscape (1800×1200)") {
-                        _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                        state.requestGuardedNavigation {
+                            _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                        }
                     }
                     Button("4×4 Square (1200×1200)") {
-                        _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                        state.requestGuardedNavigation {
+                            _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                        }
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -393,8 +715,10 @@ struct FrameEditorView: View {
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.loadTemplate(url: item.url)
-                        sidebarMode = .layers
+                        state.requestGuardedNavigation {
+                            state.loadTemplate(url: item.url)
+                            sidebarMode = .layers
+                        }
                     }
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -412,7 +736,7 @@ struct FrameEditorView: View {
                 ContentUnavailableView {
                     Label("No Layers", systemImage: "square.stack.3d.up")
                 } description: {
-                    Text("Use the canvas tool rail to add a photo slot, artwork, or text.")
+                    Text("Drop a PNG overlay onto the canvas or use the tool rail to add photo slots, artwork, or text.")
                 } actions: {
                     Button("Add Photo Slot") {
                         _ = state.editor.addPhotoLayer()
@@ -423,8 +747,17 @@ struct FrameEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(state.editor.document.layers.reversed()) { layer in
+                    let reversedLayers = Array(state.editor.document.layers.reversed())
+                    ForEach(reversedLayers) { layer in
                         layerRow(layer, p: p)
+                    }
+                    .onMove { indices, destination in
+                        guard let srcReversed = indices.first, srcReversed < reversedLayers.count else { return }
+                        let count = reversedLayers.count
+                        let movedID = reversedLayers[srcReversed].id
+                        let targetReversed = destination > srcReversed ? destination - 1 : destination
+                        let docTarget = max(0, min(count - 1, count - 1 - targetReversed))
+                        state.editor.reorderLayer(id: movedID, toIndex: docTarget)
                     }
                 }
                 .listStyle(.plain)
@@ -539,7 +872,8 @@ struct FrameEditorView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            state.editor.selectedIDs = [layer.id]
+            let additive = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
+            state.editor.toggleSelection(id: layer.id, additive: additive)
         }
         .accessibilityElement(children: .combine)
         .accessibilityAction(named: layer.visible ? "Hide Layer" : "Show Layer") {
@@ -571,36 +905,16 @@ struct FrameEditorView: View {
                 let artH = CGFloat(doc.page.height) * scale
 
                 ZStack {
-                    // Drafting mat backdrop (customizable in Settings)
-                    Color(studioHex: p.bgCanvas)
-                    if state.canvasBackdrop != .plain {
-                        Canvas { ctx, size in
-                            let step: CGFloat = state.canvasBackdrop == .crosshair ? 28 : 18
-                            let markColor = Color(studioHex: p.text, opacity: p.isDark ? 0.08 : 0.11)
-                            var x: CGFloat = step / 2
-                            while x < size.width {
-                                var y: CGFloat = step / 2
-                                while y < size.height {
-                                    if state.canvasBackdrop == .crosshair {
-                                        var h = Path(); h.move(to: CGPoint(x: x - 2.5, y: y)); h.addLine(to: CGPoint(x: x + 2.5, y: y))
-                                        var v = Path(); v.move(to: CGPoint(x: x, y: y - 2.5)); v.addLine(to: CGPoint(x: x, y: y + 2.5))
-                                        ctx.stroke(h, with: .color(markColor), lineWidth: 0.8)
-                                        ctx.stroke(v, with: .color(markColor), lineWidth: 0.8)
-                                    } else {
-                                        ctx.fill(Path(ellipseIn: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6)), with: .color(markColor))
-                                    }
-                                    y += step
-                                }
-                                x += step
-                            }
-                        }
-                        .accessibilityHidden(true)
-                    }
+                    DraftingMatView(
+                        style: state.canvasBackdrop,
+                        bgHex: p.bgCanvas,
+                        markHex: p.text,
+                        isDark: p.isDark
+                    )
+                    .equatable()
 
-                    // Scrollable artboard viewport (lets you scroll freely when pinched/zoomed in)
                     ScrollView([.horizontal, .vertical], showsIndicators: true) {
                         ZStack {
-                            // Artboard
                             ZStack(alignment: .topLeading) {
                                 Rectangle()
                                     .fill(Color(red: 0.98, green: 0.98, blue: 0.97))
@@ -635,22 +949,30 @@ struct FrameEditorView: View {
                         .onTapGesture { state.editor.selectedIDs = [] }
                     }
 
-                    // Floating Photoshop/Figma Liquid Glass Tool Rail
                     HStack {
                         floatingToolRail(p)
                             .padding(.leading, 12)
                         Spacer()
                     }
 
-                    // Floating Figma Liquid Glass Bottom Dock
                     VStack {
                         Spacer()
                         floatingBottomDock(p)
                             .padding(.bottom, 12)
                     }
+
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(studioHex: p.accent), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                            .padding(10)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { state.editor.selectedIDs = [] }
+                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                    handleCanvasDrop(providers)
+                }
                 .gesture(
                     MagnifyGesture()
                         .onChanged { value in
@@ -663,11 +985,18 @@ struct FrameEditorView: View {
             }
 
             Divider()
-            HStack {
+            HStack(spacing: 10) {
                 Text("\(state.editor.document.name)  ·  \(String(state.editor.document.page.width))×\(String(state.editor.document.page.height))  ·  \(Int(round(state.canvasZoom * 100)))%")
                     .contentTransition(.numericText())
+                    .lineLimit(1)
+                if !editorNotice.isEmpty {
+                    Text("·  \(editorNotice)")
+                        .foregroundStyle(Color(studioHex: p.accent))
+                        .lineLimit(1)
+                }
                 Spacer()
-                Text("\(state.editor.document.placementCount) placements  ·  \(state.editor.document.captureCount) photos")
+                Text(cropMode ? "Crop Mode: drag photo to pan (Esc to exit)" : "\(state.editor.document.placementCount) placements  ·  \(state.editor.document.captureCount) photos")
+                    .lineLimit(1)
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -682,17 +1011,19 @@ struct FrameEditorView: View {
             VStack(spacing: 2) {
                 glassToolButton("photo.badge.plus", label: "Add Photo Slot", active: false, p: p) {
                     _ = state.editor.addPhotoLayer()
+                    sidebarMode = .layers
                     toolTrigger += 1
                 }
-                glassToolButton("square.on.square", label: "Import Artwork or Overlay", active: false, p: p) {
+                glassToolButton("square.on.square", label: "Import PNG Overlay or Background", active: false, p: p) {
                     importArtworkPanel()
                 }
                 glassToolButton("textformat", label: "Add Text Layer", active: false, p: p) {
                     _ = state.editor.addTextLayer()
+                    sidebarMode = .layers
                     toolTrigger += 1
                 }
                 Divider().frame(width: 16).padding(.vertical, 2)
-                glassToolButton("crop", label: "Toggle Crop Mode", active: cropMode, p: p) {
+                glassToolButton("crop", label: "Crop & Pan Photo Inside Slot", active: cropMode, p: p) {
                     cropMode.toggle()
                     toolTrigger += 1
                 }
@@ -703,7 +1034,8 @@ struct FrameEditorView: View {
     }
 
     private func floatingBottomDock(_ p: StudioPalette) -> some View {
-        AdaptiveGlassContainer(spacing: 6) {
+        @Bindable var state = state
+        return AdaptiveGlassContainer(spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 2) {
                     dockAidButtons(p)
@@ -803,19 +1135,39 @@ struct FrameEditorView: View {
         ZStack {
             switch layer.type {
             case .photo:
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color(white: 0.88))
-                    .overlay(
-                        VStack(spacing: 4) {
-                            Image(systemName: "person.2.fill")
-                                .font(.system(size: max(12, min(w, h) * 0.22)))
-                                .foregroundStyle(Color(white: 0.42))
-                                .accessibilityHidden(true)
-                            Text("Slot \((layer.source ?? 0) + 1)")
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(Color(white: 0.35))
-                        }
-                    )
+                let srcIndex = layer.source ?? 0
+                let previewImg: NSImage? = {
+                    if srcIndex < state.capturedPhotos.count { return state.capturedPhotos[srcIndex] }
+                    if samplePhotoPreview { return SamplePreviewPhoto.image(forSlot: srcIndex) }
+                    return nil
+                }()
+                if let previewImg {
+                    let crop = layer.crop ?? LayoutCrop()
+                    let zoom = CGFloat(max(1.0, crop.zoom))
+                    let panX = CGFloat(0.5 - crop.x) * w * (zoom - 1.0 + 0.4)
+                    let panY = CGFloat(0.5 - crop.y) * h * (zoom - 1.0 + 0.4)
+                    Image(nsImage: previewImg)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .scaleEffect(zoom)
+                        .offset(x: panX, y: panY)
+                        .frame(width: w, height: h)
+                        .clipped()
+                } else {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(white: 0.88))
+                        .overlay(
+                            VStack(spacing: 4) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: max(12, min(w, h) * 0.22)))
+                                    .foregroundStyle(Color(white: 0.42))
+                                    .accessibilityHidden(true)
+                                Text("Slot \(srcIndex + 1)")
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(Color(white: 0.35))
+                            }
+                        )
+                }
             case .image:
                 if let key = layer.asset, let asset = doc.assets[key], let nsImg = CollageRenderer.decodeDataURI(asset.data) {
                     Image(nsImage: nsImg)
@@ -838,26 +1190,51 @@ struct FrameEditorView: View {
         .opacity(layer.opacity)
         .overlay(
             Rectangle()
-                .stroke(isSel ? Color(studioHex: p.accent) : .clear, lineWidth: 1.5)
+                .stroke(
+                    isSel ? (cropMode && layer.type == .photo ? Color(studioHex: p.success) : Color(studioHex: p.accent)) : .clear,
+                    style: cropMode && layer.type == .photo ? StrokeStyle(lineWidth: 2, dash: [5, 3]) : StrokeStyle(lineWidth: 1.5)
+                )
         )
         .overlay {
-            if isSel && !layer.locked {
+            if isSel && !layer.locked && !cropMode {
                 cornerHandlesOverlay(layer: layer, width: w, height: h, scale: scale, p: p)
             }
         }
         .rotationEffect(.degrees(layer.rotation))
         .offset(x: x, y: y)
         .onTapGesture {
-            state.editor.selectedIDs = [layer.id]
+            let additive = NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift)
+            state.editor.toggleSelection(id: layer.id, additive: additive)
         }
         .gesture(
             DragGesture()
                 .onChanged { value in
                     guard !layer.locked else { return }
+                    if cropMode && layer.type == .photo {
+                        if cropDragStart == nil {
+                            state.editor.beginUndoTransaction()
+                            let cur = layer.crop ?? LayoutCrop()
+                            cropDragStart = CGPoint(x: cur.x, y: cur.y)
+                            state.editor.selectedIDs = [layer.id]
+                        }
+                        guard let start = cropDragStart else { return }
+                        let dx = -Double(value.translation.width / max(1, w))
+                        let dy = -Double(value.translation.height / max(1, h))
+                        state.editor.setPhotoCrop(
+                            id: layer.id,
+                            x: start.x + dx,
+                            y: start.y + dy,
+                            recordUndo: false
+                        )
+                        return
+                    }
+
                     if dragStartPos == nil {
                         state.editor.beginUndoTransaction()
                         dragStartPos = CGPoint(x: layer.x, y: layer.y)
-                        state.editor.selectedIDs = [layer.id]
+                        if !state.editor.selectedIDs.contains(layer.id) {
+                            state.editor.selectedIDs = [layer.id]
+                        }
                     }
                     let start = dragStartPos!
                     var nx = start.x + Double(value.translation.width / scale)
@@ -881,6 +1258,7 @@ struct FrameEditorView: View {
                 }
                 .onEnded { _ in
                     dragStartPos = nil
+                    cropDragStart = nil
                 }
         )
     }
@@ -918,32 +1296,42 @@ struct FrameEditorView: View {
                         guard let start = resizeStartRect else { return }
                         let dx = Double(value.translation.width / scale)
                         let dy = Double(value.translation.height / scale)
-                        var nx = Double(start.origin.x)
-                        var ny = Double(start.origin.y)
-                        var nw = Double(start.size.width)
-                        var nh = Double(start.size.height)
+                        let startX = Double(start.origin.x)
+                        let startY = Double(start.origin.y)
+                        let startW = max(24.0, Double(start.size.width))
+                        let startH = max(24.0, Double(start.size.height))
+                        let ratio = startW / startH
+                        let keepAspect = (layer.lockAspectRatio == true) || NSEvent.modifierFlags.contains(.shift)
+
+                        var nx = startX
+                        var ny = startY
+                        var nw = startW
+                        var nh = startH
 
                         switch corner {
                         case .topLeft:
-                            nx += dx; nw -= dx
-                            ny += dy; nh -= dy
+                            nw = max(24.0, startW - dx)
+                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH - dy)
+                            nx = startX + (startW - nw)
+                            ny = startY + (startH - nh)
                         case .topRight:
-                            nw += dx
-                            ny += dy; nh -= dy
+                            nw = max(24.0, startW + dx)
+                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH - dy)
+                            ny = startY + (startH - nh)
                         case .bottomLeft:
-                            nx += dx; nw -= dx
-                            nh += dy
+                            nw = max(24.0, startW - dx)
+                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH + dy)
+                            nx = startX + (startW - nw)
                         case .bottomRight:
-                            nw += dx
-                            nh += dy
+                            nw = max(24.0, startW + dx)
+                            nh = keepAspect ? max(24.0, nw / ratio) : max(24.0, startH + dy)
                         }
-                        if nw < 24 { nw = 24 }
-                        if nh < 24 { nh = 24 }
+
                         state.editor.updateLayer(id: layer.id, recordUndo: false) {
-                            $0.x = nx
-                            $0.y = ny
-                            $0.width = nw
-                            $0.height = nh
+                            $0.x = nx.rounded()
+                            $0.y = ny.rounded()
+                            $0.width = nw.rounded()
+                            $0.height = nh.rounded()
                         }
                     }
                     .onEnded { _ in
@@ -1024,7 +1412,7 @@ struct FrameEditorView: View {
         .accessibilityHidden(true)
     }
 
-    // MARK: - Live Properties & Strip Inspector
+    // MARK: - Live Properties & Strip Inspector (Commit on Enter / Unfocus)
     private func propertiesPane(_ p: StudioPalette) -> some View {
         let selectedLayer = state.editor.selectedIDs.first.flatMap { id in
             state.editor.document.layers.first(where: { $0.id == id })
@@ -1035,7 +1423,11 @@ struct FrameEditorView: View {
                 Text(selectedLayer == nil ? "Strip Setup" : "Properties")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if let layer = selectedLayer {
+                if state.editor.selectedIDs.count > 1 {
+                    Text("\(state.editor.selectedIDs.count) selected")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if let layer = selectedLayer {
                     Text(layer.name)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -1061,7 +1453,9 @@ struct FrameEditorView: View {
                         Text("Align & Space")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        Text("Align selected layer to canvas:")
+                        Text(state.editor.selectedIDs.count > 1
+                             ? "Align \(state.editor.selectedIDs.count) layers to selection:"
+                             : "Align layer to canvas (⌘-click to multi-select):")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 5) {
@@ -1074,7 +1468,7 @@ struct FrameEditorView: View {
                             alignBtn("Middle", .middle)
                             alignBtn("Bottom", .bottom)
                         }
-                        Text("Even spacing (select 3+ layers):")
+                        Text("Even spacing (⌘-click 3+ layers):")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .padding(.top, 2)
@@ -1104,17 +1498,51 @@ struct FrameEditorView: View {
     @ViewBuilder
     private func layerPropertiesSection(_ layer: LayoutLayer, p: StudioPalette) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Position & Size")
+            Text("Layer Name")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+            CommittedTextField(placeholder: "Layer name", text: layer.name, palette: p) { newName in
+                state.editor.renameLayer(id: layer.id, name: newName)
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Position & Size")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Enter to apply")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                liveNumberField("X", value: layer.x, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.x = v } }
-                liveNumberField("Y", value: layer.y, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.y = v } }
-                liveNumberField("W", value: layer.width, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.width = max(16, v) } }
-                liveNumberField("H", value: layer.height, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.height = max(16, v) } }
-                liveNumberField("∠", value: layer.rotation, p: p) { v in state.editor.updateLayer(id: layer.id) { $0.rotation = v } }
+                CommittedNumberField(label: "X", value: layer.x, palette: p) { v in
+                    state.editor.updateLayer(id: layer.id) { $0.x = v }
+                }
+                CommittedNumberField(label: "Y", value: layer.y, palette: p) { v in
+                    state.editor.updateLayer(id: layer.id) { $0.y = v }
+                }
+                CommittedNumberField(label: "W", value: layer.width, palette: p) { v in
+                    state.editor.resizeLayer(id: layer.id, newWidth: v, newHeight: nil)
+                }
+                CommittedNumberField(label: "H", value: layer.height, palette: p) { v in
+                    state.editor.resizeLayer(id: layer.id, newWidth: nil, newHeight: v)
+                }
+                CommittedNumberField(label: "∠", value: layer.rotation, palette: p) { v in
+                    state.editor.updateLayer(id: layer.id) { $0.rotation = v }
+                }
             }
+
+            Toggle("Lock Aspect Ratio", isOn: Binding(
+                get: { layer.lockAspectRatio == true },
+                set: { val in
+                    state.editor.updateLayer(id: layer.id) { $0.lockAspectRatio = val }
+                }
+            ))
+            .font(.caption)
+            .controlSize(.small)
 
             HStack(spacing: 6) {
                 Text("Opacity")
@@ -1136,20 +1564,12 @@ struct FrameEditorView: View {
 
         if layer.type == .photo {
             Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Photo Slot")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Photo Source", selection: Binding(
-                    get: { layer.source ?? 0 },
-                    set: { src in state.editor.updateLayer(id: layer.id) { $0.source = src; $0.name = "Photo \(src + 1)" } }
-                )) {
-                    ForEach(0..<8, id: \.self) { idx in
-                        Text("Photo \(idx + 1)").tag(idx)
-                    }
-                }
-                .controlSize(.small)
-            }
+            photoLayerPropertiesSection(layer, p: p)
+        }
+
+        if layer.type == .image {
+            Divider()
+            imageLayerPropertiesSection(layer, p: p)
         }
 
         if layer.type == .text {
@@ -1158,15 +1578,15 @@ struct FrameEditorView: View {
                 Text("Text Styling")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField("Text content", text: Binding(
-                    get: { layer.text ?? "" },
-                    set: { val in state.editor.updateLayer(id: layer.id, recordUndo: false) { $0.text = val; $0.name = val.isEmpty ? "Text" : val } }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
+                CommittedTextField(placeholder: "Text content", text: layer.text ?? "", palette: p) { val in
+                    state.editor.updateLayer(id: layer.id) {
+                        $0.text = val
+                        $0.name = val.isEmpty ? "Text" : val
+                    }
+                }
 
                 HStack(spacing: 6) {
-                    liveNumberField("Pt", value: layer.fontSize ?? 36, p: p) { v in
+                    CommittedNumberField(label: "Pt", value: layer.fontSize ?? 36, palette: p) { v in
                         state.editor.updateLayer(id: layer.id) { $0.fontSize = max(8, v) }
                     }
                     ColorPicker("", selection: Binding(
@@ -1212,24 +1632,208 @@ struct FrameEditorView: View {
         }
     }
 
+    @ViewBuilder
+    private func photoLayerPropertiesSection(_ layer: LayoutLayer, p: StudioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Camera Photo Slot")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Picker("Photo Source", selection: Binding(
+                get: { layer.source ?? 0 },
+                set: { src in state.editor.updateLayer(id: layer.id) { $0.source = src; $0.name = "Photo \(src + 1)" } }
+            )) {
+                ForEach(0..<8, id: \.self) { idx in
+                    Text("Photo \(idx + 1)").tag(idx)
+                }
+            }
+            .controlSize(.small)
+
+            Menu {
+                ForEach(PhotoAspectPreset.allCases) { preset in
+                    Button(preset.label) {
+                        state.editor.applyAspectPreset(preset, to: layer.id, lockAspect: true)
+                        showNotice("Applied \(preset.label) ratio (locked)")
+                        toolTrigger += 1
+                    }
+                }
+                if let sensor = state.camera.detectedSensorSize, sensor.width > 0, sensor.height > 0 {
+                    Divider()
+                    Button("Match Live Camera (\(Int(sensor.width))×\(Int(sensor.height)))") {
+                        state.editor.applySensorAspect(width: sensor.width, height: sensor.height, to: layer.id, lockAspect: true)
+                        showNotice("Matched live camera aspect ratio")
+                        toolTrigger += 1
+                    }
+                }
+                Divider()
+                ForEach(PhotoAspectPreset.pixelSizePresets, id: \.label) { px in
+                    Button(px.label) {
+                        state.editor.updateLayer(id: layer.id) {
+                            $0.width = px.width
+                            $0.height = px.height
+                            $0.lockAspectRatio = true
+                        }
+                        showNotice("Set slot to \(Int(px.width))×\(Int(px.height))")
+                        toolTrigger += 1
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "aspectratio")
+                        .font(.caption)
+                    Text("Resolution / Ratio Preset")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(Color(studioHex: p.text))
+            }
+            .menuStyle(.borderlessButton)
+            .studioMenuChrome(p)
+
+            let crop = layer.crop ?? LayoutCrop()
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Crop & Framing")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset Crop") {
+                        state.editor.resetPhotoCrop(id: layer.id)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption2)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Zoom")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Slider(value: Binding(
+                        get: { crop.zoom },
+                        set: { z in state.editor.setPhotoCrop(id: layer.id, zoom: z, recordUndo: false) }
+                    ), in: 1.0...4.0, onEditingChanged: { editing in
+                        if editing { state.editor.beginUndoTransaction() }
+                    })
+                    .controlSize(.small)
+                    Text(String(format: "%.1f×", crop.zoom))
+                        .font(.caption2.monospacedDigit())
+                        .frame(minWidth: 30, alignment: .trailing)
+                }
+
+                HStack(spacing: 5) {
+                    CommittedNumberField(label: "CX", value: crop.x * 100.0, palette: p) { pct in
+                        state.editor.setPhotoCrop(id: layer.id, x: pct / 100.0)
+                    }
+                    CommittedNumberField(label: "CY", value: crop.y * 100.0, palette: p) { pct in
+                        state.editor.setPhotoCrop(id: layer.id, y: pct / 100.0)
+                    }
+                }
+            }
+
+            HStack(spacing: 5) {
+                Button("Match All Slots") {
+                    state.editor.matchAllPhotoSlotsToSelected()
+                    showNotice("Matched all photo slots to \(Int(layer.width))×\(Int(layer.height))")
+                    toolTrigger += 1
+                }
+                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                .disabled(state.editor.document.placementCount < 2)
+
+                Button("Auto-Number") {
+                    state.editor.autoNumberPhotoSources()
+                    showNotice("Numbered photo slots 1..\(state.editor.document.placementCount)")
+                    toolTrigger += 1
+                }
+                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                .disabled(state.editor.document.placementCount < 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func imageLayerPropertiesSection(_ layer: LayoutLayer, p: StudioPalette) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Overlay & Artwork")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Button {
+                let placed = state.editor.autoPlacePhotoSlots(
+                    forOverlayLayerID: layer.id,
+                    bleedPixels: cutoutBleed,
+                    replaceExisting: true
+                )
+                if placed > 0 {
+                    showNotice("Placed \(placed) photo slot\(placed == 1 ? "" : "s") behind overlay (⌘Z to undo)")
+                    sidebarMode = .layers
+                } else {
+                    showNotice("No transparent photo cutouts found in this image")
+                }
+                toolTrigger += 1
+            } label: {
+                Label("Auto-Place Photo Slots", systemImage: "wand.and.stars")
+            }
+            .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+            .help("Detect transparent openings in this PNG overlay and place photo slots behind it")
+
+            HStack(spacing: 6) {
+                Text("Cutout Bleed")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $cutoutBleed) {
+                    Text("0 px").tag(0.0)
+                    Text("2 px").tag(2.0)
+                    Text("4 px").tag(4.0)
+                    Text("8 px").tag(8.0)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.mini)
+                .frame(maxWidth: 150)
+            }
+
+            if state.editor.document.placementCount >= 4 && state.editor.document.placementCount % 2 == 0 {
+                Button("Pair Left/Right Columns (2×6)") {
+                    state.editor.pairDuplicateStripSources()
+                    showNotice("Paired duplicate strip columns")
+                    toolTrigger += 1
+                }
+                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+            }
+
+            Picker("Image Fit", selection: Binding(
+                get: { layer.fit ?? "contain" },
+                set: { val in state.editor.updateLayer(id: layer.id) { $0.fit = val } }
+            )) {
+                Text("Contain").tag("contain")
+                Text("Cover").tag("cover")
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+
+            Button {
+                replaceArtworkPanel(forLayerID: layer.id)
+            } label: {
+                Label("Replace Artwork…", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+        }
+    }
+
     private func stripDocumentSection(_ p: StudioPalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Strip Name")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            TextField("Strip name", text: Binding(
-                get: { state.editor.document.name },
-                set: { val in
-                    state.editor.document.name = val
-                    state.editor.isDirty = true
-                }
-            ))
-            .textFieldStyle(.plain)
-            .font(.callout)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+            CommittedTextField(placeholder: "Strip name", text: state.editor.document.name, palette: p) { val in
+                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                state.editor.document.name = trimmed
+                state.editor.isDirty = true
+            }
 
             Text("Paper Size Presets")
                 .font(.caption.weight(.semibold))
@@ -1244,15 +1848,15 @@ struct FrameEditorView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
-                liveNumberField("W", value: Double(state.editor.document.page.width), p: p) { v in
+                CommittedNumberField(label: "W", value: Double(state.editor.document.page.width), palette: p) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.width = max(200, Int(round(v)))
                 }
-                liveNumberField("H", value: Double(state.editor.document.page.height), p: p) { v in
+                CommittedNumberField(label: "H", value: Double(state.editor.document.page.height), palette: p) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.height = max(200, Int(round(v)))
                 }
-                liveNumberField("DPI", value: Double(state.editor.document.page.dpi), p: p) { v in
+                CommittedNumberField(label: "DPI", value: Double(state.editor.document.page.dpi), palette: p) { v in
                     state.editor.beginUndoTransaction()
                     state.editor.document.page.dpi = max(72, Int(round(v)))
                 }
@@ -1301,23 +1905,17 @@ struct FrameEditorView: View {
         .disabled(state.editor.selectedIDs.isEmpty)
     }
 
-    private func liveNumberField(_ label: String, value: Double, p: StudioPalette, onChange: @escaping (Double) -> Void) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .frame(width: 22, alignment: .leading)
-            TextField(label, value: Binding(get: { Int(round(value)) }, set: { onChange(Double($0)) }), format: .number.grouping(.never))
-                .labelsHidden()
-                .textFieldStyle(.plain)
-                .font(.caption.monospacedDigit())
+    // MARK: - Helpers
+    private func showNotice(_ message: String) {
+        editorNotice = message
+        Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if editorNotice == message {
+                editorNotice = ""
+            }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3.5)
-        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 
-    // MARK: - Helpers
     private func setZoom(_ target: CGFloat) {
         if reduceMotion {
             state.canvasZoom = target
@@ -1358,13 +1956,80 @@ struct FrameEditorView: View {
         }
     }
 
+    private func importArtworkURL(_ url: URL) {
+        let bleed = cutoutBleed
+        let filename = url.lastPathComponent
+        Task {
+            let data = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: url)
+            }.value
+            guard let data else {
+                showNotice("Could not read \(filename)")
+                return
+            }
+            let outcome = state.editor.importArtworkSmart(
+                filename: filename,
+                imageData: data,
+                bleedPixels: bleed,
+                autoPlaceWhenEmpty: true
+            )
+            sidebarMode = .layers
+            toolTrigger += 1
+            if outcome.autoAddedSlotCount > 0 {
+                showNotice("Placed \(outcome.autoAddedSlotCount) photo slot\(outcome.autoAddedSlotCount == 1 ? "" : "s") behind overlay (⌘Z to undo)")
+            } else if outcome.placement == "overlay" && outcome.detectedCutoutCount > 0 {
+                showNotice("Added overlay (\(outcome.detectedCutoutCount) cutouts detected; click Auto-Place in Properties)")
+            } else {
+                showNotice("Added \(outcome.placement) \(filename)")
+            }
+        }
+    }
+
     private func importArtworkPanel() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) {
-            _ = state.editor.addArtworkLayer(filename: url.lastPathComponent, imageData: data)
-            toolTrigger += 1
+        if panel.runModal() == .OK, let url = panel.url {
+            importArtworkURL(url)
         }
+    }
+
+    private func replaceArtworkPanel(forLayerID id: String) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            let filename = url.lastPathComponent
+            Task {
+                let data = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: url)
+                }.value
+                guard let data else { return }
+                state.editor.replaceArtwork(forLayerID: id, filename: filename, imageData: data)
+                showNotice("Replaced artwork with \(filename)")
+                toolTrigger += 1
+            }
+        }
+    }
+
+    private func handleCanvasDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let resolvedURL: URL? = {
+                if let data = item as? Data {
+                    return URL(dataRepresentation: data, relativeTo: nil)
+                }
+                return item as? URL
+            }()
+            guard let url = resolvedURL else { return }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "png" || ext == "jpg" || ext == "jpeg" else { return }
+            Task { @MainActor in
+                importArtworkURL(url)
+            }
+        }
+        return true
     }
 }
