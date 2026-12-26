@@ -1,5 +1,0 @@
-numpy
-kivy
-opencv-python-headless
-psutil
-qrcode[pil]
