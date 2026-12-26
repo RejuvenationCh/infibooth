@@ -153,6 +153,18 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct EventExportSummary: Equatable, Sendable {
+    public let destinationURL: URL
+    public let collageCount: Int
+    public let gifCount: Int
+
+    public init(destinationURL: URL, collageCount: Int, gifCount: Int) {
+        self.destinationURL = destinationURL
+        self.collageCount = collageCount
+        self.gifCount = gifCount
+    }
+}
+
 public struct EventAndSessionStore: Sendable {
     public let paths: AppPaths
 
@@ -438,6 +450,81 @@ public struct EventAndSessionStore: Sendable {
             createdAt: now, status: "completed", captureCount: captureImages.count,
             directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, gifURL: gifURL, shareURL: shareURL
         )
+    }
+
+    /// Deletes a single session folder safely after verifying it stays inside `eventsDir/.../sessions/`.
+    public func deleteSession(_ session: SessionSummary) throws {
+        let fm = FileManager.default
+        let eventsRoot = paths.eventsDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let targetPath = session.directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = eventsRoot.hasSuffix("/") ? eventsRoot : eventsRoot + "/"
+        guard targetPath.hasPrefix(prefix), targetPath.contains("/sessions/") else {
+            throw NSError(
+                domain: "InfiBooth.SessionStore",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a path outside the sessions archive."]
+            )
+        }
+        if fm.fileExists(atPath: targetPath) {
+            try fm.removeItem(atPath: targetPath)
+        }
+    }
+
+    /// Exports all final collages (and optional GIFs under `GIFs/`) into a client-ready folder.
+    public func exportEventSessions(
+        eventID: String?,
+        eventName: String,
+        to parentDirectory: URL
+    ) throws -> EventExportSummary {
+        let fm = FileManager.default
+        try fm.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+
+        let safeName = eventName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "..", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseLabel = safeName.isEmpty ? "InfiBooth" : safeName
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+
+        var destDir = parentDirectory.appendingPathComponent("\(baseLabel)-Export-\(stamp)", isDirectory: true)
+        var suffix = 2
+        while fm.fileExists(atPath: destDir.path) {
+            destDir = parentDirectory.appendingPathComponent("\(baseLabel)-Export-\(stamp)-\(suffix)", isDirectory: true)
+            suffix += 1
+        }
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        // Export oldest-to-newest so client galleries read chronologically from 001 upward.
+        let ordered = listSessions(eventID: eventID, limit: 10_000).sorted { $0.createdAt < $1.createdAt }
+        var collageCount = 0
+        var gifCount = 0
+        let gifDir = destDir.appendingPathComponent("GIFs", isDirectory: true)
+
+        for (index, sess) in ordered.enumerated() {
+            let shortID = String(sess.id.prefix(8)).lowercased()
+            let seq = String(format: "%03d", index + 1)
+            if let src = sess.fullImageURL ?? sess.previewImageURL, fm.fileExists(atPath: src.path) {
+                let ext = src.pathExtension.isEmpty ? "jpg" : src.pathExtension.lowercased()
+                let dst = destDir.appendingPathComponent("\(seq)_\(shortID).\(ext)")
+                try fm.copyItem(at: src, to: dst)
+                collageCount += 1
+            }
+            if let gifSrc = sess.gifURL, fm.fileExists(atPath: gifSrc.path) {
+                if !fm.fileExists(atPath: gifDir.path) {
+                    try fm.createDirectory(at: gifDir, withIntermediateDirectories: true)
+                }
+                let gifDst = gifDir.appendingPathComponent("\(seq)_\(shortID).gif")
+                try fm.copyItem(at: gifSrc, to: gifDst)
+                gifCount += 1
+            }
+        }
+
+        return EventExportSummary(destinationURL: destDir, collageCount: collageCount, gifCount: gifCount)
     }
 }
 

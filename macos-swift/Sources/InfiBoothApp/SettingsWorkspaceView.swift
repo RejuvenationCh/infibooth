@@ -231,6 +231,9 @@ struct SettingsWorkspaceView: View {
             }
 
             Section("Capture & Filter Review") {
+                Toggle("Countdown & Shutter Sounds", isOn: $state.countdownAudioEnabled)
+                Toggle("Screen Flash on Capture", isOn: $state.shutterFlashEnabled)
+
                 Picker("Visitor Filter Picker", selection: $state.filterReviewStyle) {
                     ForEach(FilterReviewStyle.allCases) { style in
                         Text(style.label).tag(style)

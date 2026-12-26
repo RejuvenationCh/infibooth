@@ -33,17 +33,17 @@ bash setup.sh --no-open               # Install without launching
 bash setup.sh --install-dir ~/Desktop # Install into a custom directory
 ```
 
-### 2. Manual Build (Advanced)
+### 2. Build a Drag-to-Applications DMG (Optional)
 
 ```bash
-cd macos-swift
-swift test -Xswiftc -warnings-as-errors
-bash ./build_swift_app.sh
+bash macos-swift/build_dmg.sh
 ```
 
-Pass `--no-bundle-gphoto2` to `build_swift_app.sh` only if you want a webcam-only build without bundling `gphoto2`.
+This creates `macos-swift/dist/InfiBooth-3.0.0-arm64.dmg`, a `.zip` archive, and `SHA256SUMS.txt`, mounts the DMG read-only to verify code signing and the bundled `gphoto2` runtime, and leaves a clean drag-to-Applications installer.
 
-Note on code signing: local builds are ad-hoc signed for use on the machine that built them. Distributing `InfiBooth.app` to another Mac requires Apple Developer ID signing and notarization.
+Pass `--skip-build` to reuse an existing `macos-swift/dist/InfiBooth.app`, or `--no-bundle-gphoto2` for a webcam-only build without bundling `gphoto2`.
+
+Note on code signing: local builds are ad-hoc signed for use on the machine that built them. Distributing `InfiBooth.app` or a `.dmg` to another Mac requires Apple Developer ID signing and notarization (and removing any local `macos-swift/.oauth.env` first).
 
 ### 3. Camera Setup
 
@@ -81,18 +81,3 @@ All writable data lives outside the `.app` bundle:
 ```
 
 Replacing `/Applications/InfiBooth.app` preserves all events, frames, sessions, and settings. Back up `~/Library/Application Support/PhotoBooth/` before major upgrades. Set `PHOTOBOOTH_DATA_ROOT` to isolate data for tests or separate gigs.
-
----
-
-## Legacy Python / Kivy Installation (v2.x Reference)
-
-The repository still retains the earlier Python 3.12 / Kivy runtime (`photoboothapp.py`, `libs/`, `install.sh`) for historical reference. If you specifically need to run the legacy Python checkout on Apple Silicon:
-
-```bash
-brew install python@3.12
-bash install.sh --with-camera
-bash run-photobooth.command --self-test
-bash run-photobooth.command
-```
-
-See [docs/MACOS.md](docs/MACOS.md) and [docs/PACKAGING.md](docs/PACKAGING.md) for historical Python/PyInstaller packaging details.

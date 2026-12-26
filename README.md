@@ -19,10 +19,11 @@ bash setup.sh
 
 `setup.sh` checks your Swift toolchain, installs `gphoto2` via [Homebrew](https://brew.sh/) if missing, runs the Swift unit tests, builds `macos-swift/dist/InfiBooth.app` with a self-contained `gphoto2` runtime bundled inside the app, installs to `/Applications/InfiBooth.app` (preserving existing data in `~/Library/Application Support/PhotoBooth/`), and launches InfiBooth.
 
-Useful flags:
+Useful commands:
 
 ```bash
 bash setup.sh --skip-tests --no-open
+bash macos-swift/build_dmg.sh                             # Build drag-to-Applications DMG + ZIP + SHA256SUMS
 bash macos-swift/build_swift_app.sh --no-bundle-gphoto2   # Webcam-only build without gphoto2
 ```
 
@@ -31,13 +32,13 @@ See [INSTALLATION.md](INSTALLATION.md) for Google Drive OAuth setup (`Sharing ->
 ## Workspaces and Capabilities
 
 - **Event Launcher:** Visual event browser and inspector on startup with instant switching, duplication, deletion, and per-event frame counts.
-- **Capture:** Live camera preview, automatic or manual shot sequences, individual last-shot retake, live collage proofing, and full-resolution 300 DPI session saving (`originals/` + `outputs/collage.jpg`).
-- **Frames:** Native CoreGraphics layered v3 layout editor with per-event isolated frames (`DCIM/events/<id>/templates/`), shared template import, photo slots, PNG/JPEG overlays, text styling, undo/redo (`⌘Z` / `⇧⌘Z`), smart snap, pixel grid, center and print-safe guides, live magenta measurements, align/distribute controls, and pinch/command zoom (`⌘+`, `⌘-`, `⌘0`).
-- **Events:** Per-event guest branding (title, subtitle, accent color), countdown and between-shot timing, event-scoped frame management, and guest QR toggle.
-- **Sessions:** Read-only archive of saved event sessions with collage preview, Finder reveal, and per-session QR links.
+- **Capture:** Live camera preview, automatic or manual shot sequences, countdown audio ticks and shutter flash cues (with quick mute), tap-any-shot retake, 6 curated photo filters with visual swatches and Visitor Filter Review sheet, and full-resolution 300 DPI session saving (`originals/`, `outputs/collage.jpg`, and optional `outputs/animated.gif`).
+- **Frames:** Native CoreGraphics layered v3 layout editor with per-event isolated frames (`DCIM/events/<id>/templates/`), auto-placed photo slots from PNG overlays, shared template import, aspect-locked photo slots, text styling, undo/redo (`⌘Z` / `⇧⌘Z`), smart snap, pixel grid, center and print-safe guides, live magenta measurements, align/distribute controls, and pinch/command zoom (`⌘+`, `⌘-`, `⌘0`).
+- **Events:** Per-event guest branding (title, subtitle, accent color), countdown and between-shot timing, photo filter and animated GIF toggles, event-scoped frame management, and guest QR toggle.
+- **Sessions:** Event session gallery with collage and animated GIF playback, Finder reveal, per-session QR links, safe single-session deletion (with confirmation), and 1-click Export All (client-ready collages + `GIFs/` folder).
 - **Sharing:** Multi-account Google Drive OAuth (`drive.file` scope), 1-click `Create Event Folder`, interactive Drive folder browser, automatic Watchlist uploader (with optional `raw/` subfolder for camera originals), and a live printable Guest QR station.
-- **Camera:** Direct `gphoto2` USB DSLR / mirrorless live preview, automatic macOS `PTPCamera` lock release, and full-resolution shutter capture, plus explicit `AVFoundation` webcam / HDMI capture card mode. Auto mode prefers tethered USB cameras and never silently falls back to the Mac webcam.
-- **Settings (`⌘,`):** Four 60/30/10 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`), custom focal accent picker, app-wide UI Scale (`90%` to `140%`), panel side swap, canvas backdrop style, and toolbar item visibility.
+- **Camera:** Bundled relocatable `gphoto2` USB DSLR / mirrorless live preview, automatic macOS `PTPCamera` lock release, USB disconnect detection and background auto-reconnect, full-resolution shutter capture, Camera Dry Run test shot, plus explicit `AVFoundation` webcam / HDMI capture card mode with device picker and WYSIWYG mirroring. Auto mode prefers tethered USB cameras and never silently falls back to the Mac webcam.
+- **Settings (`⌘,`):** Four 60/30/10 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`), custom focal accent picker, app-wide UI Scale (`90%` to `140%`), countdown sound and shutter flash toggles, Visitor Filter Picker style, panel side swap, canvas backdrop style, and toolbar item visibility.
 
 ## Keyboard Shortcuts
 
@@ -77,10 +78,12 @@ Set `PHOTOBOOTH_DATA_ROOT=/path/to/dir` to override the writable library root fo
 
 ## Repository Layout
 
-- `macos-swift/`: Primary native Swift 6 / SwiftUI macOS application (`InfiBoothCore`, `InfiBoothApp`, `InfiBoothCoreTests`, `build_swift_app.sh`).
-- `assets/`: App icon (`InfiBooth.icns`) and fonts.
+- `setup.sh`: One-command macOS installer (`gphoto2`, Swift tests, release build, `/Applications` install).
+- `macos-swift/`: Native Swift 6 / SwiftUI macOS application (`InfiBoothCore`, `InfiBoothApp`, `InfiBoothCoreTests`, `build_swift_app.sh`, `build_dmg.sh`).
+- `assets/icons/`: App icon (`InfiBooth.icns`).
 - `docs/`: Architecture, camera setup, packaging, testing, and release notes.
-- `libs/`, `photoboothapp.py`, `test/`: Legacy Python/Kivy runtime and historical test suite retained for reference.
+
+*(The earlier v2.x Python/Kivy implementation was retired from `main` in favor of the native Swift macOS app and remains available in git history.)*
 
 ## License
 

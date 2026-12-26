@@ -950,4 +950,65 @@ final class InfiBoothCoreTests: XCTestCase {
         let progressDetect = "Loading drivers...\rModel                          Port\n----\nSony Alpha-A7 III              usb:001,007\n"
         XCTAssertEqual(CameraEngine.parseAutoDetectOutput(progressDetect), "Sony Alpha-A7 III")
     }
+
+    func testCameraDisconnectReconnectThreshold() {
+        XCTAssertFalse(CameraEngine.shouldTransitionToReconnect(consecutiveFailures: 0))
+        XCTAssertFalse(CameraEngine.shouldTransitionToReconnect(consecutiveFailures: 4))
+        XCTAssertTrue(CameraEngine.shouldTransitionToReconnect(consecutiveFailures: 5))
+        XCTAssertTrue(CameraEngine.shouldTransitionToReconnect(consecutiveFailures: 8))
+        XCTAssertTrue(CameraEngine.shouldTransitionToReconnect(consecutiveFailures: 1, threshold: 0))
+    }
+
+    func testDeleteSessionSafetyAndClientExport() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-session-mgmt-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+
+        let ev = EventRecord(name: "Client / Gala: 2026")
+        try store.saveEvent(ev)
+
+        let p1 = try makeTestPNG(width: 120, height: 80, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+        let p2 = try makeTestPNG(width: 120, height: 80, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.3, blue: 0.9, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+        let gif = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(from: [p1, p2], frameDelay: 0.5, maxPixelSize: 120))
+
+        let s1 = try store.saveCompletedSession(event: ev, captureImages: [p1, p2], collageJPEG: p1, animatedGIF: gif)
+        let s2 = try store.saveCompletedSession(event: ev, captureImages: [p2], collageJPEG: p2, animatedGIF: nil)
+        XCTAssertEqual(store.listSessions(eventID: ev.id).count, 2)
+
+        // Export client folder includes both collages and the 1 GIF under GIFs/
+        let exportParent = tmp.appendingPathComponent("client-exports", isDirectory: true)
+        try fm.createDirectory(at: exportParent, withIntermediateDirectories: true)
+        let exported = try store.exportEventSessions(eventID: ev.id, eventName: ev.name, to: exportParent)
+        XCTAssertEqual(exported.collageCount, 2)
+        XCTAssertEqual(exported.gifCount, 1)
+        let topFiles = try fm.contentsOfDirectory(atPath: exported.destinationURL.path)
+        XCTAssertEqual(topFiles.filter { $0.hasSuffix(".jpg") }.count, 2)
+        let gifFiles = try fm.contentsOfDirectory(atPath: exported.destinationURL.appendingPathComponent("GIFs").path)
+        XCTAssertEqual(gifFiles.filter { $0.hasSuffix(".gif") }.count, 1)
+
+        // Deleting s2 removes only s2 and leaves s1 intact
+        try store.deleteSession(s2)
+        let remaining = store.listSessions(eventID: ev.id)
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.id, s1.id)
+
+        // Safety guard refuses to delete paths outside eventsDir/sessions
+        let outside = tmp.appendingPathComponent("do-not-delete", isDirectory: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        let badSession = SessionSummary(
+            id: "bad", eventID: ev.id, eventName: ev.name, createdAt: "",
+            status: "completed", captureCount: 0, directory: outside, previewImageURL: nil
+        )
+        XCTAssertThrowsError(try store.deleteSession(badSession))
+        XCTAssertTrue(fm.fileExists(atPath: outside.path))
+    }
 }

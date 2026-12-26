@@ -219,6 +219,7 @@ public final class CameraEngine: NSObject {
 
     @ObservationIgnored private var gphotoRuntime: GPhotoRuntime?
     @ObservationIgnored private var gphotoPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var gphotoReconnectTask: Task<Void, Never>?
     @ObservationIgnored private var connectGeneration: Int = 0
     @ObservationIgnored private var stillCaptureGeneration: UInt64 = 0
     @ObservationIgnored private var isCapturingStill: Bool = false
@@ -343,8 +344,11 @@ public final class CameraEngine: NSObject {
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
                         backend: backend,
-                        message: "No tethered DSLR/mirrorless camera detected over USB. Built-in webcam is not substituted automatically; choose Webcam / Capture Card if you want to use it."
+                        message: "No tethered DSLR/mirrorless camera detected over USB. Watching for camera connection, or choose Webcam / Capture Card."
                     )
+                    if let runtime {
+                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: gen)
+                    }
                 }
             }
         }
@@ -356,6 +360,8 @@ public final class CameraEngine: NSObject {
         previewGate.setLatestRawCG(nil)
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
+        gphotoReconnectTask?.cancel()
+        gphotoReconnectTask = nil
         gphotoRuntime = nil
         if let session = captureSession {
             videoQueue.async {
@@ -476,8 +482,15 @@ public final class CameraEngine: NSObject {
         )
     }
 
-    // MARK: - gPhoto2 Live Preview & Shutter Execution
+    /// Returns true once consecutive failed preview reads indicate the tethered USB camera unplugged or slept.
+    public nonisolated static func shouldTransitionToReconnect(consecutiveFailures: Int, threshold: Int = 5) -> Bool {
+        consecutiveFailures >= max(1, threshold)
+    }
+
+    // MARK: - gPhoto2 Live Preview, Auto-Reconnect & Shutter Execution
     private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int) {
+        gphotoReconnectTask?.cancel()
+        gphotoReconnectTask = nil
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
             var consecutiveFailures = 0
@@ -506,8 +519,50 @@ public final class CameraEngine: NSObject {
                     try? await Task.sleep(nanoseconds: 70_000_000)
                 } else {
                     consecutiveFailures += 1
-                    let backoff: UInt64 = consecutiveFailures > 5 ? 1_000_000_000 : 250_000_000
-                    try? await Task.sleep(nanoseconds: backoff)
+                    if Self.shouldTransitionToReconnect(consecutiveFailures: consecutiveFailures),
+                       !self.isCapturingStill, !self.isPreviewPaused {
+                        let backend = self.status.backend
+                        self.gphotoRuntime = nil
+                        self.latestFrame = nil
+                        self.previewImage = nil
+                        self.detectedSensorSize = nil
+                        self.status = CameraStatusSnapshot(
+                            available: false, connecting: true, model: "",
+                            backend: backend,
+                            message: "USB camera disconnected or asleep. Reconnecting automatically..."
+                        )
+                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: generation)
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+        }
+    }
+
+    private func startGPhotoReconnectLoop(runtime: GPhotoRuntime, backend: CameraBackendMode, generation: Int) {
+        gphotoReconnectTask?.cancel()
+        gphotoReconnectTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard let self, !Task.isCancelled,
+                      self.connectGeneration == generation,
+                      self.status.backend == backend else { break }
+                if self.isCapturingStill { continue }
+                let detected: String? = await Self.runOnProcessQueue {
+                    Self.releaseMacOSPTPLock()
+                    return Self.detectTetheredCameraCLI(runtime: runtime)
+                }
+                guard !Task.isCancelled, self.connectGeneration == generation else { break }
+                if let detected {
+                    self.gphotoRuntime = runtime
+                    self.status = CameraStatusSnapshot(
+                        available: true, connecting: false, model: detected,
+                        backend: backend,
+                        message: "USB DSLR connected via gPhoto2."
+                    )
+                    self.startGPhotoPreviewLoop(runtime: runtime, generation: generation)
+                    break
                 }
             }
         }

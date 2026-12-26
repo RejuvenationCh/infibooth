@@ -187,6 +187,12 @@ public final class StudioAppState {
             }
         }
     }
+    public var countdownAudioEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Operator", key: "COUNTDOWN_AUDIO", value: countdownAudioEnabled ? "true" : "false") }
+    }
+    public var shutterFlashEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Operator", key: "SHUTTER_FLASH", value: shutterFlashEnabled ? "true" : "false") }
+    }
 
     // Customizable Top Header items
     public var showVersionInToolbar: Bool {
@@ -260,6 +266,7 @@ public final class StudioAppState {
     public var sessions: [SessionSummary] = []
     public var selectedSessionID: String?
     public var sessionsEventFilterID: String?
+    public var isExportingSessions: Bool = false
 
     // Unsaved frame guard for navigation actions
     public var showUnsavedFrameAlert: Bool = false
@@ -361,6 +368,7 @@ public final class StudioAppState {
     public var selectedRetakeSlotIndex: Int?
     public var currentSessionID: String?
     public var countdownValue: Int?
+    public var isShutterFlashVisible: Bool = false
     public var isCapturingSequence: Bool = false
     public var captureModeAutomatic: Bool = true
     public var lastProofImage: NSImage?
@@ -379,7 +387,16 @@ public final class StudioAppState {
     @ObservationIgnored private var pendingEventDriveSave: EventRecord?
     @ObservationIgnored private var proofRenderTask: Task<Void, Never>?
     @ObservationIgnored private var captureTask: Task<Void, Never>?
+    @ObservationIgnored private var shutterFlashTask: Task<Void, Never>?
     @ObservationIgnored private var dryRunTask: Task<Void, Never>?
+    @ObservationIgnored private lazy var tickSound: NSSound? = NSSound(named: NSSound.Name("Tink"))
+    @ObservationIgnored private lazy var finalTickSound: NSSound? = NSSound(named: NSSound.Name("Pop"))
+    @ObservationIgnored private lazy var shutterSound: NSSound? = {
+        NSSound(
+            contentsOfFile: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Shutter.aif",
+            byReference: true
+        ) ?? NSSound(named: NSSound.Name("Glass"))
+    }()
     @ObservationIgnored private var captureSequenceGeneration: UInt64 = 0
     @ObservationIgnored private var dryRunGeneration: UInt64 = 0
     @ObservationIgnored private var savePendingGeneration: UInt64 = 0
@@ -415,6 +432,8 @@ public final class StudioAppState {
         self.canvasBackdrop = CanvasBackdropStyle(rawValue: prefs.readValue(section: "Operator", key: "CANVAS_BACKDROP", default: "dot_grid")) ?? .dotGrid
         self.panelsSwapped = prefs.readValue(section: "Operator", key: "PANELS_SWAPPED", default: "false").lowercased() == "true"
         self.filterReviewStyle = FilterReviewStyle(rawValue: prefs.readValue(section: "Operator", key: "FILTER_REVIEW_STYLE", default: "sheet")) ?? .sheet
+        self.countdownAudioEnabled = prefs.readValue(section: "Operator", key: "COUNTDOWN_AUDIO", default: "true").lowercased() != "false"
+        self.shutterFlashEnabled = prefs.readValue(section: "Operator", key: "SHUTTER_FLASH", default: "true").lowercased() != "false"
 
         self.showVersionInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_VERSION", default: "true").lowercased() != "false"
         self.showCameraChipInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_CAMERA", default: "true").lowercased() != "false"
@@ -1288,6 +1307,74 @@ public final class StudioAppState {
         }
     }
 
+    public func deleteSession(_ session: SessionSummary) {
+        let storeCopy = store
+        Task.detached(priority: .userInitiated) {
+            do {
+                try storeCopy.deleteSession(session)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.sessions.removeAll { $0.id == session.id }
+                    if self.selectedSessionID == session.id {
+                        self.selectedSessionID = self.sessions.first?.id
+                    }
+                    self.refreshEventStats()
+                    self.statusMessage = "Deleted session \(session.id.prefix(8).uppercased())"
+                }
+            } catch {
+                let msg = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    self?.statusMessage = "Delete failed: \(msg)"
+                }
+            }
+        }
+    }
+
+    public func exportFilteredSessions() {
+        guard !isExportingSessions, !sessions.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Export Here"
+        panel.message = "Choose a folder to export final collages and animated GIFs for client handoff."
+        if FileManager.default.fileExists(atPath: paths.exportsDir.path) {
+            panel.directoryURL = paths.exportsDir
+        }
+        guard panel.runModal() == .OK, let destinationParent = panel.url else { return }
+
+        let filterID = sessionsEventFilterID
+        let eventName = events.first(where: { $0.id == filterID })?.name ?? "All Events"
+        let storeCopy = store
+        isExportingSessions = true
+        statusMessage = "Exporting sessions..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let result = try storeCopy.exportEventSessions(
+                    eventID: filterID,
+                    eventName: eventName,
+                    to: destinationParent
+                )
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isExportingSessions = false
+                    let gifNote = result.gifCount > 0 ? " + \(result.gifCount) GIFs" : ""
+                    self.statusMessage = "Exported \(result.collageCount) collages\(gifNote)"
+                    NSWorkspace.shared.activateFileViewerSelecting([result.destinationURL])
+                }
+            } catch {
+                let msg = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isExportingSessions = false
+                    self.statusMessage = "Export failed: \(msg)"
+                }
+            }
+        }
+    }
+
     public func openPhotosFolder() {
         let dir = paths.exportsDir
         Task.detached(priority: .utility) {
@@ -1527,6 +1614,9 @@ public final class StudioAppState {
         captureSequenceGeneration &+= 1
         captureTask?.cancel()
         captureTask = nil
+        shutterFlashTask?.cancel()
+        shutterFlashTask = nil
+        isShutterFlashVisible = false
         countdownValue = nil
         isCapturingSequence = false
         let shouldReturnToSheet = returnToReviewSheetAfterRetake && isReviewingPendingSession
@@ -1536,6 +1626,28 @@ public final class StudioAppState {
             if shouldReturnToSheet {
                 showVisitorReviewSheet = true
             }
+        }
+    }
+
+    private func playCountdownTick(secondsRemaining: Int) {
+        guard countdownAudioEnabled else { return }
+        let sound = secondsRemaining <= 1 ? (finalTickSound ?? tickSound) : tickSound
+        sound?.stop()
+        sound?.play()
+    }
+
+    private func triggerShutterFeedback() {
+        if countdownAudioEnabled, let sound = shutterSound {
+            sound.stop()
+            sound.play()
+        }
+        guard shutterFlashEnabled else { return }
+        shutterFlashTask?.cancel()
+        isShutterFlashVisible = true
+        shutterFlashTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            self?.isShutterFlashVisible = false
         }
     }
 
@@ -1606,10 +1718,12 @@ public final class StudioAppState {
                 for sec in stride(from: countdownSeconds, through: 1, by: -1) {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                     self.countdownValue = sec
+                    self.playCountdownTick(secondsRemaining: sec)
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                 self.countdownValue = nil
+                self.triggerShutterFeedback()
 
                 var didCaptureShot = false
                 // Non-destructive when filters are enabled: keep clean mirrored color so every guest can switch freely.

@@ -317,10 +317,14 @@ struct StudioRootView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
+                                    .fill(Color(studioHex: state.camera.status.available ? p.success : (state.camera.status.connecting ? p.warning : p.error)))
                                     .frame(width: 7, height: 7)
                                     .accessibilityHidden(true)
-                                Text(state.camera.status.available ? state.camera.status.model : "Camera unavailable")
+                                Text(
+                                    state.camera.status.available
+                                    ? state.camera.status.model
+                                    : (state.camera.status.connecting ? "Reconnecting…" : "Camera unavailable")
+                                )
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                             }

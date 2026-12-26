@@ -42,6 +42,7 @@ private struct AsyncSessionThumbnailView: View {
 // MARK: - Capture Workspace
 struct CaptureWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var thumbWidth: CGFloat = 96
     @ScaledMetric(relativeTo: .body) private var thumbHeight: CGFloat = 60
     @ScaledMetric(relativeTo: .caption) private var inlineSwatchWidth: CGFloat = 68
@@ -280,6 +281,16 @@ struct CaptureWorkspaceView: View {
         Toggle("Auto", isOn: $state.captureModeAutomatic)
             .toggleStyle(.switch)
             .controlSize(.small)
+
+        Button {
+            state.countdownAudioEnabled.toggle()
+        } label: {
+            Image(systemName: state.countdownAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                .symbolRenderingMode(.hierarchical)
+        }
+        .studioButton(p, variant: .subtle, compact: true)
+        .help(state.countdownAudioEnabled ? "Mute countdown & shutter sounds" : "Enable countdown & shutter sounds")
+        .accessibilityLabel(state.countdownAudioEnabled ? "Countdown sounds enabled" : "Countdown sounds muted")
     }
 
     private func monitorPane(_ p: StudioPalette) -> some View {
@@ -293,7 +304,10 @@ struct CaptureWorkspaceView: View {
                         .aspectRatio(contentMode: .fit)
                 } else {
                     ContentUnavailableView {
-                        Label("Camera Unavailable", systemImage: "camera.aperture")
+                        Label(
+                            state.camera.status.connecting ? "Reconnecting Camera…" : "Camera Unavailable",
+                            systemImage: state.camera.status.connecting ? "cable.connector" : "camera.aperture"
+                        )
                             .foregroundStyle(.white)
                     } description: {
                         Text(state.camera.status.message)
@@ -311,10 +325,14 @@ struct CaptureWorkspaceView: View {
                     HStack {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(Color(studioHex: state.camera.status.available ? p.success : p.error))
+                                .fill(Color(studioHex: state.camera.status.available ? p.success : (state.camera.status.connecting ? p.warning : p.error)))
                                 .frame(width: 7, height: 7)
                                 .accessibilityHidden(true)
-                            Text(state.camera.status.available ? "LIVE · \(state.camera.status.model)" : "No signal")
+                            Text(
+                                state.camera.status.available
+                                ? "LIVE · \(state.camera.status.model)"
+                                : (state.camera.status.connecting ? "Reconnecting…" : "No signal")
+                            )
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.white)
                         }
@@ -372,7 +390,14 @@ struct CaptureWorkspaceView: View {
                         }
                     }
                 }
+
+                if state.isShutterFlashVisible {
+                    (reduceMotion ? Color.white.opacity(0.28) : Color.white.opacity(0.88))
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: state.isShutterFlashVisible)
 
             if let err = state.pendingReviewError, !state.showVisitorReviewSheet {
                 Divider()
@@ -1571,11 +1596,12 @@ private struct AnimatedGIFImageRepresentable: NSViewRepresentable {
     }
 }
 
-// MARK: - Sessions Workspace (Read-Only Archive)
+// MARK: - Sessions Workspace
 struct SessionsWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
     @State private var showQR: Bool = false
     @State private var showGIFPreview: Bool = false
+    @State private var sessionPendingDelete: SessionSummary?
 
     var body: some View {
         @Bindable var state = state
@@ -1613,12 +1639,21 @@ struct SessionsWorkspaceView: View {
                 .studioMenuChrome(p)
                 .frame(maxWidth: 230, alignment: .leading)
 
-                Text("\(state.sessions.count) sessions (read-only)")
+                Text("\(state.sessions.count) sessions")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
 
                 Spacer()
+
+                Button {
+                    state.exportFilteredSessions()
+                } label: {
+                    Label(state.isExportingSessions ? "Exporting…" : "Export All…", systemImage: "square.and.arrow.up")
+                }
+                .studioButton(p, variant: .primary, compact: true)
+                .disabled(state.sessions.isEmpty || state.isExportingSessions)
+                .help("Export all collages and animated GIFs in this view into a client folder")
 
                 Button {
                     state.refreshSessions()
@@ -1690,6 +1725,15 @@ struct SessionsWorkspaceView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    sessionPendingDelete = sess
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(Color(studioHex: p.error))
+                                }
+                                .studioButton(p, variant: .subtle, compact: true)
+                                .help("Delete this session from disk")
+                                .accessibilityLabel("Delete session \(sess.id.prefix(8).uppercased())")
                             }
 
                             if hasGIF {
@@ -1784,6 +1828,26 @@ struct SessionsWorkspaceView: View {
         .onChange(of: state.selectedSessionID) { _, _ in
             showGIFPreview = false
         }
+        .confirmationDialog(
+            "Delete Session \(sessionPendingDelete.map { String($0.id.prefix(8)).uppercased() } ?? "")?",
+            isPresented: Binding(
+                get: { sessionPendingDelete != nil },
+                set: { if !$0 { sessionPendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Session", role: .destructive) {
+                if let target = sessionPendingDelete {
+                    state.deleteSession(target)
+                    sessionPendingDelete = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                sessionPendingDelete = nil
+            }
+        } message: {
+            Text("This permanently removes the captured photos, final collage, and animated GIF for this session from disk.")
+        }
     }
 }
 
@@ -1807,8 +1871,10 @@ struct CameraWorkspaceView: View {
                 } else {
                     ContentUnavailableView {
                         Label(
-                            state.camera.status.available ? "Camera Ready" : "Camera Unavailable",
-                            systemImage: "camera.metering.unknown"
+                            state.camera.status.available
+                            ? "Camera Ready"
+                            : (state.camera.status.connecting ? "Reconnecting Camera…" : "Camera Unavailable"),
+                            systemImage: state.camera.status.connecting ? "cable.connector" : "camera.metering.unknown"
                         )
                         .foregroundStyle(.white)
                     } description: {
