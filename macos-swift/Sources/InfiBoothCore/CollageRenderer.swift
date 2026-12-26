@@ -28,18 +28,48 @@ public enum CollageRenderer {
     }
 
     /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers with optional per-photo filters.
+    /// When `scale < 1.0` and `maxPhotoPixelSize == nil`, automatically caps photo decode size to keep preview renders fast.
     public static func renderCGImage(
         document: LayoutDocument,
         photoJPEGs: [Data],
         photoFilters: [PhotoFilterPreset] = [],
-        scale: CGFloat = 1.0
+        scale: CGFloat = 1.0,
+        maxPhotoPixelSize: Int? = nil
     ) -> CGImage? {
+        let decodeCap: Int? = {
+            if let explicit = maxPhotoPixelSize { return max(64, explicit) }
+            if scale < 0.99 {
+                let targetMax = max(CGFloat(document.page.width), CGFloat(document.page.height)) * scale * 1.5
+                return max(640, Int(ceil(targetMax)))
+            }
+            return nil
+        }()
         let cgs: [CGImage?] = photoJPEGs.enumerated().map { idx, data in
-            guard let oriented = PhotoProcessor.decodeOrientedCGImage(from: data) else { return nil }
+            guard let oriented = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: decodeCap) else { return nil }
             let filter = idx < photoFilters.count ? photoFilters[idx] : .none
             return PhotoProcessor.process(cgImage: oriented, mirror: false, filter: filter)
         }
         return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
+    }
+
+    /// Fast CoreGraphics downscale helper so post-save proofs reuse `finalCG` without re-decoding full-res photos.
+    public static func downscaleCGImage(_ cg: CGImage, scale: CGFloat) -> CGImage? {
+        let clamped = max(0.05, min(1.0, scale))
+        let w = max(1, Int(round(CGFloat(cg.width) * clamped)))
+        let h = max(1, Int(round(CGFloat(cg.height) * clamped)))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     /// Shared aspect-fit geometry used by CoreGraphics rendering, SwiftUI preview, and auto-cutout placement.

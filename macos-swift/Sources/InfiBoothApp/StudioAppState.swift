@@ -180,7 +180,12 @@ public final class StudioAppState {
         didSet { schedulePrefWrite(section: "Operator", key: "PANELS_SWAPPED", value: panelsSwapped ? "true" : "false") }
     }
     public var filterReviewStyle: FilterReviewStyle {
-        didSet { schedulePrefWrite(section: "Operator", key: "FILTER_REVIEW_STYLE", value: filterReviewStyle.rawValue) }
+        didSet {
+            schedulePrefWrite(section: "Operator", key: "FILTER_REVIEW_STYLE", value: filterReviewStyle.rawValue)
+            if isReviewingPendingSession && isFiltersAllowedForActiveEvent {
+                showVisitorReviewSheet = (filterReviewStyle == .sheet)
+            }
+        }
     }
 
     // Customizable Top Header items
@@ -352,6 +357,7 @@ public final class StudioAppState {
     public var isReviewingPendingSession: Bool = false
     public var showVisitorReviewSheet: Bool = false
     public var isSavingPendingSession: Bool = false
+    public var pendingReviewError: String? = nil
     public var selectedRetakeSlotIndex: Int?
     public var currentSessionID: String?
     public var countdownValue: Int?
@@ -532,6 +538,7 @@ public final class StudioAppState {
 
     // MARK: - Unsaved Frame Guard
     public func requestGuardedNavigation(_ action: @escaping () -> Void) {
+        guard !isSavingPendingSession else { return }
         if hasEnteredEvent && activeTab == .frames && editor.isDirty {
             pendingNavigationAction = action
             showUnsavedFrameAlert = true
@@ -951,6 +958,7 @@ public final class StudioAppState {
         isSavingPendingSession = false
         isReviewingPendingSession = false
         showVisitorReviewSheet = false
+        pendingReviewError = nil
         returnToReviewSheetAfterRetake = false
     }
 
@@ -1169,8 +1177,20 @@ public final class StudioAppState {
     }
 
     public func syncFilterWithActiveEvent() {
-        if !isFiltersAllowedForActiveEvent && camera.activeFilter != .none {
-            camera.setActiveFilter(.none)
+        if !isFiltersAllowedForActiveEvent {
+            if camera.activeFilter != .none {
+                camera.setActiveFilter(.none)
+            }
+            if !capturedPhotoFilters.isEmpty {
+                capturedPhotoFilters = Array(repeating: .none, count: capturedPhotoFilters.count)
+            }
+            filterSwatchesBySlot.removeAll()
+            if isReviewingPendingSession {
+                resetPendingReviewState()
+            }
+            if !capturedRawJPEGs.isEmpty {
+                refreshProofImageAsync()
+            }
         }
     }
 
@@ -1333,6 +1353,7 @@ public final class StudioAppState {
     /// Sets a photo filter for one captured slot, or for all captured slots when `slot == nil`.
     public func setFilter(_ preset: PhotoFilterPreset, forCapturedSlot slot: Int?) {
         guard !isSavingPendingSession, !capturedPhotos.isEmpty else { return }
+        pendingReviewError = nil
         if capturedPhotoFilters.count < capturedPhotos.count {
             capturedPhotoFilters.append(contentsOf: Array(repeating: .none, count: capturedPhotos.count - capturedPhotoFilters.count))
         }
@@ -1349,8 +1370,10 @@ public final class StudioAppState {
 
     /// Re-shoots a specific slot from the Visitor Review Sheet and returns to Review once captured.
     public func retakeSlotFromReview(_ slot: Int) {
-        guard !isCapturingSequence, !isSavingPendingSession,
+        guard camera.status.available,
+              !isCapturingSequence, !isSavingPendingSession,
               slot >= 0, slot < capturedPhotos.count, slot < capturedRawJPEGs.count else { return }
+        pendingReviewError = nil
         returnToReviewSheetAfterRetake = showVisitorReviewSheet || (filterReviewStyle == .sheet)
         showVisitorReviewSheet = false
         selectedRetakeSlotIndex = slot
@@ -1370,6 +1393,7 @@ public final class StudioAppState {
         savePendingGeneration &+= 1
         let gen = savePendingGeneration
         isSavingPendingSession = true
+        pendingReviewError = nil
 
         let rawDatas = Array(capturedRawJPEGs.prefix(needed))
         let chosenFilters: [PhotoFilterPreset] = (0..<needed).map { idx in
@@ -1382,12 +1406,6 @@ public final class StudioAppState {
 
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                if self.savePendingGeneration == gen {
-                    self.isSavingPendingSession = false
-                }
-            }
-
             let saved: (SessionSummary, CGImage?)? = await Task.detached(priority: .userInitiated) {
                 guard let finalCG = CollageRenderer.renderCGImage(
                     document: docSnapshot,
@@ -1411,41 +1429,53 @@ public final class StudioAppState {
                 ) else {
                     return nil
                 }
-                let proofCG = CollageRenderer.renderCGImage(
-                    document: docSnapshot,
-                    photoJPEGs: rawDatas,
-                    photoFilters: chosenFilters,
-                    scale: 0.4
-                )
+                let proofCG = CollageRenderer.downscaleCGImage(finalCG, scale: 0.4)
                 return (summary, proofCG)
             }.value
 
-            guard !Task.isCancelled, self.savePendingGeneration == gen else { return }
+            if self.savePendingGeneration == gen {
+                self.isSavingPendingSession = false
+            }
+
             guard let (summary, proofCG) = saved else {
-                self.statusMessage = "Could not save session. Please try again."
+                if self.savePendingGeneration == gen {
+                    let msg = "Could not save session. Please try again."
+                    self.pendingReviewError = msg
+                    self.statusMessage = msg
+                }
                 return
             }
 
-            self.showVisitorReviewSheet = false
-            self.isReviewingPendingSession = false
-            self.returnToReviewSheetAfterRetake = false
-            self.selectedRetakeSlotIndex = nil
-            self.currentSessionID = nil
-            self.capturedPhotos.removeAll()
-            self.capturedRawJPEGs.removeAll()
-            self.capturedPhotoFilters.removeAll()
-            self.filterSwatchesBySlot.removeAll()
-            if let proofCG {
-                let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
-                self.lastProofImage = ns
-                self.proofImage = ns
-            }
-            let suffix = summary.gifURL != nil ? " + GIF" : ""
-            self.statusMessage = "Saved session \(summary.id.prefix(8).uppercased())\(suffix)"
+            // Always refresh event stats & sessions once disk write succeeded, even if navigation changed.
             self.refreshEventStats()
             self.refreshSessionsAsync()
+
+            if self.savePendingGeneration == gen {
+                self.proofRenderTask?.cancel()
+                self.showVisitorReviewSheet = false
+                self.isReviewingPendingSession = false
+                self.pendingReviewError = nil
+                self.returnToReviewSheetAfterRetake = false
+                self.selectedRetakeSlotIndex = nil
+                self.currentSessionID = nil
+                self.capturedPhotos.removeAll()
+                self.capturedRawJPEGs.removeAll()
+                self.capturedPhotoFilters.removeAll()
+                self.filterSwatchesBySlot.removeAll()
+                if let proofCG {
+                    let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
+                    self.lastProofImage = ns
+                    self.proofImage = ns
+                }
+                let suffix = summary.gifURL != nil ? " + GIF" : ""
+                self.statusMessage = "Saved session \(summary.id.prefix(8).uppercased())\(suffix)"
+            }
+
+            // Decouple Google Drive network sync from `isSavingPendingSession` so the booth is immediately ready.
             if self.driveAutoUpload {
-                await self.runWatchlistScanOnce()
+                Task { [weak self] in
+                    await self?.runWatchlistScanOnce()
+                }
             }
         }
     }
@@ -1499,7 +1529,14 @@ public final class StudioAppState {
         captureTask = nil
         countdownValue = nil
         isCapturingSequence = false
+        let shouldReturnToSheet = returnToReviewSheetAfterRetake && isReviewingPendingSession
         returnToReviewSheetAfterRetake = false
+        if isReviewingPendingSession {
+            selectedRetakeSlotIndex = nil
+            if shouldReturnToSheet {
+                showVisitorReviewSheet = true
+            }
+        }
     }
 
     public func startCaptureSequence() {
@@ -1608,15 +1645,22 @@ public final class StudioAppState {
                                 swatchNS[preset] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                             }
                             self.filterSwatchesBySlot[take] = swatchNS
+                        } else {
+                            self.filterSwatchesBySlot.removeValue(forKey: take)
                         }
                     }
                 }
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
 
                 if !didCaptureShot {
-                    self.statusMessage = retakeSlot != nil
+                    let errMsg = retakeSlot != nil
                         ? "Retake failed. Check camera connection."
                         : "Capture failed on Photo \(take + 1). Check camera connection."
+                    self.statusMessage = errMsg
+                    self.pendingReviewError = errMsg
+                    if retakeSlot != nil {
+                        self.selectedRetakeSlotIndex = nil
+                    }
                     if self.returnToReviewSheetAfterRetake && self.isReviewingPendingSession {
                         self.returnToReviewSheetAfterRetake = false
                         self.showVisitorReviewSheet = true
@@ -1679,6 +1723,7 @@ public final class StudioAppState {
                 }.value
 
                 if !Task.isCancelled, self.captureSequenceGeneration == seqGen, let saved {
+                    self.resetPendingReviewState()
                     self.currentSessionID = saved.id
                     let suffix = saved.gifURL != nil ? " + GIF" : ""
                     let verb = existingID != nil ? "Updated" : "Saved"
@@ -1686,7 +1731,9 @@ public final class StudioAppState {
                     self.refreshEventStats()
                     self.refreshSessionsAsync()
                     if self.driveAutoUpload {
-                        await self.runWatchlistScanOnce()
+                        Task { [weak self] in
+                            await self?.runWatchlistScanOnce()
+                        }
                     }
                 }
             }

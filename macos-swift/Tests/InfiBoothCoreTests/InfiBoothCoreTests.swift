@@ -835,4 +835,58 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertGreaterThan(f0Px.redComponent - f0Px.blueComponent, 0.5)
         XCTAssertLessThan(abs(f1Px.redComponent - f1Px.blueComponent), 0.05)
     }
+
+    @MainActor
+    func testReviewFixPassPerPhotoFilterScaleDownAndDuplicateSlots() async throws {
+        // Build distinct colored test JPEGs
+        let redPNG = try makeTestPNG(width: 240, height: 160, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.92, green: 0.10, blue: 0.10, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 160))
+        }
+        let redSrc = try XCTUnwrap(CGImageSourceCreateWithData(redPNG as CFData, nil))
+        let redCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(redSrc, 0, nil))
+        let redJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: redCG, quality: 0.95))
+
+        // Duplicate 2x6 strip: 6 layers referencing sources 0, 1, 2 on left & right columns
+        let dupDoc = LayoutDocument(
+            page: LayoutPage(width: 400, height: 300),
+            layers: [
+                LayoutLayer(type: .photo, name: "P1 L", x: 0, y: 0, width: 200, height: 100, source: 0),
+                LayoutLayer(type: .photo, name: "P1 R", x: 200, y: 0, width: 200, height: 100, source: 0),
+                LayoutLayer(type: .photo, name: "P2 L", x: 0, y: 100, width: 200, height: 100, source: 1),
+                LayoutLayer(type: .photo, name: "P2 R", x: 200, y: 100, width: 200, height: 100, source: 1),
+                LayoutLayer(type: .photo, name: "P3 L", x: 0, y: 200, width: 200, height: 100, source: 2),
+                LayoutLayer(type: .photo, name: "P3 R", x: 200, y: 200, width: 200, height: 100, source: 2),
+            ]
+        )
+
+        // I9: maxPhotoPixelSize downscales input photos cleanly + ignores extra trailing filter entries
+        let rendered = try XCTUnwrap(CollageRenderer.renderCGImage(
+            document: dupDoc,
+            photoJPEGs: [redJPEG, redJPEG, redJPEG],
+            photoFilters: [.none, .bw, .warmFilm, .crispFlash, .softGlam],
+            scale: 1.0,
+            maxPhotoPixelSize: 160
+        ))
+        let rep = NSBitmapImageRep(cgImage: rendered)
+        let row0R = try XCTUnwrap(rep.colorAt(x: 300, y: 50)?.usingColorSpace(.sRGB))
+        let row1L = try XCTUnwrap(rep.colorAt(x: 100, y: 150)?.usingColorSpace(.sRGB))
+        let row1R = try XCTUnwrap(rep.colorAt(x: 300, y: 150)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(row0R.redComponent - row0R.blueComponent, 0.5)
+        XCTAssertLessThan(abs(row1L.redComponent - row1L.greenComponent), 0.05)
+        XCTAssertLessThan(abs(row1R.redComponent - row1R.greenComponent), 0.05)
+
+        // I9: downscaleCGImage avoids redundant full-res decode+filter pass during savePendingSession
+        let proofCG = try XCTUnwrap(CollageRenderer.downscaleCGImage(rendered, scale: 0.4))
+        XCTAssertEqual(proofCG.width, 160)
+        XCTAssertEqual(proofCG.height, 120)
+
+        // I6: AVFoundation capture with bakeFilter=false must NOT leak pre-filtered previewImage when raw CG is absent
+        let cam = CameraEngine()
+        cam.status = CameraStatusSnapshot(available: true, connecting: false, model: "Test Webcam", backend: .webcam, message: "OK")
+        cam.setActiveFilter(.bw)
+        cam.previewImage = NSImage(cgImage: redCG, size: NSSize(width: 240, height: 160))
+        let rawOnly = await cam.captureStillJPEGAsync(bakeFilter: false)
+        XCTAssertNil(rawOnly)
+    }
 }

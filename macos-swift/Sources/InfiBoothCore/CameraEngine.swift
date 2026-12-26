@@ -360,7 +360,14 @@ public final class CameraEngine: NSObject {
     }
 
     /// Synchronous fallback capture (for AVFoundation / tests).
-    public func captureStillJPEG() -> Data? {
+    public func captureStillJPEG(bakeFilter: Bool = true) -> Data? {
+        let snap = previewGate.snapshotRawCGAndConfig()
+        if let rawCG = snap.cg {
+            let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
+            let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: effectiveFilter)
+            return CollageRenderer.jpegData(from: processed, quality: 0.94)
+        }
+        guard bakeFilter else { return nil }
         if let frame = latestFrame ?? previewImage {
             return CollageRenderer.jpegData(from: frame, quality: 0.94)
         }
@@ -380,7 +387,7 @@ public final class CameraEngine: NSObject {
                     return CollageRenderer.jpegData(from: processed, quality: 0.94)
                 }
             }
-            return captureStillJPEG()
+            return bakeFilter ? captureStillJPEG(bakeFilter: true) : nil
         }
         // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
         guard let bin = gphotoBinaryPath else {
