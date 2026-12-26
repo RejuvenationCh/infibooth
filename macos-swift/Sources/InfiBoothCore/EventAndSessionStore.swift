@@ -27,7 +27,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         templates: [String] = [],
         countdown: Int = 5,
         betweenShotDelay: Int = 2,
-        filters: Bool = false,
+        filters: Bool = true,
         shareEnabled: Bool = true,
         printEnabled: Bool = false,
         printCopies: Int = 1,
@@ -364,18 +364,27 @@ public struct EventAndSessionStore: Sendable {
     }
 
     /// Saves a completed capture session (originals + rendered collage + optional animated GIF) atomically.
+    /// Pass `existingSessionID` when retaking a single slot so the existing session is updated in place.
     public func saveCompletedSession(
         event: EventRecord,
         captureImages: [Data],
         collageJPEG: Data,
         animatedGIF: Data? = nil,
-        shareURL: String? = nil
+        shareURL: String? = nil,
+        existingSessionID: String? = nil
     ) throws -> SessionSummary {
-        let sid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        let sanitizedExisting: String? = existingSessionID.flatMap { raw in
+            let cleaned = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "/", with: "")
+                .replacingOccurrences(of: "..", with: "")
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        let sid = sanitizedExisting ?? String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
         let sessionDir = paths.eventsDir
             .appendingPathComponent(event.id, isDirectory: true)
             .appendingPathComponent("sessions", isDirectory: true)
-            .appendingPathComponent(String(sid), isDirectory: true)
+            .appendingPathComponent(sid, isDirectory: true)
         let originalsDir = sessionDir.appendingPathComponent("originals", isDirectory: true)
         let outputsDir = sessionDir.appendingPathComponent("outputs", isDirectory: true)
         let fm = FileManager.default
@@ -398,19 +407,21 @@ public struct EventAndSessionStore: Sendable {
             }
         }
         var outputs: [[String: String]] = [["path": "outputs/collage.jpg", "kind": "collage"]]
+        let targetGIF = outputsDir.appendingPathComponent("animated.gif")
         var gifURL: URL?
         if let gifData = animatedGIF, !gifData.isEmpty {
-            let targetGIF = outputsDir.appendingPathComponent("animated.gif")
             if (try? gifData.write(to: targetGIF, options: .atomic)) != nil {
                 gifURL = targetGIF
                 outputs.append(["path": "outputs/animated.gif", "kind": "gif"])
             }
+        } else if fm.fileExists(atPath: targetGIF.path) {
+            try? fm.removeItem(at: targetGIF)
         }
 
         let now = ISO8601DateFormatter().string(from: Date())
         var record: [String: Any] = [
             "schema_version": 1,
-            "id": String(sid),
+            "id": sid,
             "event_id": event.id,
             "created_at": now,
             "status": "completed",
@@ -423,7 +434,7 @@ public struct EventAndSessionStore: Sendable {
         try jsonData.write(to: sessionDir.appendingPathComponent("session.json"), options: .atomic)
 
         return SessionSummary(
-            id: String(sid), eventID: event.id, eventName: event.name,
+            id: sid, eventID: event.id, eventName: event.name,
             createdAt: now, status: "completed", captureCount: captureImages.count,
             directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, gifURL: gifURL, shareURL: shareURL
         )

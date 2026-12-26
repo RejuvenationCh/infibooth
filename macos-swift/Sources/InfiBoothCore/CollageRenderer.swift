@@ -34,8 +34,7 @@ public enum CollageRenderer {
         scale: CGFloat = 1.0
     ) -> CGImage? {
         let cgs: [CGImage?] = photoJPEGs.map { data in
-            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(src, 0, nil)
+            PhotoProcessor.decodeOrientedCGImage(from: data)
         }
         return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
     }

@@ -685,4 +685,79 @@ final class InfiBoothCoreTests: XCTestCase {
         try scanner.saveLedger(ledger, forEventID: ev.id)
         XCTAssertTrue(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false).isEmpty)
     }
+
+    @MainActor
+    func testReviewFixPassEXIFMirrorCollageSessionUpdateAndCameraGuards() async throws {
+        // C1: EXIF orientation 6 (90 deg CW) JPEG with mirror=false, filter=.none must render UPRIGHT in both
+        // PhotoProcessor.decodeOrientedCGImage and CollageRenderer.renderCGImage (no sideways collage!).
+        // makeTestPNG uses top-left origin: y=0..100 is TOP (red), y=100..200 is BOTTOM (blue) on 120x200 raw.
+        // Rotated 90 deg CW (EXIF 6): 200x120 upright with LEFT=blue, RIGHT=red.
+        let rawPNG = try makeTestPNG(width: 120, height: 200, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 100))
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.9, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 100, width: 120, height: 100))
+        }
+        let rawSrc = try XCTUnwrap(CGImageSourceCreateWithData(rawPNG as CFData, nil))
+        let rawCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(rawSrc, 0, nil))
+        let exif6Buf = NSMutableData()
+        let exifDest = try XCTUnwrap(CGImageDestinationCreateWithData(exif6Buf, UTType.jpeg.identifier as CFString, 1, nil))
+        let exifProps: [CFString: Any] = [kCGImagePropertyOrientation: 6, kCGImageDestinationLossyCompressionQuality: 0.95]
+        CGImageDestinationAddImage(exifDest, rawCG, exifProps as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(exifDest))
+        let exif6JPEG = exif6Buf as Data
+
+        let orientedCG = try XCTUnwrap(PhotoProcessor.decodeOrientedCGImage(from: exif6JPEG))
+        XCTAssertEqual(orientedCG.width, 200)
+        XCTAssertEqual(orientedCG.height, 120)
+
+        // Render EXIF-6 JPEG untouched through CollageRenderer into a 200x120 slot: left=blue, right=red
+        let doc = LayoutDocument(
+            page: LayoutPage(width: 200, height: 120),
+            layers: [LayoutLayer(type: .photo, name: "P1", x: 0, y: 0, width: 200, height: 120, source: 0)]
+        )
+        let collageCG = try XCTUnwrap(CollageRenderer.renderCGImage(document: doc, photoJPEGs: [exif6JPEG], scale: 1.0))
+        let rep = NSBitmapImageRep(cgImage: collageCG)
+        let leftPx = try XCTUnwrap(rep.colorAt(x: 20, y: 60)?.usingColorSpace(.sRGB))
+        let rightPx = try XCTUnwrap(rep.colorAt(x: 180, y: 60)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(leftPx.blueComponent, 0.7)
+        XCTAssertGreaterThan(rightPx.redComponent, 0.7)
+
+        // Upright pixel dimension helper honors EXIF 5..8 orientation swap
+        let dims = PhotoProcessor.orientedPixelDimensions(of: exif6JPEG)
+        XCTAssertEqual(dims.width, 200)
+        XCTAssertEqual(dims.height, 120)
+
+        // All filter presets produce valid output
+        for preset in PhotoFilterPreset.allCases {
+            let out = PhotoProcessor.process(cgImage: orientedCG, mirror: false, filter: preset)
+            XCTAssertEqual(out.width, 200)
+            XCTAssertEqual(out.height, 120)
+        }
+
+        // C3: Retaking a slot updates existingSessionID in place without duplicating sessions
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-update-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "Retake Event")
+        try store.saveEvent(ev)
+        let first = try store.saveCompletedSession(event: ev, captureImages: [exif6JPEG, exif6JPEG], collageJPEG: exif6JPEG)
+        let updated = try store.saveCompletedSession(
+            event: ev,
+            captureImages: [exif6JPEG, rawPNG],
+            collageJPEG: rawPNG,
+            existingSessionID: first.id
+        )
+        XCTAssertEqual(updated.id, first.id)
+        XCTAssertEqual(store.listSessions(eventID: ev.id).count, 1)
+
+        // C4 + I11: Non-webcam backend with no gphoto2 binary must return nil (never substitute preview/webcam)
+        let cam = CameraEngine()
+        cam.status = CameraStatusSnapshot(available: false, connecting: false, model: "", backend: .gphoto2, message: "Disconnected")
+        cam.previewImage = NSImage(cgImage: orientedCG, size: NSSize(width: 200, height: 120))
+        let shot = await cam.captureStillJPEGAsync()
+        XCTAssertNil(shot)
+    }
 }

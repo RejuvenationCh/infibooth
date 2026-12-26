@@ -110,11 +110,37 @@ private final class PreviewGate: @unchecked Sendable {
     private var lastFrameTime: CFAbsoluteTime = 0
     private var mirror: Bool = false
     private var filter: PhotoFilterPreset = .none
+    private var generation: Int = 0
+    private var latestRawCG: CGImage?
 
     func setPaused(_ value: Bool) {
         lock.lock()
         paused = value
         lock.unlock()
+    }
+
+    func setGeneration(_ value: Int) {
+        lock.lock()
+        generation = value
+        lock.unlock()
+    }
+
+    func currentGeneration() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func setLatestRawCG(_ cg: CGImage?) {
+        lock.lock()
+        latestRawCG = cg
+        lock.unlock()
+    }
+
+    func snapshotRawCGAndConfig() -> (cg: CGImage?, mirror: Bool, filter: PhotoFilterPreset) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (latestRawCG, mirror, filter)
     }
 
     func setRenderConfig(mirror: Bool? = nil, filter: PhotoFilterPreset? = nil) {
@@ -184,6 +210,7 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private var gphotoBinaryPath: String?
     @ObservationIgnored private var gphotoPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var connectGeneration: Int = 0
+    @ObservationIgnored private var stillCaptureGeneration: UInt64 = 0
     @ObservationIgnored private var isCapturingStill: Bool = false
 
     public override init() {
@@ -243,7 +270,7 @@ public final class CameraEngine: NSObject {
     public func setSelectedVideoDeviceID(_ id: String) {
         guard id != selectedVideoDeviceID else { return }
         selectedVideoDeviceID = id
-        if status.backend == .webcam && (status.available || captureSession != nil) {
+        if status.backend == .webcam {
             connect(backend: .webcam)
         }
     }
@@ -269,6 +296,7 @@ public final class CameraEngine: NSObject {
         stop()
         connectGeneration += 1
         let gen = connectGeneration
+        previewGate.setGeneration(gen)
         status = CameraStatusSnapshot(
             available: false, connecting: true, model: "",
             backend: backend, message: "Connecting..."
@@ -314,6 +342,8 @@ public final class CameraEngine: NSObject {
 
     public func stop() {
         connectGeneration += 1
+        previewGate.setGeneration(connectGeneration)
+        previewGate.setLatestRawCG(nil)
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
         gphotoBinaryPath = nil
@@ -338,17 +368,27 @@ public final class CameraEngine: NSObject {
     }
 
     /// Asynchronous full-resolution still capture: triggers real USB DSLR shutter via `gphoto2 --capture-image-and-download`
-    /// when tethered, or captures the live AVFoundation frame when using a webcam/capture card.
+    /// when tethered, or encodes the live AVFoundation frame off-main when using a webcam/capture card.
     public func captureStillJPEGAsync() async -> Data? {
         if status.backend == .webcam {
+            let snap = previewGate.snapshotRawCGAndConfig()
+            if let rawCG = snap.cg {
+                return await Self.runOnProcessQueue {
+                    let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: snap.filter)
+                    return CollageRenderer.jpegData(from: processed, quality: 0.94)
+                }
+            }
             return captureStillJPEG()
         }
+        // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
         guard let bin = gphotoBinaryPath else {
-            return captureStillJPEG()
+            return nil
         }
         let gen = connectGeneration
+        stillCaptureGeneration &+= 1
+        let capGen = stillCaptureGeneration
 
-        // Stop and await any in-flight preview subprocess before claiming USB for shutter capture
+        // Stop and await any in-flight preview subprocess before claiming USB for shutter capture.
         isCapturingStill = true
         let pendingPreview = gphotoPreviewTask
         gphotoPreviewTask = nil
@@ -356,7 +396,7 @@ public final class CameraEngine: NSObject {
         await pendingPreview?.value
 
         let cfg = previewGate.renderConfig()
-        let captured: (Data, CGImage?)? = await Self.runOnProcessQueue {
+        let captured: (Data, CGImage?, CGSize)? = await Self.runOnProcessQueue {
             guard let rawData = Self.captureGPhotoStill(binary: bin) else { return nil }
             let processed = PhotoProcessor.processJPEGData(
                 rawData,
@@ -364,18 +404,27 @@ public final class CameraEngine: NSObject {
                 filter: cfg.filter,
                 quality: 0.94
             )
-            return (processed, Self.decodeCGImage(from: processed))
+            let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
+            let previewCG = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
+            let sensorSize = CGSize(
+                width: dims.width > 0 ? dims.width : (previewCG?.width ?? 0),
+                height: dims.height > 0 ? dims.height : (previewCG?.height ?? 0)
+            )
+            return (processed, previewCG, sensorSize)
         }
 
-        isCapturingStill = false
+        if stillCaptureGeneration == capGen {
+            isCapturingStill = false
+        }
         guard connectGeneration == gen else { return captured?.0 }
-        if let (data, cg) = captured {
+        if let (data, cg, sensorSize) = captured {
             if let cg {
-                let size = NSSize(width: cg.width, height: cg.height)
-                let img = NSImage(cgImage: cg, size: size)
+                let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 latestFrame = img
                 previewImage = img
-                detectedSensorSize = size
+            }
+            if sensorSize.width > 0 && sensorSize.height > 0 {
+                detectedSensorSize = sensorSize
             }
             if status.available, gphotoBinaryPath != nil {
                 startGPhotoPreviewLoop(binary: bin, generation: gen)
@@ -385,7 +434,8 @@ public final class CameraEngine: NSObject {
         if status.available, gphotoBinaryPath != nil {
             startGPhotoPreviewLoop(binary: bin, generation: gen)
         }
-        return captureStillJPEG()
+        // Honest failure: never silently substitute a stale low-res preview frame when DSLR shutter fails.
+        return nil
     }
 
     /// Fires a single live shutter capture without creating a session on disk or uploading to Drive.
@@ -394,17 +444,11 @@ public final class CameraEngine: NSObject {
         let start = CFAbsoluteTimeGetCurrent()
         guard let data = await captureStillJPEGAsync() else { return nil }
         let elapsed = max(0.0, CFAbsoluteTimeGetCurrent() - start)
-        var width = 0
-        var height = 0
-        if let src = CGImageSourceCreateWithData(data as CFData, nil),
-           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
-            width = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
-            height = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
-        }
+        let dims = PhotoProcessor.orientedPixelDimensions(of: data)
         return DryRunShotResult(
             imageData: data,
-            pixelWidth: width,
-            pixelHeight: height,
+            pixelWidth: dims.width,
+            pixelHeight: dims.height,
             durationSeconds: elapsed
         )
     }
@@ -423,7 +467,7 @@ public final class CameraEngine: NSObject {
                 let cfg = self.previewGate.renderConfig()
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
                     guard let data = Self.captureGPhotoPreviewFrame(binary: binary),
-                          let cg = Self.decodeCGImage(from: data) else { return nil }
+                          let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
                     return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }
@@ -633,15 +677,20 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard previewGate.shouldEmitFrame(),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let frameGen = previewGate.currentGeneration()
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
         guard extent.width > 0, extent.height > 0,
               let rawCG = ciContext.createCGImage(ciImage, from: extent) else { return }
+        previewGate.setLatestRawCG(rawCG)
         let cfg = previewGate.renderConfig()
         let cg = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
         let size = CGSize(width: cg.width, height: cg.height)
         Task { @MainActor [weak self] in
-            guard let self, !self.isPreviewPaused else { return }
+            guard let self,
+                  self.connectGeneration == frameGen,
+                  self.status.backend == .webcam,
+                  !self.isPreviewPaused else { return }
             let img = NSImage(cgImage: cg, size: size)
             self.latestFrame = img
             self.previewImage = img

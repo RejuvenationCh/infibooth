@@ -109,13 +109,17 @@ struct CaptureWorkspaceView: View {
 
             switch event.keyCode {
             case 49: // Space
-                if appState.camera.status.available && !appState.isCapturingSequence {
+                if appState.camera.status.available && !appState.isCapturingSequence && !appState.isRunningDryRun {
                     appState.startCaptureSequence()
                     return nil
                 }
             case 15: // R
-                if !appState.capturedPhotos.isEmpty && !appState.isCapturingSequence {
-                    appState.retakeLastPhoto()
+                if !appState.capturedPhotos.isEmpty && !appState.isCapturingSequence && !appState.isRunningDryRun {
+                    if appState.selectedRetakeSlotIndex != nil {
+                        appState.startCaptureSequence()
+                    } else {
+                        appState.retakeLastPhoto()
+                    }
                     return nil
                 }
             case 53: // Escape
@@ -197,32 +201,40 @@ struct CaptureWorkspaceView: View {
             Text("Filter")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Menu {
-                ForEach(PhotoFilterPreset.allCases) { preset in
-                    Button {
-                        state.setPhotoFilter(preset)
-                    } label: {
-                        if state.camera.activeFilter == preset {
-                            Label(preset.label, systemImage: "checkmark")
-                        } else {
-                            Text(preset.label)
+            if state.isFiltersAllowedForActiveEvent {
+                Menu {
+                    ForEach(PhotoFilterPreset.allCases) { preset in
+                        Button {
+                            state.setPhotoFilter(preset)
+                        } label: {
+                            if state.camera.activeFilter == preset {
+                                Label(preset.label, systemImage: "checkmark")
+                            } else {
+                                Text(preset.label)
+                            }
                         }
                     }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(state.camera.activeFilter.label)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(Color(studioHex: p.text))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(state.camera.activeFilter.label)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(Color(studioHex: p.text))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                .menuStyle(.borderlessButton)
+                .studioMenuChrome(p)
+                .frame(maxWidth: 145, alignment: .leading)
+            } else {
+                Button("Enable") {
+                    state.enableFiltersForActiveEvent()
                 }
+                .studioButton(p, variant: .secondary, compact: true)
+                .help("Photo filters are turned off for this event; click to enable")
             }
-            .menuStyle(.borderlessButton)
-            .studioMenuChrome(p)
-            .frame(maxWidth: 145, alignment: .leading)
         }
 
         Toggle("Mirror", isOn: Binding(
@@ -340,30 +352,31 @@ struct CaptureWorkspaceView: View {
                         let isRetakeTarget = isCaptured && state.selectedRetakeSlotIndex == idx
                         VStack(spacing: 4) {
                             if isCaptured {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(nsImage: state.capturedPhotos[idx])
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                        .frame(width: thumbWidth, height: thumbHeight)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .stroke(isRetakeTarget ? Color(studioHex: p.accent) : Color.clear, lineWidth: 2)
-                                        )
-                                    if isRetakeTarget {
-                                        Text("Retake")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
-                                            .background(Color(studioHex: p.accent), in: Capsule())
-                                            .padding(3)
+                                Button {
+                                    state.toggleRetakeSlot(idx)
+                                } label: {
+                                    ZStack(alignment: .topTrailing) {
+                                        Image(nsImage: state.capturedPhotos[idx])
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fill)
+                                            .frame(width: thumbWidth, height: thumbHeight)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .stroke(isRetakeTarget ? Color(studioHex: p.accent) : Color.clear, lineWidth: 2)
+                                            )
+                                        if isRetakeTarget {
+                                            Text("Retake")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color(studioHex: p.accent), in: Capsule())
+                                                .padding(3)
+                                        }
                                     }
                                 }
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    state.toggleRetakeSlot(idx)
-                                }
+                                .buttonStyle(.plain)
                                 .help(isRetakeTarget ? "Click again to cancel retaking Photo \(idx + 1)" : "Click to retake Photo \(idx + 1)")
                             } else {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -426,7 +439,12 @@ struct CaptureWorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             let targetedSlot: Int? = {
-                guard let sel = state.selectedRetakeSlotIndex, sel < state.capturedPhotos.count else { return nil }
+                let needed = max(1, state.editor.document.captureCount)
+                guard let sel = state.selectedRetakeSlotIndex,
+                      sel >= 0,
+                      sel < state.capturedPhotos.count,
+                      sel < state.capturedRawJPEGs.count,
+                      sel < needed else { return nil }
                 return sel
             }()
 
@@ -441,7 +459,7 @@ struct CaptureWorkspaceView: View {
                 )
             }
             .studioButton(p, variant: .primary, compact: false, fullWidth: true)
-            .disabled(!state.camera.status.available || state.isCapturingSequence)
+            .disabled(!state.camera.status.available || state.isCapturingSequence || state.isRunningDryRun)
 
             if targetedSlot != nil {
                 Button {
@@ -858,7 +876,13 @@ struct EventsWorkspaceView: View {
                                         .contentTransition(.numericText())
                                 }
                             }
-                            Toggle("Allow Photo Filters", isOn: $state.events[idx].settings.filters)
+                            Toggle("Allow Photo Filters", isOn: Binding(
+                                get: { state.events[idx].settings.filters },
+                                set: { val in
+                                    state.events[idx].settings.filters = val
+                                    state.syncFilterWithActiveEvent()
+                                }
+                            ))
                             Toggle("Generate Animated GIF", isOn: $state.events[idx].settings.generateGIF)
                             Toggle("Enable Printing", isOn: $state.events[idx].settings.printEnabled)
                             if state.events[idx].settings.printEnabled {
@@ -940,26 +964,73 @@ struct EventsWorkspaceView: View {
     }
 }
 
-// MARK: - Native Looping Animated GIF View
-private struct AnimatedGIFView: NSViewRepresentable {
+// MARK: - Async Native Looping Animated GIF View (Off-Main Load, Reduce Motion Aware)
+private struct AnimatedGIFView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let url: URL
+
+    @State private var loadedImage: NSImage?
+    @State private var loadFailed: Bool = false
+
+    var body: some View {
+        Group {
+            if let img = loadedImage {
+                AnimatedGIFImageRepresentable(image: img, animates: !reduceMotion)
+            } else if loadFailed {
+                ContentUnavailableView(
+                    "Unable to Load GIF",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("The animated GIF could not be read from disk.")
+                )
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .task(id: url.path) {
+            loadedImage = nil
+            loadFailed = false
+            let targetURL = url
+            let data: Data? = await Task.detached(priority: .utility) {
+                try? Data(contentsOf: targetURL)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let data, let img = NSImage(data: data) {
+                loadedImage = img
+            } else {
+                loadFailed = true
+            }
+        }
+    }
+}
+
+private struct AnimatedGIFImageRepresentable: NSViewRepresentable {
+    let image: NSImage
+    let animates: Bool
 
     func makeNSView(context: Context) -> NSImageView {
         let iv = NSImageView()
-        iv.animates = true
+        iv.animates = animates
         iv.imageScaling = .scaleProportionallyUpOrDown
         iv.imageAlignment = .alignCenter
+        iv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        iv.setContentHuggingPriority(.defaultLow, for: .vertical)
         iv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         iv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        iv.setAccessibilityLabel("Animated session GIF")
         return iv
     }
 
     func updateNSView(_ nsView: NSImageView, context: Context) {
-        if nsView.toolTip != url.path {
-            nsView.toolTip = url.path
-            nsView.image = NSImage(contentsOf: url)
-            nsView.animates = true
+        if nsView.image !== image {
+            nsView.image = image
         }
+        nsView.animates = animates
+    }
+
+    static func dismantleNSView(_ nsView: NSImageView, coordinator: ()) {
+        nsView.animates = false
+        nsView.image = nil
     }
 }
 
@@ -1210,7 +1281,7 @@ struct CameraWorkspaceView: View {
                     .frame(maxWidth: 440)
                 }
 
-                if state.dryRunPreviewImage != nil || state.isRunningDryRun {
+                if state.dryRunPreviewImage != nil || state.isRunningDryRun || !state.dryRunMetadataText.isEmpty {
                     VStack {
                         HStack(spacing: 8) {
                             Text(state.isRunningDryRun ? "Capturing Dry Run…" : state.dryRunMetadataText)
@@ -1224,8 +1295,8 @@ struct CameraWorkspaceView: View {
                                     fallbackColor: Color.black.opacity(0.76)
                                 )
                             Spacer()
-                            if state.dryRunPreviewImage != nil {
-                                Button("Back to Live View") {
+                            if !state.isRunningDryRun {
+                                Button(state.dryRunPreviewImage != nil ? "Back to Live View" : "Dismiss") {
                                     state.clearDryRunPreview()
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
@@ -1333,6 +1404,20 @@ struct CameraWorkspaceView: View {
                             Text(preset.label).tag(preset)
                         }
                     }
+                    .disabled(!state.isFiltersAllowedForActiveEvent)
+                    if !state.isFiltersAllowedForActiveEvent {
+                        HStack {
+                            Text("Filters are disabled for this event.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Enable") {
+                                state.enableFiltersForActiveEvent()
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption2)
+                        }
+                    }
 
                     if let sensor = state.camera.detectedSensorSize {
                         LabeledContent("Detected Frame") {
@@ -1358,7 +1443,7 @@ struct CameraWorkspaceView: View {
                     .help("Fires one real capture to inspect framing and exposure without saving a session")
 
                     Button {
-                        state.camera.connect(backend: state.cameraBackend)
+                        state.retryCameraConnection()
                     } label: {
                         Label("Retry Connection", systemImage: "arrow.triangle.2.circlepath")
                             .frame(maxWidth: .infinity)

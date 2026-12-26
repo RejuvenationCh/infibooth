@@ -32,6 +32,59 @@ public enum PhotoProcessor {
         .cacheIntermediates: false,
     ])
 
+    private static func exifOrientation(from props: [CFString: Any]?) -> Int {
+        guard let props else { return 1 }
+        if let n = props[kCGImagePropertyOrientation] as? NSNumber {
+            return n.intValue
+        }
+        if let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+           let n = tiff[kCGImagePropertyTIFFOrientation] as? NSNumber {
+            return n.intValue
+        }
+        return 1
+    }
+
+    /// Decodes JPEG/PNG bytes into an upright CGImage honoring EXIF orientation (optionally downscaled for preview).
+    public static func decodeOrientedCGImage(from data: Data, maxPixelSize: Int? = nil) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let limit = maxPixelSize {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(64, limit),
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let orientation = exifOrientation(from: props)
+        if orientation == 1 {
+            let opts: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+            return CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary)
+        }
+        guard let ci = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+            return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        }
+        let rect = ci.extent.integral
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        return sharedContext.createCGImage(ci, from: rect)
+    }
+
+    /// Returns upright pixel dimensions honoring EXIF orientation tags 5..8 (90/270 deg rotations).
+    public static func orientedPixelDimensions(of data: Data) -> (width: Int, height: Int) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            return (0, 0)
+        }
+        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let orientation = exifOrientation(from: props)
+        if (5...8).contains(orientation) {
+            return (h, w)
+        }
+        return (w, h)
+    }
+
     /// Processes a CGImage with optional horizontal mirror and CoreImage filter.
     public static func process(cgImage: CGImage, mirror: Bool, filter: PhotoFilterPreset) -> CGImage {
         guard mirror || filter != .none else { return cgImage }
