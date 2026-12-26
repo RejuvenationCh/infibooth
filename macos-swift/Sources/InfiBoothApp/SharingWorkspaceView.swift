@@ -183,6 +183,36 @@ struct SharingWorkspaceView: View {
                     }
 
                     Toggle("Also upload camera originals to raw/ subfolder", isOn: $state.uploadOriginalsToRaw)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Drive Folder Layout")
+                            Spacer()
+                            Menu {
+                                ForEach(DriveFolderLayout.allCases) { layout in
+                                    Button(layout.label) {
+                                        state.driveFolderLayout = layout
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(state.driveFolderLayout.label)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(Color(studioHex: p.text))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .studioMenuChrome(p)
+                        }
+                        Text(state.driveFolderLayout.summary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
                     Toggle("Public guest links (anyone with link can view)", isOn: $state.driveMakePublic)
 
                     VStack(alignment: .leading, spacing: 6) {

@@ -310,6 +310,9 @@ public final class StudioAppState {
     public var uploadOriginalsToRaw: Bool {
         didSet { schedulePrefWrite(section: "Sharing", key: "UPLOAD_RAW", value: uploadOriginalsToRaw ? "true" : "false") }
     }
+    public var driveFolderLayout: DriveFolderLayout {
+        didSet { schedulePrefWrite(section: "Sharing", key: "DRIVE_FOLDER_LAYOUT", value: driveFolderLayout.rawValue) }
+    }
     public var customWatchFolderPath: String {
         didSet { schedulePrefWrite(section: "Sharing", key: "CUSTOM_WATCH_FOLDER", value: customWatchFolderPath) }
     }
@@ -451,6 +454,9 @@ public final class StudioAppState {
         self.driveAutoUpload = prefs.readValue(section: "Sharing", key: "AUTO_UPLOAD", default: "false").lowercased() == "true"
         self.watchIntervalSeconds = Int(prefs.readValue(section: "Sharing", key: "WATCH_INTERVAL", default: "10")) ?? 10
         self.uploadOriginalsToRaw = prefs.readValue(section: "Sharing", key: "UPLOAD_RAW", default: "false").lowercased() == "true"
+        self.driveFolderLayout = DriveFolderLayout(
+            rawValue: prefs.readValue(section: "Sharing", key: "DRIVE_FOLDER_LAYOUT", default: DriveFolderLayout.flatWithRaw.rawValue)
+        ) ?? .flatWithRaw
         self.customWatchFolderPath = prefs.readValue(section: "Sharing", key: "CUSTOM_WATCH_FOLDER", default: "")
         self.driveMakePublic = prefs.readValue(section: "Sharing", key: "MAKE_PUBLIC", default: "true").lowercased() != "false"
         self.qrCaption = prefs.readValue(section: "Sharing", key: "QR_CAPTION", default: "Scan to download your photos")
@@ -693,13 +699,15 @@ public final class StudioAppState {
             ? nil
             : URL(fileURLWithPath: customWatchFolderPath)
         let includeRaw = uploadOriginalsToRaw
+        let folderLayout = driveFolderLayout
         let scanner = watchlistScanner
 
         let scanResult: ([WatchlistCandidate], [String: WatchlistLedgerEntry]) = await Task.detached(priority: .utility) {
             let pending = scanner.pendingCandidates(
                 eventID: eventID,
                 customFolderURL: customURL,
-                includeRawOriginals: includeRaw
+                includeRawOriginals: includeRaw,
+                folderLayout: folderLayout
             )
             let ledger = scanner.loadLedger(forEventID: eventID)
             return (pending, ledger)
@@ -723,22 +731,32 @@ public final class StudioAppState {
         let accID = activeDriveAccount?.id
         let makePub = driveMakePublic
         let driveClient = drive
-        var rawSubfolderID: String?
+        let rootParentID = fid.isEmpty ? "root" : fid
+        var folderIDCache: [String: String] = ["": rootParentID]
 
         for item in pending {
             guard selectedEventID == eventID else { break }
             do {
                 var targetFolderID = fid
-                if item.isRawOriginal {
-                    if rawSubfolderID == nil {
-                        let rawFolder = try await driveClient.ensureSubfolder(
-                            named: "raw",
-                            inParentID: fid.isEmpty ? "root" : fid,
-                            accountID: accID
-                        )
-                        rawSubfolderID = rawFolder.id
+                if !item.subfolderPath.isEmpty {
+                    var currentParent = rootParentID
+                    var builtPath: [String] = []
+                    for segment in item.subfolderPath {
+                        builtPath.append(segment)
+                        let key = builtPath.joined(separator: "/")
+                        if let cachedID = folderIDCache[key] {
+                            currentParent = cachedID
+                        } else {
+                            let created = try await driveClient.ensureSubfolder(
+                                named: segment,
+                                inParentID: currentParent,
+                                accountID: accID
+                            )
+                            folderIDCache[key] = created.id
+                            currentParent = created.id
+                        }
                     }
-                    targetFolderID = rawSubfolderID ?? fid
+                    targetFolderID = currentParent
                 }
                 let fileURL = item.fileURL
                 let data = try await Task.detached(priority: .utility) {
@@ -771,7 +789,7 @@ public final class StudioAppState {
                 }
                 watchlistUploadedCount = ledger.count
                 watchlistPendingCount = max(0, watchlistPendingCount - 1)
-                let prefix = item.isRawOriginal ? "[raw/] " : ""
+                let prefix = item.subfolderPath.isEmpty ? "" : "[\(item.subfolderPath.joined(separator: "/"))/] "
                 watchlistLogs.insert("\(prefix)Uploaded \(item.uploadFilename)", at: 0)
                 if watchlistLogs.count > 25 { watchlistLogs.removeLast() }
             } catch {

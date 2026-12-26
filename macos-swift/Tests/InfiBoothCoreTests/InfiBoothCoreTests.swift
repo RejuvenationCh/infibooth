@@ -1011,4 +1011,55 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertThrowsError(try store.deleteSession(badSession))
         XCTAssertTrue(fm.fileExists(atPath: outside.path))
     }
+
+    func testWatchlistDriveFolderLayoutOptions() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-drive-layout-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+
+        let ev = EventRecord(name: "Layout Test")
+        try store.saveEvent(ev)
+        let dummy = Data(repeating: 0xAA, count: 64)
+        let saved = try store.saveCompletedSession(
+            event: ev,
+            captureImages: [dummy, dummy],
+            collageJPEG: dummy,
+            animatedGIF: dummy
+        )
+        let sidTag = "session_\(saved.id.prefix(8))"
+        let scanner = SessionWatchlistScanner(paths: paths)
+
+        // 1. Combined: finals at root, originals in shared raw/
+        let flat = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true, folderLayout: .flatWithRaw)
+        let flatCollage = try XCTUnwrap(flat.first(where: { $0.fileURL.lastPathComponent == "collage.jpg" }))
+        let flatRaw = try XCTUnwrap(flat.first(where: { $0.isRawOriginal }))
+        XCTAssertEqual(flatCollage.subfolderPath, [])
+        XCTAssertEqual(flatCollage.uploadFilename, "\(sidTag)_collage.jpg")
+        XCTAssertEqual(flatRaw.subfolderPath, ["raw"])
+        XCTAssertTrue(flatRaw.uploadFilename.hasPrefix("\(sidTag)_photo_"))
+
+        // 2. Per-session raw: finals at root, originals inside raw/<session>/
+        let perRaw = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true, folderLayout: .perSessionRaw)
+        let perRawCollage = try XCTUnwrap(perRaw.first(where: { $0.fileURL.lastPathComponent == "collage.jpg" }))
+        let perRawShot = try XCTUnwrap(perRaw.first(where: { $0.isRawOriginal }))
+        XCTAssertEqual(perRawCollage.subfolderPath, [])
+        XCTAssertEqual(perRawCollage.uploadFilename, "\(sidTag)_collage.jpg")
+        XCTAssertEqual(perRawShot.subfolderPath, ["raw", sidTag])
+        XCTAssertEqual(perRawShot.uploadFilename, "photo_01.jpg")
+
+        // 3. Separate folder per session: finals in <session>/, originals in <session>/raw/
+        let perAll = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true, folderLayout: .perSessionAll)
+        let perAllCollage = try XCTUnwrap(perAll.first(where: { $0.fileURL.lastPathComponent == "collage.jpg" }))
+        let perAllGIF = try XCTUnwrap(perAll.first(where: { $0.fileURL.lastPathComponent == "animated.gif" }))
+        let perAllShot = try XCTUnwrap(perAll.first(where: { $0.isRawOriginal }))
+        XCTAssertEqual(perAllCollage.subfolderPath, [sidTag])
+        XCTAssertEqual(perAllCollage.uploadFilename, "collage.jpg")
+        XCTAssertEqual(perAllGIF.subfolderPath, [sidTag])
+        XCTAssertEqual(perAllGIF.uploadFilename, "animated.gif")
+        XCTAssertEqual(perAllShot.subfolderPath, [sidTag, "raw"])
+        XCTAssertEqual(perAllShot.uploadFilename, "photo_01.jpg")
+    }
 }

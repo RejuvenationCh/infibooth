@@ -1,16 +1,51 @@
 import Foundation
 
+public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
+    case flatWithRaw = "flat_with_raw"
+    case perSessionRaw = "per_session_raw"
+    case perSessionAll = "per_session_all"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .flatWithRaw: return "Combined (finals at root + raw/)"
+        case .perSessionRaw: return "Finals at root + raw/<session>/"
+        case .perSessionAll: return "Separate folder per session"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .flatWithRaw:
+            return "All collages and GIFs at event root; individual shots combined in one raw/ folder."
+        case .perSessionRaw:
+            return "All collages and GIFs at event root; individual shots separated into raw/session_<id>/."
+        case .perSessionAll:
+            return "Each session gets its own session_<id>/ folder containing its collage, GIF, and optional raw/ shots."
+        }
+    }
+}
+
 public struct WatchlistCandidate: Equatable, Sendable {
     public let ledgerKey: String
     public let fileURL: URL
     public let uploadFilename: String
     public let isRawOriginal: Bool
+    public let subfolderPath: [String]
 
-    public init(ledgerKey: String, fileURL: URL, uploadFilename: String, isRawOriginal: Bool) {
+    public init(
+        ledgerKey: String,
+        fileURL: URL,
+        uploadFilename: String,
+        isRawOriginal: Bool,
+        subfolderPath: [String] = []
+    ) {
         self.ledgerKey = ledgerKey
         self.fileURL = fileURL
         self.uploadFilename = uploadFilename
         self.isRawOriginal = isRawOriginal
+        self.subfolderPath = subfolderPath
     }
 }
 
@@ -67,7 +102,8 @@ public struct SessionWatchlistScanner: Sendable {
     public func pendingCandidates(
         eventID: String,
         customFolderURL: URL? = nil,
-        includeRawOriginals: Bool = false
+        includeRawOriginals: Bool = false,
+        folderLayout: DriveFolderLayout = .flatWithRaw
     ) -> [WatchlistCandidate] {
         let ledger = loadLedger(forEventID: eventID)
         let fm = FileManager.default
@@ -80,7 +116,7 @@ public struct SessionWatchlistScanner: Sendable {
                     guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" else { continue }
                     let key = "custom/\(file.lastPathComponent)"
                     if isAlreadyUploaded(key: key, fileURL: file, ledger: ledger) { continue }
-                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false))
+                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false, subfolderPath: []))
                 }
             }
             if includeRawOriginals {
@@ -91,14 +127,14 @@ public struct SessionWatchlistScanner: Sendable {
                         guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
                         let key = "custom/raw/\(file.lastPathComponent)"
                         if isAlreadyUploaded(key: key, fileURL: file, ledger: ledger) { continue }
-                        results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: true))
+                        results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: true, subfolderPath: ["raw"]))
                     }
                 }
             }
             return results
         }
 
-        // Default: active event's completed sessions (`outputs/collage.jpg` + optional `originals/*.jpg` -> `raw/`)
+        // Default: active event's completed sessions routed according to `folderLayout`
         let sessionsDir = paths.eventsDir
             .appendingPathComponent(eventID, isDirectory: true)
             .appendingPathComponent("sessions", isDirectory: true)
@@ -109,6 +145,16 @@ public struct SessionWatchlistScanner: Sendable {
         for dir in sessionDirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let sid = dir.lastPathComponent
             if sid.hasPrefix(".") { continue }
+            let sessionTag = "session_\(sid.prefix(8))"
+
+            let finalSubfolder: [String] = (folderLayout == .perSessionAll) ? [sessionTag] : []
+            let rawSubfolder: [String] = {
+                switch folderLayout {
+                case .flatWithRaw: return ["raw"]
+                case .perSessionRaw: return ["raw", sessionTag]
+                case .perSessionAll: return [sessionTag, "raw"]
+                }
+            }()
 
             // Final framed collage + optional animated GIF
             let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
@@ -117,20 +163,36 @@ public struct SessionWatchlistScanner: Sendable {
             if let finalFile {
                 let key = "\(sid)/outputs/\(finalFile.lastPathComponent)"
                 if !isAlreadyUploaded(key: key, fileURL: finalFile, ledger: ledger) {
-                    let outName = "session_\(sid.prefix(8))_\(finalFile.lastPathComponent)"
-                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: finalFile, uploadFilename: outName, isRawOriginal: false))
+                    let outName = (folderLayout == .perSessionAll)
+                        ? finalFile.lastPathComponent
+                        : "\(sessionTag)_\(finalFile.lastPathComponent)"
+                    results.append(WatchlistCandidate(
+                        ledgerKey: key,
+                        fileURL: finalFile,
+                        uploadFilename: outName,
+                        isRawOriginal: false,
+                        subfolderPath: finalSubfolder
+                    ))
                 }
             }
             let gifFile = outputsDir.appendingPathComponent("animated.gif")
             if fm.fileExists(atPath: gifFile.path) {
                 let key = "\(sid)/outputs/animated.gif"
                 if !isAlreadyUploaded(key: key, fileURL: gifFile, ledger: ledger) {
-                    let outName = "session_\(sid.prefix(8))_animated.gif"
-                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: gifFile, uploadFilename: outName, isRawOriginal: false))
+                    let outName = (folderLayout == .perSessionAll)
+                        ? "animated.gif"
+                        : "\(sessionTag)_animated.gif"
+                    results.append(WatchlistCandidate(
+                        ledgerKey: key,
+                        fileURL: gifFile,
+                        uploadFilename: outName,
+                        isRawOriginal: false,
+                        subfolderPath: finalSubfolder
+                    ))
                 }
             }
 
-            // Optional camera originals -> `raw/` subfolder on Google Drive
+            // Optional camera originals
             if includeRawOriginals {
                 let originalsDir = dir.appendingPathComponent("originals", isDirectory: true)
                 if let rawFiles = try? fm.contentsOfDirectory(at: originalsDir, includingPropertiesForKeys: [.fileSizeKey]) {
@@ -139,8 +201,16 @@ public struct SessionWatchlistScanner: Sendable {
                         guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
                         let key = "\(sid)/originals/\(raw.lastPathComponent)"
                         if isAlreadyUploaded(key: key, fileURL: raw, ledger: ledger) { continue }
-                        let outName = "session_\(sid.prefix(8))_\(raw.lastPathComponent)"
-                        results.append(WatchlistCandidate(ledgerKey: key, fileURL: raw, uploadFilename: outName, isRawOriginal: true))
+                        let outName = (folderLayout == .flatWithRaw)
+                            ? "\(sessionTag)_\(raw.lastPathComponent)"
+                            : raw.lastPathComponent
+                        results.append(WatchlistCandidate(
+                            ledgerKey: key,
+                            fileURL: raw,
+                            uploadFilename: outName,
+                            isRawOriginal: true,
+                            subfolderPath: rawSubfolder
+                        ))
                     }
                 }
             }
