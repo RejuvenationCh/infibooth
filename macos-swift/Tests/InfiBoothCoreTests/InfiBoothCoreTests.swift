@@ -392,4 +392,37 @@ final class InfiBoothCoreTests: XCTestCase {
         engine.reorderLayer(id: topID, toIndex: 0)
         XCTAssertEqual(engine.document.layers[0].id, topID)
     }
+
+    @MainActor
+    func testCameraProcessTimeoutAndResolutionPreset() throws {
+        // Hung subprocess must time out and terminate quickly
+        let start = Date()
+        let timedOut = CameraEngine.runProcessWithTimeout(
+            executablePath: "/bin/sleep",
+            arguments: ["5"],
+            timeoutSeconds: 0.25
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertNil(timedOut)
+        XCTAssertLessThan(elapsed, 1.5)
+
+        // Normal subprocess succeeds and captures stdout
+        let ok = try XCTUnwrap(CameraEngine.runProcessWithTimeout(
+            executablePath: "/bin/echo",
+            arguments: ["hello"],
+            timeoutSeconds: 2.0
+        ))
+        XCTAssertEqual(ok.status, 0)
+        XCTAssertEqual(String(data: ok.stdout, encoding: .utf8), "hello\n")
+
+        // Resolution preset & off-tab preview pause
+        let engine = CameraEngine()
+        XCTAssertEqual(engine.resolutionPreset, .maxPhoto)
+        engine.setResolutionPreset(.hd1080p)
+        XCTAssertEqual(engine.resolutionPreset, .hd1080p)
+        engine.setPreviewActive(false)
+        XCTAssertTrue(engine.isPreviewPaused)
+        engine.setPreviewActive(true)
+        XCTAssertFalse(engine.isPreviewPaused)
+    }
 }
