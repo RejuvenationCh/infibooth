@@ -302,11 +302,65 @@ public struct LayoutEditorEngine: Sendable {
         return layer
     }
 
+    public struct ArtworkImportOutcome: Sendable {
+        public let layer: LayoutLayer
+        public let placement: String
+        public let detectedCutoutCount: Int
+        public let autoAddedSlotCount: Int
+        public let resizedCanvas: Bool
+
+        public init(
+            layer: LayoutLayer,
+            placement: String,
+            detectedCutoutCount: Int,
+            autoAddedSlotCount: Int,
+            resizedCanvas: Bool
+        ) {
+            self.layer = layer
+            self.placement = placement
+            self.detectedCutoutCount = detectedCutoutCount
+            self.autoAddedSlotCount = autoAddedSlotCount
+            self.resizedCanvas = resizedCanvas
+        }
+    }
+
     public mutating func addArtworkLayer(filename: String, imageData: Data) -> LayoutLayer {
+        importArtworkSmart(filename: filename, imageData: imageData, autoPlaceWhenEmpty: false).layer
+    }
+
+    /// Smart artwork import: transparent PNGs go on top (and auto-place photo slots behind when starting
+    /// from an empty/starter frame), while opaque backgrounds go behind existing photo slots.
+    public mutating func importArtworkSmart(
+        filename: String,
+        imageData: Data,
+        bleedPixels: Double = 4.0,
+        autoPlaceWhenEmpty: Bool = true
+    ) -> ArtworkImportOutcome {
+        let isStarterDoc = document.layers.isEmpty || (
+            document.layers.count == 1
+            && document.layers[0].type == .photo
+            && !isDirty
+        )
         pushUndo()
+        let analysis = FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels)
+        let hasTransparency = analysis?.hasTransparency ?? false
+        let cutouts = analysis?.cutouts ?? []
+
+        var resizedCanvas = false
+        if isStarterDoc, let a = analysis, a.pixelWidth >= 100, a.pixelHeight >= 100 {
+            if document.page.width != a.pixelWidth || document.page.height != a.pixelHeight {
+                document.page.width = a.pixelWidth
+                document.page.height = a.pixelHeight
+                resizedCanvas = true
+            }
+        }
+
+        let isJPEG = imageData.count >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8
+        let mime = isJPEG ? "image/jpeg" : "image/png"
         let assetID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
-        let b64 = "data:image/png;base64," + imageData.base64EncodedString()
+        let b64 = "data:\(mime);base64," + imageData.base64EncodedString()
         document.assets[String(assetID)] = LayoutAsset(filename: filename, data: b64)
+
         let layer = LayoutLayer(
             type: .image,
             name: filename,
@@ -316,9 +370,117 @@ public struct LayoutEditorEngine: Sendable {
             asset: String(assetID),
             fit: "contain"
         )
-        document.layers.append(layer)
+
+        var autoAdded = 0
+        if hasTransparency {
+            if autoPlaceWhenEmpty && isStarterDoc && !cutouts.isEmpty {
+                document.layers.removeAll { $0.type == .photo }
+                let scaleX = Double(document.page.width) / Double(max(1, analysis?.pixelWidth ?? document.page.width))
+                let scaleY = Double(document.page.height) / Double(max(1, analysis?.pixelHeight ?? document.page.height))
+                for (i, cutout) in cutouts.enumerated() {
+                    let slot = LayoutLayer(
+                        type: .photo,
+                        name: "Photo \(i + 1)",
+                        x: (cutout.x * scaleX).rounded(),
+                        y: (cutout.y * scaleY).rounded(),
+                        width: max(24.0, (cutout.width * scaleX).rounded()),
+                        height: max(24.0, (cutout.height * scaleY).rounded()),
+                        source: i,
+                        crop: LayoutCrop()
+                    )
+                    document.layers.append(slot)
+                }
+                autoAdded = cutouts.count
+            }
+            document.layers.append(layer)
+        } else {
+            document.layers.insert(layer, at: 0)
+        }
+
         selectedIDs = [layer.id]
-        return layer
+        return ArtworkImportOutcome(
+            layer: layer,
+            placement: hasTransparency ? "overlay" : "background",
+            detectedCutoutCount: cutouts.count,
+            autoAddedSlotCount: autoAdded,
+            resizedCanvas: resizedCanvas
+        )
+    }
+
+    @discardableResult
+    public mutating func autoPlacePhotoSlots(
+        forOverlayLayerID id: String,
+        bleedPixels: Double = 4.0,
+        replaceExisting: Bool = true
+    ) -> Int {
+        guard let overlayIdx = document.layers.firstIndex(where: { $0.id == id }),
+              document.layers[overlayIdx].type == .image,
+              let assetKey = document.layers[overlayIdx].asset,
+              let asset = document.assets[assetKey] else {
+            return 0
+        }
+        let rawB64: String
+        if let comma = asset.data.firstIndex(of: ",") {
+            rawB64 = String(asset.data[asset.data.index(after: comma)...])
+        } else {
+            rawB64 = asset.data
+        }
+        guard let imageData = Data(base64Encoded: rawB64, options: .ignoreUnknownCharacters),
+              let analysis = FrameCutoutDetector.analyze(imageData: imageData, bleedPixels: bleedPixels),
+              !analysis.cutouts.isEmpty else {
+            return 0
+        }
+
+        pushUndo()
+        let overlay = document.layers[overlayIdx]
+        if replaceExisting {
+            document.layers.removeAll { $0.type == .photo && !$0.locked }
+        }
+        let scaleX = overlay.width / Double(max(1, analysis.pixelWidth))
+        let scaleY = overlay.height / Double(max(1, analysis.pixelHeight))
+        let insertIndex = document.layers.firstIndex(where: { $0.id == id }) ?? document.layers.count
+        let startSource = replaceExisting ? 0 : document.captureCount
+
+        var created: [LayoutLayer] = []
+        for (i, cutout) in analysis.cutouts.enumerated() {
+            let srcIdx = startSource + i
+            created.append(LayoutLayer(
+                type: .photo,
+                name: "Photo \(srcIdx + 1)",
+                x: (overlay.x + cutout.x * scaleX).rounded(),
+                y: (overlay.y + cutout.y * scaleY).rounded(),
+                width: max(24.0, (cutout.width * scaleX).rounded()),
+                height: max(24.0, (cutout.height * scaleY).rounded()),
+                source: srcIdx,
+                crop: LayoutCrop()
+            ))
+        }
+        document.layers.insert(contentsOf: created, at: insertIndex)
+        selectedIDs = created.map(\.id)
+        return created.count
+    }
+
+    /// Pairs symmetric left/right column photo slots on duplicate 2x6 strips so each row shares one shot.
+    public mutating func pairDuplicateStripSources() {
+        let photoIndices = document.layers.indices.filter { document.layers[$0].type == .photo }
+        guard photoIndices.count >= 4, photoIndices.count % 2 == 0 else { return }
+
+        let midPageX = Double(document.page.width) * 0.5
+        let left = photoIndices
+            .filter { (document.layers[$0].x + document.layers[$0].width * 0.5) < midPageX }
+            .sorted { document.layers[$0].y < document.layers[$1].y }
+        let right = photoIndices
+            .filter { (document.layers[$0].x + document.layers[$0].width * 0.5) >= midPageX }
+            .sorted { document.layers[$0].y < document.layers[$1].y }
+        guard left.count == right.count, !left.isEmpty else { return }
+
+        pushUndo()
+        for row in 0..<left.count {
+            document.layers[left[row]].source = row
+            document.layers[left[row]].name = "Photo \(row + 1) L"
+            document.layers[right[row]].source = row
+            document.layers[right[row]].name = "Photo \(row + 1) R"
+        }
     }
 
     public mutating func updateLayer(id: String, recordUndo: Bool = true, _ mutate: (inout LayoutLayer) -> Void) {

@@ -1,4 +1,8 @@
+import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import InfiBoothCore
 
@@ -217,5 +221,97 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(prefs.readValue(section: "Operator", key: "THEME"), "studio_stone")
         XCTAssertEqual(prefs.readValue(section: "Operator", key: "UI_SCALE"), "1.15")
         XCTAssertTrue((try String(contentsOf: paths.configFile, encoding: .utf8)).contains("# header"))
+    }
+
+    private func makeTestPNG(width: Int, height: Int, hasAlpha: Bool, draw: (CGContext) -> Void) throws -> Data {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let info = hasAlpha ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: info))
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        draw(ctx)
+        let cg = try XCTUnwrap(ctx.makeImage())
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    func testFrameCutoutDetectorAndSmartOverlayImport() throws {
+        // 1080x1920 overlay with outer 12px transparent border (ignored), tiny 14x14 speck (ignored),
+        // and 3 staggered enclosed photo openings matching a real photobooth strip.
+        let overlayPNG = try makeTestPNG(width: 1080, height: 1920, hasAlpha: true) { ctx in
+            ctx.clear(CGRect(x: 0, y: 0, width: 1080, height: 1920))
+            ctx.setFillColor(CGColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1.0))
+            ctx.fill(CGRect(x: 12, y: 12, width: 1056, height: 1896))
+            ctx.clear(CGRect(x: 52, y: 271, width: 860, height: 486))
+            ctx.clear(CGRect(x: 166, y: 797, width: 860, height: 486))
+            ctx.clear(CGRect(x: 52, y: 1323, width: 860, height: 486))
+            ctx.clear(CGRect(x: 960, y: 80, width: 14, height: 14))
+        }
+
+        let analysis = try XCTUnwrap(FrameCutoutDetector.analyze(imageData: overlayPNG, bleedPixels: 4.0))
+        XCTAssertTrue(analysis.hasTransparency)
+        XCTAssertEqual(analysis.pixelWidth, 1080)
+        XCTAssertEqual(analysis.pixelHeight, 1920)
+        XCTAssertEqual(analysis.cutouts.count, 3)
+
+        // Expected rects expanded by 4px bleed on each side
+        XCTAssertEqual(analysis.cutouts[0].x, 48, accuracy: 6)
+        XCTAssertEqual(analysis.cutouts[0].y, 267, accuracy: 6)
+        XCTAssertEqual(analysis.cutouts[0].width, 868, accuracy: 8)
+        XCTAssertEqual(analysis.cutouts[0].height, 494, accuracy: 8)
+
+        XCTAssertEqual(analysis.cutouts[1].x, 162, accuracy: 6)
+        XCTAssertEqual(analysis.cutouts[1].y, 793, accuracy: 6)
+
+        XCTAssertEqual(analysis.cutouts[2].x, 48, accuracy: 6)
+        XCTAssertEqual(analysis.cutouts[2].y, 1319, accuracy: 6)
+
+        // Smart import on starter document resizes canvas, places Photo 1..3 BEHIND overlay, 1-step undo
+        var engine = LayoutEditorEngine(document: LayoutDocument(name: "Starter", page: LayoutPage(width: 600, height: 1800)))
+        _ = engine.addPhotoLayer()
+        engine.isDirty = false
+        let outcome = engine.importArtworkSmart(filename: "halloween.png", imageData: overlayPNG, bleedPixels: 4.0)
+        XCTAssertEqual(outcome.placement, "overlay")
+        XCTAssertEqual(outcome.detectedCutoutCount, 3)
+        XCTAssertEqual(outcome.autoAddedSlotCount, 3)
+        XCTAssertTrue(outcome.resizedCanvas)
+        XCTAssertEqual(engine.document.page.width, 1080)
+        XCTAssertEqual(engine.document.page.height, 1920)
+        XCTAssertEqual(engine.document.layers.count, 4)
+        XCTAssertEqual(engine.document.layers[0].type, .photo)
+        XCTAssertEqual(engine.document.layers[1].type, .photo)
+        XCTAssertEqual(engine.document.layers[2].type, .photo)
+        XCTAssertEqual(engine.document.layers[3].type, .image)
+        XCTAssertEqual(engine.document.layers[0].source, 0)
+        XCTAssertEqual(engine.document.layers[1].source, 1)
+        XCTAssertEqual(engine.document.layers[2].source, 2)
+        XCTAssertTrue(engine.undo())
+        XCTAssertEqual(engine.document.page.width, 600)
+        XCTAssertEqual(engine.document.layers.count, 1)
+
+        // Opaque image goes to bottom (index 0) as background without adding photo slots
+        let opaquePNG = try makeTestPNG(width: 600, height: 1800, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.85, blue: 0.75, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 1800))
+        }
+        let bgOutcome = engine.importArtworkSmart(filename: "bg.png", imageData: opaquePNG)
+        XCTAssertEqual(bgOutcome.placement, "background")
+        XCTAssertEqual(bgOutcome.autoAddedSlotCount, 0)
+        XCTAssertEqual(engine.document.layers[0].type, .image)
+        XCTAssertEqual(engine.document.layers[1].type, .photo)
+
+        // Duplicate-strip 2x3 column pairing (left + right columns share sources 0, 1, 2)
+        var dupEngine = LayoutEditorEngine(document: LayoutDocument(page: LayoutPage(width: 1200, height: 1800)))
+        for row in 0..<3 {
+            let y = Double(120 + row * 540)
+            dupEngine.document.layers.append(LayoutLayer(type: .photo, name: "L\(row)", x: 40, y: y, width: 500, height: 420, source: row * 2))
+            dupEngine.document.layers.append(LayoutLayer(type: .photo, name: "R\(row)", x: 660, y: y, width: 500, height: 420, source: row * 2 + 1))
+        }
+        dupEngine.pairDuplicateStripSources()
+        let sources = dupEngine.document.layers.compactMap(\.source)
+        XCTAssertEqual(sources, [0, 0, 1, 1, 2, 2])
     }
 }
