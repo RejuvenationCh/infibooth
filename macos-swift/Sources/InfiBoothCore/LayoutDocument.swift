@@ -898,4 +898,24 @@ public struct LayoutEditorEngine: Sendable {
         pushUndo()
         document.layers[idx].name = trimmed
     }
+
+    public mutating func toggleLockSelected() {
+        let indices = document.layers.indices.filter { selectedIDs.contains(document.layers[$0].id) }
+        guard !indices.isEmpty else { return }
+        pushUndo()
+        let shouldLock = indices.contains { !document.layers[$0].locked }
+        for idx in indices {
+            document.layers[idx].locked = shouldLock
+        }
+    }
+
+    public mutating func toggleVisibilitySelected() {
+        let indices = document.layers.indices.filter { selectedIDs.contains(document.layers[$0].id) }
+        guard !indices.isEmpty else { return }
+        pushUndo()
+        let shouldHide = indices.contains { document.layers[$0].visible }
+        for idx in indices {
+            document.layers[idx].visible = !shouldHide
+        }
+    }
 }

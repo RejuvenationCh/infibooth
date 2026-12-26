@@ -374,9 +374,23 @@ struct FrameEditorView: View {
                 defaultsLoaded = true
             }
             installEditorKeyMonitor()
+            if let cmd = state.pendingFrameCommand {
+                state.pendingFrameCommand = nil
+                handleFrameCommand(cmd)
+            }
         }
         .onDisappear {
             removeEditorKeyMonitor()
+        }
+        .onChange(of: state.frameCommandSeq) { _, _ in
+            guard let cmd = state.pendingFrameCommand else { return }
+            state.pendingFrameCommand = nil
+            handleFrameCommand(cmd)
+        }
+        .onChange(of: state.editorToastSeq) { _, _ in
+            if !state.editorToastMessage.isEmpty {
+                showNotice(state.editorToastMessage)
+            }
         }
         .sheet(isPresented: $showCustomFrameSheet) {
             CustomFrameSheet(palette: p) { name, width, height, dpi in
@@ -469,10 +483,81 @@ struct FrameEditorView: View {
                         return nil
                     }
                 default:
-                    break
+                    // Single-key studio tools (only when no modifier keys are held)
+                    if !flags.contains(.shift), let chars = event.charactersIgnoringModifiers?.lowercased() {
+                        switch chars {
+                        case "p":
+                            _ = appState.editor.addPhotoLayer()
+                            sidebarMode = .layers
+                            toolTrigger += 1
+                            return nil
+                        case "t":
+                            _ = appState.editor.addTextLayer()
+                            sidebarMode = .layers
+                            toolTrigger += 1
+                            return nil
+                        case "c":
+                            cropMode.toggle()
+                            toolTrigger += 1
+                            return nil
+                        case "s":
+                            samplePhotoPreview.toggle()
+                            toolTrigger += 1
+                            return nil
+                        case "o":
+                            overlayHidden.toggle()
+                            toolTrigger += 1
+                            return nil
+                        case "g":
+                            gridEnabled.toggle()
+                            toolTrigger += 1
+                            return nil
+                        default:
+                            break
+                        }
+                    }
                 }
             }
             return event
+        }
+    }
+
+    private func handleFrameCommand(_ command: FrameEditorCommand) {
+        switch command {
+        case .newCustomFrame:
+            state.requestGuardedNavigation {
+                showCustomFrameSheet = true
+            }
+        case .importArtwork:
+            importArtworkPanel()
+        case .autoPlaceFromOverlay:
+            if let overlay = state.editor.document.layers.last(where: { $0.type == .image }) {
+                runAutoPlacePhotoSlots(forOverlayLayer: overlay)
+            } else {
+                showNotice("Import a PNG overlay first (⌘I)")
+            }
+        case .toggleSamplePreview:
+            samplePhotoPreview.toggle()
+            toolTrigger += 1
+        case .toggleOverlayVisibility:
+            overlayHidden.toggle()
+            toolTrigger += 1
+        case .toggleCropMode:
+            cropMode.toggle()
+            toolTrigger += 1
+        case .togglePixelGrid:
+            gridEnabled.toggle()
+            toolTrigger += 1
+        case .toggleGuides:
+            guidesEnabled.toggle()
+            toolTrigger += 1
+        case .toggleSnap:
+            snapEnabled.toggle()
+            toolTrigger += 1
+        case .toggleLeftSidebar:
+            showLeftSidebar.toggle()
+        case .toggleRightInspector:
+            showRightInspector.toggle()
         }
     }
 
@@ -492,7 +577,7 @@ struct FrameEditorView: View {
                 Image(systemName: "sidebar.left")
             }
             .studioButton(p, variant: .subtle, compact: true)
-            .help("Toggle Frames & Layers Sidebar")
+            .help("Toggle Frames & Layers Sidebar (⌘\\)")
             .accessibilityLabel("Toggle Left Sidebar")
 
             Menu {
@@ -561,7 +646,7 @@ struct FrameEditorView: View {
                         Label("Sample", systemImage: samplePhotoPreview ? "person.crop.rectangle.fill" : "person.crop.rectangle")
                     }
                     .studioButton(p, variant: samplePhotoPreview ? .primary : .secondary, compact: true)
-                    .help("Preview sample photos behind overlay cutouts")
+                    .help("Preview sample photos behind overlay cutouts (S)")
                     .fixedSize()
 
                     Button {
@@ -570,25 +655,28 @@ struct FrameEditorView: View {
                         Label(overlayHidden ? "Hidden" : "Overlay", systemImage: overlayHidden ? "eye.slash" : "eye")
                     }
                     .studioButton(p, variant: overlayHidden ? .primary : .secondary, compact: true)
+                    .help("Toggle overlay visibility (O)")
                     .fixedSize()
 
                     undoRedoControlGroup(p)
 
                     Divider().frame(height: 16)
 
-                    Button("Save") { state.saveCurrentTemplate(asCopy: false) }
+                    Button("Save") { state.commitAndSaveCurrentTemplate(asCopy: false) }
                         .studioButton(p, variant: .secondary, compact: true)
+                        .help("Save Frame (⌘S)")
                         .fixedSize()
 
-                    Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
+                    Button("Save Copy") { state.commitAndSaveCurrentTemplate(asCopy: true) }
                         .studioButton(p, variant: .secondary, compact: true)
+                        .help("Save Frame Copy (⇧⌘S)")
                         .fixedSize()
 
                     Button("Save & Use") {
-                        state.saveCurrentTemplate(asCopy: false)
-                        state.activeTab = .capture
+                        state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
                     }
                     .studioButton(p, variant: .primary, compact: true)
+                    .help("Save & Use in Capture (⌥⌘S)")
                     .fixedSize()
                 }
 
@@ -596,13 +684,12 @@ struct FrameEditorView: View {
                     undoRedoControlGroup(p)
 
                     Menu {
-                        Button(samplePhotoPreview ? "Hide Sample Photos" : "Preview Sample Photos") { samplePhotoPreview.toggle() }
-                        Button(overlayHidden ? "Show Overlay" : "Hide Overlay") { overlayHidden.toggle() }
+                        Button(samplePhotoPreview ? "Hide Sample Photos (S)" : "Preview Sample Photos (S)") { samplePhotoPreview.toggle() }
+                        Button(overlayHidden ? "Show Overlay (O)" : "Hide Overlay (O)") { overlayHidden.toggle() }
                         Divider()
-                        Button("Save Copy") { state.saveCurrentTemplate(asCopy: true) }
-                        Button("Save & Use in Capture") {
-                            state.saveCurrentTemplate(asCopy: false)
-                            state.activeTab = .capture
+                        Button("Save Copy (⇧⌘S)") { state.commitAndSaveCurrentTemplate(asCopy: true) }
+                        Button("Save & Use in Capture (⌥⌘S)") {
+                            state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
                         }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -612,8 +699,9 @@ struct FrameEditorView: View {
                     .studioMenuChrome(p)
                     .fixedSize()
 
-                    Button("Save") { state.saveCurrentTemplate(asCopy: false) }
+                    Button("Save") { state.commitAndSaveCurrentTemplate(asCopy: false) }
                         .studioButton(p, variant: .primary, compact: true)
+                        .help("Save Frame (⌘S)")
                         .fixedSize()
                 }
             }
@@ -624,7 +712,7 @@ struct FrameEditorView: View {
                 Image(systemName: "sidebar.right")
             }
             .studioButton(p, variant: .subtle, compact: true)
-            .help("Toggle Properties Inspector")
+            .help("Toggle Properties Inspector (⌥⌘\\)")
             .accessibilityLabel("Toggle Right Inspector")
         }
         .padding(.horizontal, 10)
@@ -901,12 +989,14 @@ struct FrameEditorView: View {
                     }
                     .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
+                    .help("Bring Forward (⌘])")
 
                     Button("Back") {
                         if let id = state.editor.selectedIDs.first { state.editor.moveLayer(id: id, delta: -1) }
                     }
                     .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
+                    .help("Send Backward (⌘[)")
 
                     Button {
                         state.editor.duplicateSelected()
@@ -927,7 +1017,7 @@ struct FrameEditorView: View {
                     }
                     .studioButton(p, variant: .destructive, compact: true)
                     .disabled(state.editor.selectedIDs.isEmpty)
-                    .help("Delete Layer")
+                    .help("Delete Layer (⌫)")
                     .accessibilityLabel("Delete layer")
                 }
 
@@ -1137,28 +1227,28 @@ struct FrameEditorView: View {
     private func floatingToolRail(_ p: StudioPalette) -> some View {
         AdaptiveGlassContainer(spacing: 6) {
             VStack(spacing: 2) {
-                glassToolButton("photo.badge.plus", label: "Add Photo Slot", active: false, p: p) {
+                glassToolButton("photo.badge.plus", label: "Add Photo Slot (P)", active: false, p: p) {
                     _ = state.editor.addPhotoLayer()
                     sidebarMode = .layers
                     toolTrigger += 1
                 }
-                glassToolButton("square.on.square", label: "Import PNG Overlay or Background", active: false, p: p) {
+                glassToolButton("square.on.square", label: "Import PNG Overlay or Background (⌘I)", active: false, p: p) {
                     importArtworkPanel()
                 }
-                glassToolButton("rectangle.3.group", label: "Auto-Place Photo Slots Behind Overlay", active: false, p: p) {
+                glassToolButton("rectangle.3.group", label: "Auto-Place Photo Slots Behind Overlay (⇧⌘P)", active: false, p: p) {
                     if let overlay = state.editor.document.layers.last(where: { $0.type == .image }) {
                         runAutoPlacePhotoSlots(forOverlayLayer: overlay)
                     } else {
                         importArtworkPanel()
                     }
                 }
-                glassToolButton("textformat", label: "Add Text Layer", active: false, p: p) {
+                glassToolButton("textformat", label: "Add Text Layer (T)", active: false, p: p) {
                     _ = state.editor.addTextLayer()
                     sidebarMode = .layers
                     toolTrigger += 1
                 }
                 Divider().frame(width: 16).padding(.vertical, 2)
-                glassToolButton("crop", label: "Crop & Pan Photo Inside Slot", active: cropMode, p: p) {
+                glassToolButton("crop", label: "Crop & Pan Photo Inside Slot (C)", active: cropMode, p: p) {
                     cropMode.toggle()
                     toolTrigger += 1
                 }
@@ -1216,15 +1306,15 @@ struct FrameEditorView: View {
 
     @ViewBuilder
     private func dockAidButtons(_ p: StudioPalette) -> some View {
-        glassToolButton("scope", label: "Smart Snap", active: snapEnabled, p: p) {
+        glassToolButton("scope", label: "Smart Snap (⌘')", active: snapEnabled, p: p) {
             snapEnabled.toggle()
             toolTrigger += 1
         }
-        glassToolButton("grid", label: "Pixel Grid", active: gridEnabled, p: p) {
+        glassToolButton("grid", label: "Pixel Grid (G)", active: gridEnabled, p: p) {
             gridEnabled.toggle()
             toolTrigger += 1
         }
-        glassToolButton("viewfinder", label: "Center & Print-Safe Guides", active: guidesEnabled, p: p) {
+        glassToolButton("viewfinder", label: "Center & Print-Safe Guides (⌘;)", active: guidesEnabled, p: p) {
             guidesEnabled.toggle()
             toolTrigger += 1
         }

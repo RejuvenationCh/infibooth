@@ -383,9 +383,18 @@ final class InfiBoothCoreTests: XCTestCase {
         engine.autoNumberPhotoSources()
         XCTAssertEqual(engine.document.layers.compactMap(\.source), [0, 1])
 
-        // Rename, copy/paste, reorder
+        // Rename, copy/paste, reorder, lock/visibility toggles + undo
         engine.renameLayer(id: p1.id, name: "Hero Slot")
         XCTAssertEqual(engine.document.layers.first(where: { $0.id == p1.id })?.name, "Hero Slot")
+        engine.selectedIDs = [p1.id]
+        engine.toggleLockSelected()
+        XCTAssertTrue(engine.document.layers.first(where: { $0.id == p1.id })?.locked == true)
+        engine.toggleVisibilitySelected()
+        XCTAssertTrue(engine.document.layers.first(where: { $0.id == p1.id })?.visible == false)
+        XCTAssertTrue(engine.undo())
+        XCTAssertTrue(engine.document.layers.first(where: { $0.id == p1.id })?.visible == true)
+        XCTAssertTrue(engine.undo())
+        XCTAssertTrue(engine.document.layers.first(where: { $0.id == p1.id })?.locked == false)
         let copied = engine.copySelectedLayers()
         engine.pasteLayers(copied)
         XCTAssertEqual(engine.document.layers.count, 3)

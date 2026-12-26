@@ -75,6 +75,20 @@ public enum CanvasBackdropStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum FrameEditorCommand: Sendable {
+    case newCustomFrame
+    case importArtwork
+    case autoPlaceFromOverlay
+    case toggleSamplePreview
+    case toggleOverlayVisibility
+    case toggleCropMode
+    case togglePixelGrid
+    case toggleGuides
+    case toggleSnap
+    case toggleLeftSidebar
+    case toggleRightInspector
+}
+
 @MainActor
 @Observable
 public final class StudioAppState {
@@ -202,6 +216,10 @@ public final class StudioAppState {
 
     public var editor: LayoutEditorEngine = LayoutEditorEngine()
     public var layerClipboard: [LayoutLayer] = []
+    public var frameCommandSeq: Int = 0
+    public var pendingFrameCommand: FrameEditorCommand?
+    public var editorToastSeq: Int = 0
+    public var editorToastMessage: String = ""
     public var sessions: [SessionSummary] = []
     public var selectedSessionID: String?
     public var sessionsEventFilterID: String?
@@ -885,6 +903,37 @@ public final class StudioAppState {
         return activeTemplateURL
     }
 
+    public func dispatchFrameCommand(_ command: FrameEditorCommand) {
+        guard hasEnteredEvent, activeTab == .frames else { return }
+        pendingFrameCommand = command
+        frameCommandSeq &+= 1
+    }
+
+    public func postEditorToast(_ message: String) {
+        editorToastMessage = message
+        editorToastSeq &+= 1
+    }
+
+    /// Commits any focused inspector input field before saving so Cmd+S never drops a pending edit.
+    public func commitAndSaveCurrentTemplate(asCopy: Bool = false, switchToCapture: Bool = false) {
+        if NSApp.keyWindow?.firstResponder is NSTextView {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            Task { @MainActor [weak self] in
+                await Task.yield()
+                guard let self else { return }
+                self.saveCurrentTemplate(asCopy: asCopy)
+                if switchToCapture {
+                    self.activeTab = .capture
+                }
+            }
+        } else {
+            saveCurrentTemplate(asCopy: asCopy)
+            if switchToCapture {
+                activeTab = .capture
+            }
+        }
+    }
+
     public func saveCurrentTemplate(asCopy: Bool = false) {
         let baseDir: URL
         let eventID = selectedEventID
@@ -927,7 +976,9 @@ public final class StudioAppState {
                     self.templates = updatedList
                 }
                 if eventID != nil { self.refreshEventStats() }
-                self.statusMessage = "Saved \(docSnapshot.name)"
+                let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
+                self.statusMessage = msg
+                self.postEditorToast(msg)
                 if self.activeTemplateURL == target {
                     self.refreshProofImageAsync()
                 }
@@ -935,7 +986,9 @@ public final class StudioAppState {
                 if self.activeTemplateURL == target {
                     self.editor.isDirty = true
                 }
-                self.statusMessage = "Save failed: \(error.localizedDescription)"
+                let msg = "Save failed: \(error.localizedDescription)"
+                self.statusMessage = msg
+                self.postEditorToast(msg)
             }
         }
     }

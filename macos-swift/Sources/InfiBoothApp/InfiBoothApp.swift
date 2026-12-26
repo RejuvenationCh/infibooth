@@ -50,11 +50,34 @@ struct InfiBoothMainApp: App {
                 }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
             }
+            CommandGroup(replacing: .newItem) {
+                Button("New Custom Frame…") {
+                    if state.hasEnteredEvent {
+                        state.activeTab = .frames
+                        state.dispatchFrameCommand(.newCustomFrame)
+                    }
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(!state.hasEnteredEvent)
+            }
             CommandGroup(replacing: .saveItem) {
-                Button("Save Layout") { state.saveCurrentTemplate(asCopy: false) }
-                    .keyboardShortcut("s", modifiers: .command)
-                Button("Save Layout Copy") { state.saveCurrentTemplate(asCopy: true) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Save Frame") {
+                    state.commitAndSaveCurrentTemplate(asCopy: false)
+                }
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(!state.hasEnteredEvent)
+
+                Button("Save Frame Copy") {
+                    state.commitAndSaveCurrentTemplate(asCopy: true)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!state.hasEnteredEvent)
+
+                Button("Save & Use in Capture") {
+                    state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(!state.hasEnteredEvent)
             }
             CommandGroup(after: .pasteboard) {
                 Divider()
@@ -108,14 +131,90 @@ struct InfiBoothMainApp: App {
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 Divider()
-                Button("Duplicate Selected Layer") { state.editor.duplicateSelected() }
-                    .keyboardShortcut("d", modifiers: .command)
+                Button("Duplicate Selected Layer") {
+                    if !isEditingText && state.hasEnteredEvent && state.activeTab == .frames {
+                        state.editor.duplicateSelected()
+                    }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(!(state.hasEnteredEvent && state.activeTab == .frames))
                 Button("Delete Selected Layer") {
                     if !isEditingText && state.hasEnteredEvent && state.activeTab == .frames {
                         state.editor.deleteSelected()
                     }
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!(state.hasEnteredEvent && state.activeTab == .frames))
+            }
+            CommandMenu("Frame") {
+                let inFrames = state.hasEnteredEvent && state.activeTab == .frames
+                Button("Import PNG Overlay or Background…") {
+                    state.dispatchFrameCommand(.importArtwork)
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!inFrames)
+
+                Button("Auto-Place Photo Slots from Overlay") {
+                    state.dispatchFrameCommand(.autoPlaceFromOverlay)
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!inFrames)
+
+                Divider()
+
+                Button("Bring Forward") {
+                    if !isEditingText, let id = state.editor.selectedIDs.first {
+                        state.editor.moveLayer(id: id, delta: 1)
+                    }
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!inFrames || state.editor.selectedIDs.isEmpty)
+
+                Button("Send Backward") {
+                    if !isEditingText, let id = state.editor.selectedIDs.first {
+                        state.editor.moveLayer(id: id, delta: -1)
+                    }
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!inFrames || state.editor.selectedIDs.isEmpty)
+
+                Button("Lock / Unlock Selected") {
+                    if !isEditingText { state.editor.toggleLockSelected() }
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(!inFrames || state.editor.selectedIDs.isEmpty)
+
+                Button("Show / Hide Selected") {
+                    if !isEditingText { state.editor.toggleVisibilitySelected() }
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(!inFrames || state.editor.selectedIDs.isEmpty)
+
+                Divider()
+
+                Button("Toggle Center & Safe Guides") {
+                    state.dispatchFrameCommand(.toggleGuides)
+                }
+                .keyboardShortcut(";", modifiers: .command)
+                .disabled(!inFrames)
+
+                Button("Toggle Smart Snap") {
+                    state.dispatchFrameCommand(.toggleSnap)
+                }
+                .keyboardShortcut("'", modifiers: .command)
+                .disabled(!inFrames)
+
+                Button("Toggle Left Sidebar") {
+                    state.dispatchFrameCommand(.toggleLeftSidebar)
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+                .disabled(!inFrames)
+
+                Button("Toggle Right Inspector") {
+                    state.dispatchFrameCommand(.toggleRightInspector)
+                }
+                .keyboardShortcut("\\", modifiers: [.command, .option])
+                .disabled(!inFrames)
             }
         }
     }
