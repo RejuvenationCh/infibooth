@@ -640,4 +640,49 @@ final class InfiBoothCoreTests: XCTestCase {
         let dryRun = await engine.captureDryRunTestShot()
         XCTAssertNil(dryRun)
     }
+
+    func testSessionAnimatedGIFPersistenceAndWatchlistSync() throws {
+        // Legacy event JSON without generate_gif defaults to true
+        let legacyJSON = #"{"countdown": 4, "between_shot_delay": 1}"#.data(using: .utf8)!
+        let decodedSettings = try JSONDecoder().decode(EventSettings.self, from: legacyJSON)
+        XCTAssertTrue(decodedSettings.generateGIF)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("infibooth-gif-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "GIF Event")
+        try store.saveEvent(ev)
+
+        let p1 = try makeTestPNG(width: 120, height: 80, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+        let p2 = try makeTestPNG(width: 120, height: 80, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.2, blue: 0.9, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        }
+        let gifBytes = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(from: [p1, p2], frameDelay: 0.5, maxPixelSize: 120))
+        let saved = try store.saveCompletedSession(event: ev, captureImages: [p1, p2], collageJPEG: p1, animatedGIF: gifBytes)
+        XCTAssertEqual(saved.gifURL?.lastPathComponent, "animated.gif")
+
+        let listed = store.listSessions(eventID: ev.id)
+        XCTAssertEqual(listed.first?.gifURL?.lastPathComponent, "animated.gif")
+
+        let scanner = SessionWatchlistScanner(paths: paths)
+        let pending = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false)
+        XCTAssertEqual(pending.count, 2)
+        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "collage.jpg" }))
+        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "animated.gif" }))
+
+        // Deduplicate once recorded in ledger
+        var ledger: [String: WatchlistLedgerEntry] = [:]
+        for item in pending {
+            let sz = Int64((try? Data(contentsOf: item.fileURL).count) ?? 0)
+            ledger[item.ledgerKey] = WatchlistLedgerEntry(key: item.ledgerKey, fileSize: sz, driveFileID: "id-\(item.uploadFilename)", shareURL: "https://example.com")
+        }
+        try scanner.saveLedger(ledger, forEventID: ev.id)
+        XCTAssertTrue(scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false).isEmpty)
+    }
 }

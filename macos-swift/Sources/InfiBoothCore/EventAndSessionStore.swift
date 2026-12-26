@@ -10,6 +10,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
     public var printCopies: Int
     public var publicGallery: Bool
     public var driveFolderURL: String?
+    public var generateGIF: Bool
 
     enum CodingKeys: String, CodingKey {
         case templates, countdown, filters
@@ -19,6 +20,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         case printCopies = "print_copies"
         case publicGallery = "public_gallery"
         case driveFolderURL = "drive_folder_url"
+        case generateGIF = "generate_gif"
     }
 
     public init(
@@ -30,7 +32,8 @@ public struct EventSettings: Codable, Equatable, Sendable {
         printEnabled: Bool = false,
         printCopies: Int = 1,
         publicGallery: Bool = false,
-        driveFolderURL: String? = nil
+        driveFolderURL: String? = nil,
+        generateGIF: Bool = true
     ) {
         self.templates = templates
         self.countdown = countdown
@@ -41,6 +44,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.printCopies = max(1, printCopies)
         self.publicGallery = publicGallery
         self.driveFolderURL = driveFolderURL
+        self.generateGIF = generateGIF
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +58,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.printCopies = max(1, try c.decodeIfPresent(Int.self, forKey: .printCopies) ?? 1)
         self.publicGallery = try c.decodeIfPresent(Bool.self, forKey: .publicGallery) ?? false
         self.driveFolderURL = try c.decodeIfPresent(String.self, forKey: .driveFolderURL)
+        self.generateGIF = try c.decodeIfPresent(Bool.self, forKey: .generateGIF) ?? true
     }
 }
 
@@ -126,12 +131,13 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
     public var directory: URL
     public var previewImageURL: URL?
     public var fullImageURL: URL?
+    public var gifURL: URL?
     public var shareURL: String?
 
     public init(
         id: String, eventID: String, eventName: String, createdAt: String,
         status: String, captureCount: Int, directory: URL,
-        previewImageURL: URL?, fullImageURL: URL? = nil, shareURL: String? = nil
+        previewImageURL: URL?, fullImageURL: URL? = nil, gifURL: URL? = nil, shareURL: String? = nil
     ) {
         self.id = id
         self.eventID = eventID
@@ -142,6 +148,7 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
         self.directory = directory
         self.previewImageURL = previewImageURL
         self.fullImageURL = fullImageURL ?? previewImageURL
+        self.gifURL = gifURL
         self.shareURL = shareURL
     }
 }
@@ -343,22 +350,25 @@ public struct EventAndSessionStore: Sendable {
                 ]
                 let preview = previewCandidates.first { fm.fileExists(atPath: $0.path) }
                 let full = fullCandidates.first { fm.fileExists(atPath: $0.path) }
+                let gifCandidate = outputsDir.appendingPathComponent("animated.gif")
+                let gif = fm.fileExists(atPath: gifCandidate.path) ? gifCandidate : nil
 
                 summaries.append(SessionSummary(
                     id: sid, eventID: event.id, eventName: event.name,
                     createdAt: created, status: status, captureCount: captures,
-                    directory: dir, previewImageURL: preview, fullImageURL: full, shareURL: shareURL
+                    directory: dir, previewImageURL: preview, fullImageURL: full, gifURL: gif, shareURL: shareURL
                 ))
             }
         }
         return Array(summaries.sorted { $0.createdAt > $1.createdAt }.prefix(limit))
     }
 
-    /// Saves a completed capture session (originals + rendered collage) atomically.
+    /// Saves a completed capture session (originals + rendered collage + optional animated GIF) atomically.
     public func saveCompletedSession(
         event: EventRecord,
         captureImages: [Data],
         collageJPEG: Data,
+        animatedGIF: Data? = nil,
         shareURL: String? = nil
     ) throws -> SessionSummary {
         let sid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
@@ -387,6 +397,15 @@ public struct EventAndSessionStore: Sendable {
                 previewURL = smallURL
             }
         }
+        var outputs: [[String: String]] = [["path": "outputs/collage.jpg", "kind": "collage"]]
+        var gifURL: URL?
+        if let gifData = animatedGIF, !gifData.isEmpty {
+            let targetGIF = outputsDir.appendingPathComponent("animated.gif")
+            if (try? gifData.write(to: targetGIF, options: .atomic)) != nil {
+                gifURL = targetGIF
+                outputs.append(["path": "outputs/animated.gif", "kind": "gif"])
+            }
+        }
 
         let now = ISO8601DateFormatter().string(from: Date())
         var record: [String: Any] = [
@@ -397,7 +416,7 @@ public struct EventAndSessionStore: Sendable {
             "status": "completed",
             "capture_count": captureImages.count,
             "captures": captureNames,
-            "outputs": [["path": "outputs/collage.jpg", "kind": "collage"]],
+            "outputs": outputs,
         ]
         if let url = shareURL { record["share_url"] = url }
         let jsonData = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
@@ -406,7 +425,7 @@ public struct EventAndSessionStore: Sendable {
         return SessionSummary(
             id: String(sid), eventID: event.id, eventName: event.name,
             createdAt: now, status: "completed", captureCount: captureImages.count,
-            directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, shareURL: shareURL
+            directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, gifURL: gifURL, shareURL: shareURL
         )
     }
 }

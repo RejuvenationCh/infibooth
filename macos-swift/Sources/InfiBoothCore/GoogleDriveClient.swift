@@ -393,7 +393,15 @@ public struct GoogleDriveClient: Sendable {
         accountID: String? = nil
     ) async throws -> GoogleDriveUploadResult {
         let accessToken = try await validAccessToken(for: accountID)
-        let mime = filename.lowercased().hasSuffix(".png") ? "image/png" : "image/jpeg"
+        let lower = filename.lowercased()
+        let mime: String
+        if lower.hasSuffix(".png") {
+            mime = "image/png"
+        } else if lower.hasSuffix(".gif") {
+            mime = "image/gif"
+        } else {
+            mime = "image/jpeg"
+        }
 
         let boundary = "infibooth-\(UUID().uuidString)"
         var metadata: [String: Any] = ["name": filename, "mimeType": mime]

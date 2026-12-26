@@ -77,7 +77,7 @@ public struct SessionWatchlistScanner: Sendable {
             if let files = try? fm.contentsOfDirectory(at: customDir, includingPropertiesForKeys: [.fileSizeKey]) {
                 for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                     let ext = file.pathExtension.lowercased()
-                    guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
+                    guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" else { continue }
                     let key = "custom/\(file.lastPathComponent)"
                     if isAlreadyUploaded(key: key, fileURL: file, ledger: ledger) { continue }
                     results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false))
@@ -110,7 +110,7 @@ public struct SessionWatchlistScanner: Sendable {
             let sid = dir.lastPathComponent
             if sid.hasPrefix(".") { continue }
 
-            // Final framed collage
+            // Final framed collage + optional animated GIF
             let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
             let finalFile = ["collage.jpg", "collage.png"].map { outputsDir.appendingPathComponent($0) }
                 .first { fm.fileExists(atPath: $0.path) }
@@ -119,6 +119,14 @@ public struct SessionWatchlistScanner: Sendable {
                 if !isAlreadyUploaded(key: key, fileURL: finalFile, ledger: ledger) {
                     let outName = "session_\(sid.prefix(8))_\(finalFile.lastPathComponent)"
                     results.append(WatchlistCandidate(ledgerKey: key, fileURL: finalFile, uploadFilename: outName, isRawOriginal: false))
+                }
+            }
+            let gifFile = outputsDir.appendingPathComponent("animated.gif")
+            if fm.fileExists(atPath: gifFile.path) {
+                let key = "\(sid)/outputs/animated.gif"
+                if !isAlreadyUploaded(key: key, fileURL: gifFile, ledger: ledger) {
+                    let outName = "session_\(sid.prefix(8))_animated.gif"
+                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: gifFile, uploadFilename: outName, isRawOriginal: false))
                 }
             }
 
