@@ -7,19 +7,21 @@ import UniformTypeIdentifiers
 public enum PhotoFilterPreset: String, CaseIterable, Identifiable, Sendable {
     case none = "none"
     case bw = "bw"
-    case warmFilm = "warm_film"
-    case studioCrisp = "studio_crisp"
     case softGlam = "soft_glam"
+    case warmFilm = "warm_film"
+    case crispFlash = "crisp_flash"
+    case studioCrisp = "studio_crisp"
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
         case .none: return "Original"
-        case .bw: return "B&W"
-        case .warmFilm: return "Warm Film"
-        case .studioCrisp: return "Studio Crisp"
-        case .softGlam: return "Soft Glam"
+        case .bw: return "Glam B&W"
+        case .softGlam: return "Soft Glow"
+        case .warmFilm: return "Warm 35mm"
+        case .crispFlash: return "Crisp Flash"
+        case .studioCrisp: return "Studio Pop"
         }
     }
 }
@@ -119,9 +121,26 @@ public enum PhotoProcessor {
         return encoded
     }
 
+    /// Generates small visual preview swatches for all filter presets from a single captured photo.
+    public static func generateFilterSwatches(
+        from data: Data,
+        maxPixelSize: Int = 180
+    ) -> [PhotoFilterPreset: CGImage] {
+        guard let base = decodeOrientedCGImage(from: data, maxPixelSize: max(64, maxPixelSize)) else {
+            return [:]
+        }
+        var results: [PhotoFilterPreset: CGImage] = [:]
+        results.reserveCapacity(PhotoFilterPreset.allCases.count)
+        for preset in PhotoFilterPreset.allCases {
+            results[preset] = process(cgImage: base, mirror: false, filter: preset)
+        }
+        return results
+    }
+
     /// Generates an infinite-loop animated GIF from 2+ captured JPEG frames using native ImageIO.
     public static func exportAnimatedGIF(
         from jpegs: [Data],
+        filters: [PhotoFilterPreset] = [],
         frameDelay: Double = 0.65,
         maxPixelSize: Int = 900
     ) -> Data? {
@@ -130,16 +149,11 @@ public enum PhotoProcessor {
         var decoded: [CGImage] = []
         decoded.reserveCapacity(jpegs.count)
 
-        for data in jpegs {
-            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
-            let opts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: limit,
-            ]
-            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
-                decoded.append(cg)
-            }
+        for (idx, data) in jpegs.enumerated() {
+            guard let base = decodeOrientedCGImage(from: data, maxPixelSize: limit) else { continue }
+            let preset = idx < filters.count ? filters[idx] : .none
+            let filtered = process(cgImage: base, mirror: false, filter: preset)
+            decoded.append(filtered)
         }
         guard decoded.count >= 2 else { return nil }
 
@@ -200,15 +214,30 @@ public enum PhotoProcessor {
             return img
         case .bw:
             let mono = applyFilter("CIPhotoEffectMono", to: img) ?? img
-            return applyColorControls(to: mono, contrast: 1.08, saturation: 0.0, brightness: 0.01)
-        case .warmFilm:
-            return applyFilter("CIPhotoEffectTransfer", to: img) ?? img
-        case .studioCrisp:
-            return applyColorControls(to: img, contrast: 1.08, saturation: 1.08, brightness: 0.015)
+            return applyColorControls(to: mono, contrast: 1.14, saturation: 0.0, brightness: 0.03)
         case .softGlam:
-            let styled = applyFilter("CIPhotoEffectInstant", to: img) ?? img
-            return blend(overlay: styled, over: img, alpha: 0.42)
+            let bloomed = applyBloom(to: img, radius: 8.0, intensity: 0.28)
+            let warm = applyFilter("CIPhotoEffectInstant", to: bloomed) ?? bloomed
+            let blended = blend(overlay: warm, over: bloomed, alpha: 0.32)
+            return applyColorControls(to: blended, contrast: 1.03, saturation: 0.96, brightness: 0.02)
+        case .warmFilm:
+            let styled = applyFilter("CIPhotoEffectTransfer", to: img) ?? img
+            return blend(overlay: styled, over: img, alpha: 0.78)
+        case .crispFlash:
+            let styled = applyFilter("CIPhotoEffectChrome", to: img) ?? img
+            let blended = blend(overlay: styled, over: img, alpha: 0.55)
+            return applyColorControls(to: blended, contrast: 1.10, saturation: 0.94, brightness: 0.01)
+        case .studioCrisp:
+            return applyColorControls(to: img, contrast: 1.08, saturation: 1.12, brightness: 0.015)
         }
+    }
+
+    private static func applyBloom(to image: CIImage, radius: Double, intensity: Double) -> CIImage {
+        guard let filter = CIFilter(name: "CIBloom") else { return image }
+        filter.setValue(image, forKey: kCIInputImageKey)
+        filter.setValue(radius, forKey: kCIInputRadiusKey)
+        filter.setValue(intensity, forKey: kCIInputIntensityKey)
+        return filter.outputImage?.cropped(to: image.extent) ?? image
     }
 
     private static func applyFilter(_ name: String, to image: CIImage) -> CIImage? {

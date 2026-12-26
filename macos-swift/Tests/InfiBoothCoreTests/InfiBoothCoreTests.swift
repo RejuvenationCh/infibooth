@@ -760,4 +760,79 @@ final class InfiBoothCoreTests: XCTestCase {
         let shot = await cam.captureStillJPEGAsync()
         XCTAssertNil(shot)
     }
+
+    func testPerPhotoFiltersVisualSwatchesAndNonDestructiveRendering() throws {
+        // 6 curated presets including .crispFlash
+        XCTAssertEqual(PhotoFilterPreset.allCases.count, 6)
+        XCTAssertTrue(PhotoFilterPreset.allCases.contains(.crispFlash))
+
+        let colorPNG = try makeTestPNG(width: 240, height: 160, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.92, green: 0.12, blue: 0.12, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 160))
+            ctx.setFillColor(CGColor(srgbRed: 0.12, green: 0.20, blue: 0.90, alpha: 1.0))
+            ctx.fill(CGRect(x: 120, y: 0, width: 120, height: 160))
+        }
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(colorPNG as CFData, nil))
+        let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let colorJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: cg, quality: 0.95))
+
+        // Visual swatch generator produces all 6 presets <= 160px, with .bw grayscale and .none colored
+        let swatches = PhotoProcessor.generateFilterSwatches(from: colorJPEG, maxPixelSize: 160)
+        XCTAssertEqual(swatches.count, 6)
+        let origSwatch = try XCTUnwrap(swatches[.none])
+        let bwSwatch = try XCTUnwrap(swatches[.bw])
+        XCTAssertLessThanOrEqual(max(origSwatch.width, origSwatch.height), 160)
+        let origPx = try XCTUnwrap(NSBitmapImageRep(cgImage: origSwatch).colorAt(x: 15, y: 40)?.usingColorSpace(.sRGB))
+        let bwPx = try XCTUnwrap(NSBitmapImageRep(cgImage: bwSwatch).colorAt(x: 15, y: 40)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(origPx.redComponent - origPx.blueComponent, 0.5)
+        XCTAssertLessThan(abs(bwPx.redComponent - bwPx.blueComponent), 0.05)
+
+        // Per-photo CollageRenderer: Slot 0 Original (red), Slot 1 Glam B&W (grayscale), tolerates shorter array
+        let twoSlotDoc = LayoutDocument(
+            page: LayoutPage(width: 200, height: 200),
+            layers: [
+                LayoutLayer(type: .photo, name: "P1", x: 0, y: 0, width: 200, height: 100, source: 0),
+                LayoutLayer(type: .photo, name: "P2", x: 0, y: 100, width: 200, height: 100, source: 1),
+            ]
+        )
+        let rendered = try XCTUnwrap(CollageRenderer.renderCGImage(
+            document: twoSlotDoc,
+            photoJPEGs: [colorJPEG, colorJPEG],
+            photoFilters: [.none, .bw],
+            scale: 1.0
+        ))
+        let rep = NSBitmapImageRep(cgImage: rendered)
+        let slot0Px = try XCTUnwrap(rep.colorAt(x: 20, y: 40)?.usingColorSpace(.sRGB))
+        let slot1Px = try XCTUnwrap(rep.colorAt(x: 20, y: 140)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(slot0Px.redComponent, 0.7)
+        XCTAssertLessThan(slot0Px.blueComponent, 0.3)
+        XCTAssertLessThan(abs(slot1Px.redComponent - slot1Px.greenComponent), 0.05)
+        XCTAssertLessThan(abs(slot1Px.greenComponent - slot1Px.blueComponent), 0.05)
+
+        // Shorter filter array safely defaults remaining slots to .none
+        let fallbackRender = try XCTUnwrap(CollageRenderer.renderCGImage(
+            document: twoSlotDoc,
+            photoJPEGs: [colorJPEG, colorJPEG],
+            photoFilters: [.bw],
+            scale: 1.0
+        ))
+        let fbSlot1 = try XCTUnwrap(NSBitmapImageRep(cgImage: fallbackRender).colorAt(x: 20, y: 140)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(fbSlot1.redComponent, 0.7)
+
+        // Per-photo animated GIF: Frame 0 color, Frame 1 grayscale
+        let gifData = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(
+            from: [colorJPEG, colorJPEG],
+            filters: [.none, .bw],
+            frameDelay: 0.5,
+            maxPixelSize: 160
+        ))
+        let gifSrc = try XCTUnwrap(CGImageSourceCreateWithData(gifData as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gifSrc), 2)
+        let f0 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gifSrc, 0, nil))
+        let f1 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gifSrc, 1, nil))
+        let f0Px = try XCTUnwrap(NSBitmapImageRep(cgImage: f0).colorAt(x: 15, y: 40)?.usingColorSpace(.sRGB))
+        let f1Px = try XCTUnwrap(NSBitmapImageRep(cgImage: f1).colorAt(x: 15, y: 40)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(f0Px.redComponent - f0Px.blueComponent, 0.5)
+        XCTAssertLessThan(abs(f1Px.redComponent - f1Px.blueComponent), 0.05)
+    }
 }

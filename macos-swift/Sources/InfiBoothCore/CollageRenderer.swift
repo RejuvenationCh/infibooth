@@ -27,14 +27,17 @@ public enum CollageRenderer {
         return NSImage(cgImage: outCG, size: NSSize(width: outCG.width, height: outCG.height))
     }
 
-    /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers.
+    /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers with optional per-photo filters.
     public static func renderCGImage(
         document: LayoutDocument,
         photoJPEGs: [Data],
+        photoFilters: [PhotoFilterPreset] = [],
         scale: CGFloat = 1.0
     ) -> CGImage? {
-        let cgs: [CGImage?] = photoJPEGs.map { data in
-            PhotoProcessor.decodeOrientedCGImage(from: data)
+        let cgs: [CGImage?] = photoJPEGs.enumerated().map { idx, data in
+            guard let oriented = PhotoProcessor.decodeOrientedCGImage(from: data) else { return nil }
+            let filter = idx < photoFilters.count ? photoFilters[idx] : .none
+            return PhotoProcessor.process(cgImage: oriented, mirror: false, filter: filter)
         }
         return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
     }

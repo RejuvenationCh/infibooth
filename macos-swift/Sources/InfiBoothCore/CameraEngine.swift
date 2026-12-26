@@ -369,12 +369,14 @@ public final class CameraEngine: NSObject {
 
     /// Asynchronous full-resolution still capture: triggers real USB DSLR shutter via `gphoto2 --capture-image-and-download`
     /// when tethered, or encodes the live AVFoundation frame off-main when using a webcam/capture card.
-    public func captureStillJPEGAsync() async -> Data? {
+    /// Pass `bakeFilter: false` to keep clean mirrored color for non-destructive post-capture per-photo filter review.
+    public func captureStillJPEGAsync(bakeFilter: Bool = true) async -> Data? {
         if status.backend == .webcam {
             let snap = previewGate.snapshotRawCGAndConfig()
             if let rawCG = snap.cg {
+                let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
                 return await Self.runOnProcessQueue {
-                    let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: snap.filter)
+                    let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: effectiveFilter)
                     return CollageRenderer.jpegData(from: processed, quality: 0.94)
                 }
             }
@@ -396,16 +398,20 @@ public final class CameraEngine: NSObject {
         await pendingPreview?.value
 
         let cfg = previewGate.renderConfig()
+        let effectiveFilter: PhotoFilterPreset = bakeFilter ? cfg.filter : .none
         let captured: (Data, CGImage?, CGSize)? = await Self.runOnProcessQueue {
             guard let rawData = Self.captureGPhotoStill(binary: bin) else { return nil }
             let processed = PhotoProcessor.processJPEGData(
                 rawData,
                 mirror: cfg.mirror,
-                filter: cfg.filter,
+                filter: effectiveFilter,
                 quality: 0.94
             )
             let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
-            let previewCG = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
+            let basePreview = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
+            let previewCG = basePreview.map {
+                bakeFilter ? $0 : PhotoProcessor.process(cgImage: $0, mirror: false, filter: cfg.filter)
+            }
             let sensorSize = CGSize(
                 width: dims.width > 0 ? dims.width : (previewCG?.width ?? 0),
                 height: dims.height > 0 ? dims.height : (previewCG?.height ?? 0)
