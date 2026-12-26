@@ -113,6 +113,9 @@ public final class StudioAppState {
             if activeTab != .capture && isCapturingSequence {
                 cancelActiveCountdown()
             }
+            if activeTab != .camera && dryRunPreviewImage != nil {
+                clearDryRunPreview()
+            }
         }
     }
     public var themeID: StudioThemeID
@@ -194,6 +197,7 @@ public final class StudioAppState {
                 if isCapturingSequence {
                     cancelActiveCountdown()
                 }
+                selectedRetakeSlotIndex = nil
                 flushPendingEventDriveSave()
                 sessionsEventFilterID = selectedEventID
                 hydrateDriveFolderForSelectedEvent()
@@ -315,11 +319,17 @@ public final class StudioAppState {
     // Capture session state
     public var capturedPhotos: [NSImage] = []
     @ObservationIgnored public var capturedRawJPEGs: [Data] = []
+    public var selectedRetakeSlotIndex: Int?
     public var countdownValue: Int?
     public var isCapturingSequence: Bool = false
     public var captureModeAutomatic: Bool = true
     public var lastProofImage: NSImage?
     public var proofImage: NSImage?
+
+    // Camera dry-run state (never written to sessions/ or uploaded)
+    public var isRunningDryRun: Bool = false
+    public var dryRunPreviewImage: NSImage?
+    public var dryRunMetadataText: String = ""
 
     // Private async task bookkeeping
     @ObservationIgnored private var watchlistTimerTask: Task<Void, Never>?
@@ -329,6 +339,7 @@ public final class StudioAppState {
     @ObservationIgnored private var pendingEventDriveSave: EventRecord?
     @ObservationIgnored private var proofRenderTask: Task<Void, Never>?
     @ObservationIgnored private var captureTask: Task<Void, Never>?
+    @ObservationIgnored private var dryRunTask: Task<Void, Never>?
     @ObservationIgnored private var templateLoadTask: Task<Void, Never>?
     @ObservationIgnored private var activeTemplateLoadTask: Task<Void, Never>?
     @ObservationIgnored private var libraryLoadTask: Task<Void, Never>?
@@ -384,6 +395,13 @@ public final class StudioAppState {
         self.cameraBackend = CameraBackendMode(rawValue: savedBackend) ?? .auto
         let savedRes = prefs.readValue(section: "Camera", key: "RESOLUTION", default: "photo").lowercased()
         self.camera.setResolutionPreset(CameraResolutionPreset(rawValue: savedRes) ?? .maxPhoto)
+        let savedDeviceID = prefs.readValue(section: "Camera", key: "DEVICE_ID", default: "")
+        self.camera.selectedVideoDeviceID = savedDeviceID
+        let savedMirror = prefs.readValue(section: "Camera", key: "MIRROR_PHOTOS", default: "false").lowercased() == "true"
+        self.camera.setMirrorPhotos(savedMirror)
+        let savedFilter = prefs.readValue(section: "Camera", key: "PHOTO_FILTER", default: "none").lowercased()
+        self.camera.setActiveFilter(PhotoFilterPreset(rawValue: savedFilter) ?? .none)
+        _ = self.camera.refreshVideoDevices()
 
         // Start paused on Event Launcher until user opens Capture or Camera tab
         self.camera.setPreviewActive(false)
@@ -883,6 +901,7 @@ public final class StudioAppState {
                   let doc else { return }
             self.editor = LayoutEditorEngine(document: doc)
             self.activeTemplateURL = targetURL
+            self.selectedRetakeSlotIndex = nil
             self.lastProofImage = nil
             self.statusMessage = "Loaded \(doc.name)"
             self.refreshProofImageAsync()
@@ -1050,6 +1069,7 @@ public final class StudioAppState {
     }
 
     public func setCameraBackend(_ mode: CameraBackendMode) {
+        clearDryRunPreview()
         cameraBackend = mode
         schedulePrefWrite(section: "Camera", key: "BACKEND", value: mode.rawValue)
         camera.connect(backend: mode)
@@ -1058,6 +1078,68 @@ public final class StudioAppState {
     public func setCameraResolutionPreset(_ preset: CameraResolutionPreset) {
         camera.setResolutionPreset(preset)
         schedulePrefWrite(section: "Camera", key: "RESOLUTION", value: preset.rawValue)
+    }
+
+    public func setSelectedCameraDeviceID(_ deviceID: String) {
+        clearDryRunPreview()
+        camera.setSelectedVideoDeviceID(deviceID)
+        schedulePrefWrite(section: "Camera", key: "DEVICE_ID", value: deviceID)
+    }
+
+    public func setMirrorPhotos(_ enabled: Bool) {
+        camera.setMirrorPhotos(enabled)
+        schedulePrefWrite(section: "Camera", key: "MIRROR_PHOTOS", value: enabled ? "true" : "false")
+    }
+
+    public func setPhotoFilter(_ filter: PhotoFilterPreset) {
+        camera.setActiveFilter(filter)
+        schedulePrefWrite(section: "Camera", key: "PHOTO_FILTER", value: filter.rawValue)
+    }
+
+    public func refreshVideoDevices() {
+        _ = camera.refreshVideoDevices()
+    }
+
+    public func clearDryRunPreview() {
+        dryRunTask?.cancel()
+        dryRunTask = nil
+        isRunningDryRun = false
+        dryRunPreviewImage = nil
+        dryRunMetadataText = ""
+    }
+
+    public func runCameraDryRunTestShot() {
+        guard !isRunningDryRun, !isCapturingSequence, camera.status.available else { return }
+        dryRunTask?.cancel()
+        isRunningDryRun = true
+        dryRunMetadataText = "Capturing test shot…"
+        dryRunTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isRunningDryRun = false }
+            guard let shot = await self.camera.captureDryRunTestShot(), !Task.isCancelled else {
+                if !Task.isCancelled {
+                    self.dryRunMetadataText = "Test shot failed. Check camera connection."
+                }
+                return
+            }
+            let cg: CGImage? = await Task.detached(priority: .userInitiated) {
+                guard let src = CGImageSourceCreateWithData(shot.imageData as CFData, nil) else { return nil }
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1600,
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            }.value
+            guard !Task.isCancelled else { return }
+            let preview = cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+                ?? NSImage(data: shot.imageData)
+            self.dryRunPreviewImage = preview
+            let dims = (shot.pixelWidth > 0 && shot.pixelHeight > 0)
+                ? "\(shot.pixelWidth) × \(shot.pixelHeight) px · "
+                : ""
+            self.dryRunMetadataText = "\(dims)\(String(format: "%.2fs", shot.durationSeconds)) · Dry Run (not saved)"
+        }
     }
 
     public func refreshSessions() {
@@ -1129,16 +1211,27 @@ public final class StudioAppState {
         }
     }
 
+    public func toggleRetakeSlot(_ index: Int) {
+        guard !isCapturingSequence, index >= 0, index < capturedPhotos.count, index < capturedRawJPEGs.count else {
+            return
+        }
+        selectedRetakeSlotIndex = (selectedRetakeSlotIndex == index) ? nil : index
+    }
+
     public func retakeLastPhoto() {
         guard !isCapturingSequence, countdownValue == nil, !capturedPhotos.isEmpty else { return }
         capturedPhotos.removeLast()
         if !capturedRawJPEGs.isEmpty { capturedRawJPEGs.removeLast() }
+        if let sel = selectedRetakeSlotIndex, sel >= capturedPhotos.count {
+            selectedRetakeSlotIndex = nil
+        }
         lastProofImage = nil
         refreshProofImageAsync()
     }
 
     public func clearCaptureSession() {
         cancelActiveCountdown()
+        selectedRetakeSlotIndex = nil
         capturedPhotos.removeAll()
         capturedRawJPEGs.removeAll()
         lastProofImage = nil
@@ -1153,13 +1246,28 @@ public final class StudioAppState {
     }
 
     public func startCaptureSequence() {
-        guard !isCapturingSequence, countdownValue == nil else { return }
+        guard !isCapturingSequence, countdownValue == nil, !isRunningDryRun else { return }
         let needed = max(1, editor.document.captureCount)
         let activeEv = events.first(where: { $0.id == selectedEventID })
         let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
         let betweenDelay = max(0, activeEv?.settings.betweenShotDelay ?? 1)
         let docSnapshot = editor.document
         let storeCopy = store
+
+        // If the operator tapped a specific slot thumbnail, retake ONLY that slot.
+        let retakeSlot: Int? = {
+            guard let sel = selectedRetakeSlotIndex,
+                  sel >= 0,
+                  sel < capturedPhotos.count,
+                  sel < capturedRawJPEGs.count,
+                  sel < needed else {
+                return nil
+            }
+            return sel
+        }()
+        if retakeSlot == nil {
+            selectedRetakeSlotIndex = nil
+        }
 
         captureTask?.cancel()
         isCapturingSequence = true
@@ -1170,21 +1278,27 @@ public final class StudioAppState {
                 self.isCapturingSequence = false
             }
 
-            let startIndex = self.capturedPhotos.count < needed ? self.capturedPhotos.count : 0
-            if startIndex == 0 && !self.capturedPhotos.isEmpty {
-                self.capturedPhotos.removeAll()
-                self.capturedRawJPEGs.removeAll()
+            let targetSlots: [Int]
+            if let slot = retakeSlot {
+                targetSlots = [slot]
+            } else {
+                let startIndex = self.capturedPhotos.count < needed ? self.capturedPhotos.count : 0
+                if startIndex == 0 && !self.capturedPhotos.isEmpty {
+                    self.capturedPhotos.removeAll()
+                    self.capturedRawJPEGs.removeAll()
+                }
+                targetSlots = Array(startIndex..<needed)
             }
 
-            for take in startIndex..<needed {
+            for (offset, take) in targetSlots.enumerated() {
                 if Task.isCancelled { return }
-                if take > startIndex && betweenDelay > 0 {
+                if offset > 0 && betweenDelay > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(betweenDelay) * 1_000_000_000)
                 }
                 for sec in stride(from: countdownSeconds, through: 1, by: -1) {
                     if Task.isCancelled { return }
                     self.countdownValue = sec
-                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
                 if Task.isCancelled { return }
                 self.countdownValue = nil
@@ -1204,7 +1318,7 @@ public final class StudioAppState {
                     let img = decodedThumb.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
                         ?? NSImage(data: jpeg)
                     if let img {
-                        if take < self.capturedPhotos.count {
+                        if take < self.capturedPhotos.count && take < self.capturedRawJPEGs.count {
                             self.capturedPhotos[take] = img
                             self.capturedRawJPEGs[take] = jpeg
                         } else {
@@ -1225,22 +1339,34 @@ public final class StudioAppState {
                     self.lastProofImage = proofNS
                     self.proofImage = proofNS
                 }
+                if retakeSlot != nil {
+                    self.selectedRetakeSlotIndex = nil
+                    break
+                }
                 if !self.captureModeAutomatic { break }
             }
 
             if Task.isCancelled { return }
             if self.capturedRawJPEGs.count >= needed, let ev = activeEv {
-                let rawDatas = self.capturedRawJPEGs
+                let rawDatas = Array(self.capturedRawJPEGs.prefix(needed))
+                let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
                 let saved: SessionSummary? = await Task.detached(priority: .userInitiated) {
                     guard let finalCG = CollageRenderer.renderCGImage(document: docSnapshot, photoJPEGs: rawDatas, scale: 1.0),
                           let collageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
                         return nil
                     }
-                    return try? storeCopy.saveCompletedSession(event: ev, captureImages: rawDatas, collageJPEG: collageData)
+                    let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas) : nil
+                    return try? storeCopy.saveCompletedSession(
+                        event: ev,
+                        captureImages: rawDatas,
+                        collageJPEG: collageData,
+                        animatedGIF: gifData
+                    )
                 }.value
 
                 if !Task.isCancelled, let saved {
-                    self.statusMessage = "Saved session \(saved.id.prefix(8).uppercased())"
+                    let suffix = saved.gifURL != nil ? " + GIF" : ""
+                    self.statusMessage = "Saved session \(saved.id.prefix(8).uppercased())\(suffix)"
                     self.refreshEventStats()
                     self.refreshSessionsAsync()
                     if self.driveAutoUpload {
