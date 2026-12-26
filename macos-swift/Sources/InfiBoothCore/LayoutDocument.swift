@@ -73,6 +73,7 @@ public struct LayoutLayer: Codable, Equatable, Identifiable, Sendable {
     public var opacity: Double
     public var visible: Bool
     public var locked: Bool
+    public var lockAspectRatio: Bool?
 
     // Photo layer properties
     public var source: Int?
@@ -94,6 +95,7 @@ public struct LayoutLayer: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, type, name, x, y, width, height, rotation, opacity, visible, locked
+        case lockAspectRatio = "lock_aspect_ratio"
         case source, crop, asset, fit
         case text, font, color, align, bold, italic
         case fontSize = "font_size"
@@ -107,6 +109,7 @@ public struct LayoutLayer: Codable, Equatable, Identifiable, Sendable {
         x: Double, y: Double, width: Double, height: Double,
         rotation: Double = 0, opacity: Double = 1.0,
         visible: Bool = true, locked: Bool = false,
+        lockAspectRatio: Bool? = nil,
         source: Int? = nil, crop: LayoutCrop? = nil,
         asset: String? = nil, fit: String? = nil,
         text: String? = nil, font: String? = nil, fontSize: Double? = nil,
@@ -124,6 +127,7 @@ public struct LayoutLayer: Codable, Equatable, Identifiable, Sendable {
         self.opacity = min(1.0, max(0.0, opacity))
         self.visible = visible
         self.locked = locked
+        self.lockAspectRatio = lockAspectRatio
         self.source = source
         self.crop = crop
         self.asset = asset
@@ -216,6 +220,52 @@ public enum AlignEdge: String, Sendable {
 
 public enum DistributeAxis: String, Sendable {
     case horizontal, vertical
+}
+
+public enum PhotoAspectPreset: String, CaseIterable, Identifiable, Sendable {
+    case dslr3x2 = "3:2"
+    case wide16x9 = "16:9"
+    case classic4x3 = "4:3"
+    case portrait4x5 = "4:5"
+    case vertical2x3 = "2:3"
+    case square1x1 = "1:1"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .dslr3x2: return "3:2 DSLR"
+        case .wide16x9: return "16:9 Wide"
+        case .classic4x3: return "4:3 Classic"
+        case .portrait4x5: return "4:5 Portrait"
+        case .vertical2x3: return "2:3 Vertical"
+        case .square1x1: return "1:1 Square"
+        }
+    }
+
+    public var ratio: Double {
+        switch self {
+        case .dslr3x2: return 3.0 / 2.0
+        case .wide16x9: return 16.0 / 9.0
+        case .classic4x3: return 4.0 / 3.0
+        case .portrait4x5: return 4.0 / 5.0
+        case .vertical2x3: return 2.0 / 3.0
+        case .square1x1: return 1.0
+        }
+    }
+
+    public static let pixelSizePresets: [(label: String, width: Double, height: Double)] = [
+        ("600 x 400 (3:2)", 600, 400),
+        ("860 x 486 (16:9)", 860, 486),
+        ("1080 x 720 (3:2)", 1080, 720),
+        ("1200 x 800 (3:2)", 1200, 800),
+    ]
+
+    public static func dimensions(for preset: PhotoAspectPreset, fittingWidth: Double) -> (width: Double, height: Double) {
+        let w = max(24.0, fittingWidth)
+        let h = max(24.0, (w / preset.ratio).rounded())
+        return (w.rounded(), h)
+    }
 }
 
 /// Pure, undoable Frame Editor engine (single-layer aligns to canvas, multi-layer aligns to selection).
@@ -581,5 +631,205 @@ public struct LayoutEditorEngine: Sendable {
         pushUndo()
         let item = document.layers.remove(at: idx)
         document.layers.insert(item, at: target)
+    }
+
+    public mutating func reorderLayer(id: String, toIndex targetIndex: Int) {
+        guard let idx = document.layers.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = max(0, min(document.layers.count - 1, targetIndex))
+        guard clamped != idx else { return }
+        pushUndo()
+        let item = document.layers.remove(at: idx)
+        document.layers.insert(item, at: clamped)
+    }
+
+    public mutating func toggleSelection(id: String, additive: Bool) {
+        guard document.layers.contains(where: { $0.id == id }) else { return }
+        if additive {
+            if let existing = selectedIDs.firstIndex(of: id) {
+                selectedIDs.remove(at: existing)
+            } else {
+                selectedIDs.append(id)
+            }
+        } else {
+            selectedIDs = [id]
+        }
+    }
+
+    public mutating func selectAll() {
+        selectedIDs = document.layers.map(\.id)
+    }
+
+    public mutating func applyAspectPreset(_ preset: PhotoAspectPreset, to id: String, lockAspect: Bool = true) {
+        applySensorAspect(width: preset.ratio, height: 1.0, to: id, lockAspect: lockAspect)
+    }
+
+    public mutating func applySensorAspect(width sensorW: Double, height sensorH: Double, to id: String, lockAspect: Bool = true) {
+        guard sensorW > 0, sensorH > 0,
+              let idx = document.layers.firstIndex(where: { $0.id == id }),
+              !document.layers[idx].locked else { return }
+        pushUndo()
+        let ratio = sensorW / sensorH
+        let layer = document.layers[idx]
+        let cx = layer.x + layer.width * 0.5
+        let cy = layer.y + layer.height * 0.5
+        var nw = max(24.0, layer.width)
+        var nh = max(24.0, (nw / ratio).rounded())
+        let maxH = Double(document.page.height)
+        if nh > maxH {
+            nh = maxH
+            nw = max(24.0, (nh * ratio).rounded())
+        }
+        document.layers[idx].width = nw
+        document.layers[idx].height = nh
+        document.layers[idx].x = (cx - nw * 0.5).rounded()
+        document.layers[idx].y = (cy - nh * 0.5).rounded()
+        document.layers[idx].lockAspectRatio = lockAspect
+    }
+
+    public mutating func resizeLayer(id: String, newWidth: Double?, newHeight: Double?, recordUndo: Bool = true) {
+        guard let idx = document.layers.firstIndex(where: { $0.id == id }),
+              !document.layers[idx].locked else { return }
+        let current = document.layers[idx]
+        let locked = current.lockAspectRatio == true
+        let ratio = max(0.05, current.width / max(1.0, current.height))
+
+        var w = current.width
+        var h = current.height
+        if let nw = newWidth, let nh = newHeight {
+            w = max(24.0, nw)
+            h = max(24.0, nh)
+        } else if let nw = newWidth {
+            w = max(24.0, nw)
+            if locked { h = max(24.0, (w / ratio).rounded()) }
+        } else if let nh = newHeight {
+            h = max(24.0, nh)
+            if locked { w = max(24.0, (h * ratio).rounded()) }
+        } else {
+            return
+        }
+        guard abs(w - current.width) > 0.01 || abs(h - current.height) > 0.01 else { return }
+        if recordUndo { pushUndo() } else { isDirty = true }
+        document.layers[idx].width = w
+        document.layers[idx].height = h
+    }
+
+    public mutating func setPhotoCrop(
+        id: String,
+        x: Double? = nil,
+        y: Double? = nil,
+        zoom: Double? = nil,
+        recordUndo: Bool = true
+    ) {
+        guard let idx = document.layers.firstIndex(where: { $0.id == id }),
+              document.layers[idx].type == .photo,
+              !document.layers[idx].locked else { return }
+        var crop = document.layers[idx].crop ?? LayoutCrop()
+        if let x { crop.x = min(1.0, max(0.0, x)) }
+        if let y { crop.y = min(1.0, max(0.0, y)) }
+        if let zoom { crop.zoom = min(4.0, max(1.0, zoom)) }
+        guard crop != document.layers[idx].crop else { return }
+        if recordUndo { pushUndo() } else { isDirty = true }
+        document.layers[idx].crop = crop
+    }
+
+    public mutating func resetPhotoCrop(id: String) {
+        setPhotoCrop(id: id, x: 0.5, y: 0.5, zoom: 1.0, recordUndo: true)
+    }
+
+    public mutating func nudgeSelected(dx: Double, dy: Double) {
+        guard dx != 0 || dy != 0 else { return }
+        let targets = document.layers.indices.filter {
+            selectedIDs.contains(document.layers[$0].id) && !document.layers[$0].locked
+        }
+        guard !targets.isEmpty else { return }
+        pushUndo()
+        for idx in targets {
+            document.layers[idx].x += dx
+            document.layers[idx].y += dy
+        }
+    }
+
+    public mutating func matchAllPhotoSlotsToSelected() {
+        guard let selID = selectedIDs.first,
+              let ref = document.layers.first(where: { $0.id == selID && $0.type == .photo }) else {
+            return
+        }
+        let targets = document.layers.indices.filter {
+            document.layers[$0].type == .photo && !document.layers[$0].locked && document.layers[$0].id != ref.id
+        }
+        guard !targets.isEmpty else { return }
+        pushUndo()
+        for idx in targets {
+            let cx = document.layers[idx].x + document.layers[idx].width * 0.5
+            let cy = document.layers[idx].y + document.layers[idx].height * 0.5
+            document.layers[idx].width = ref.width
+            document.layers[idx].height = ref.height
+            document.layers[idx].x = (cx - ref.width * 0.5).rounded()
+            document.layers[idx].y = (cy - ref.height * 0.5).rounded()
+            document.layers[idx].lockAspectRatio = ref.lockAspectRatio
+        }
+    }
+
+    public mutating func autoNumberPhotoSources() {
+        let photoIndices = document.layers.indices.filter { document.layers[$0].type == .photo }
+        guard !photoIndices.isEmpty else { return }
+        let ordered = photoIndices.sorted { a, b in
+            let la = document.layers[a], lb = document.layers[b]
+            let midAY = la.y + la.height * 0.5
+            let midBY = lb.y + lb.height * 0.5
+            let tol = min(la.height, lb.height) * 0.45
+            if abs(midAY - midBY) <= tol { return la.x < lb.x }
+            return midAY < midBY
+        }
+        pushUndo()
+        for (slot, idx) in ordered.enumerated() {
+            document.layers[idx].source = slot
+            document.layers[idx].name = "Photo \(slot + 1)"
+        }
+    }
+
+    public mutating func replaceArtwork(forLayerID id: String, filename: String, imageData: Data) {
+        guard let idx = document.layers.firstIndex(where: { $0.id == id }),
+              document.layers[idx].type == .image,
+              !document.layers[idx].locked else { return }
+        pushUndo()
+        let isJPEG = imageData.count >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8
+        let mime = isJPEG ? "image/jpeg" : "image/png"
+        let assetID = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
+        let b64 = "data:\(mime);base64," + imageData.base64EncodedString()
+        document.assets[String(assetID)] = LayoutAsset(filename: filename, data: b64)
+        document.layers[idx].asset = String(assetID)
+        document.layers[idx].name = filename
+    }
+
+    public func copySelectedLayers() -> [LayoutLayer] {
+        let sel = Set(selectedIDs)
+        return document.layers.filter { sel.contains($0.id) }
+    }
+
+    public mutating func pasteLayers(_ layers: [LayoutLayer]) {
+        guard !layers.isEmpty else { return }
+        pushUndo()
+        var newIDs: [String] = []
+        for orig in layers {
+            var copy = orig
+            copy.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            copy.name = orig.name + " Copy"
+            copy.x = min(Double(document.page.width) - copy.width, orig.x + 24)
+            copy.y = min(Double(document.page.height) - copy.height, orig.y + 24)
+            copy.locked = false
+            document.layers.append(copy)
+            newIDs.append(copy.id)
+        }
+        selectedIDs = newIDs
+    }
+
+    public mutating func renameLayer(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = document.layers.firstIndex(where: { $0.id == id }),
+              document.layers[idx].name != trimmed else { return }
+        pushUndo()
+        document.layers[idx].name = trimmed
     }
 }

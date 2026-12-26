@@ -314,4 +314,82 @@ final class InfiBoothCoreTests: XCTestCase {
         let sources = dupEngine.document.layers.compactMap(\.source)
         XCTAssertEqual(sources, [0, 0, 1, 1, 2, 2])
     }
+
+    func testPhotoPresetsAspectLockAndEditorCommands() throws {
+        // Legacy layer JSON without lock_aspect_ratio decodes cleanly
+        let legacyLayerJSON = #"{"id":"l1","type":"photo","name":"Photo 1","x":10,"y":20,"width":300,"height":200,"rotation":0,"opacity":1,"visible":true,"locked":false,"source":0}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(LayoutLayer.self, from: legacyLayerJSON)
+        XCTAssertNil(decoded.lockAspectRatio)
+
+        var engine = LayoutEditorEngine(document: LayoutDocument(page: LayoutPage(width: 1200, height: 1800)))
+        let p1 = engine.addPhotoLayer()
+        engine.updateLayer(id: p1.id) {
+            $0.x = 150; $0.y = 200; $0.width = 600; $0.height = 600
+        }
+
+        // Apply 3:2 DSLR preset with aspect lock -> preserves center, sets W/H == 1.5
+        engine.applyAspectPreset(.dslr3x2, to: p1.id, lockAspect: true)
+        let afterPreset = try XCTUnwrap(engine.document.layers.first(where: { $0.id == p1.id }))
+        XCTAssertEqual(afterPreset.width, 600, accuracy: 0.5)
+        XCTAssertEqual(afterPreset.height, 400, accuracy: 0.5)
+        XCTAssertEqual(afterPreset.x + afterPreset.width / 2, 450, accuracy: 0.5)
+        XCTAssertEqual(afterPreset.y + afterPreset.height / 2, 500, accuracy: 0.5)
+        XCTAssertEqual(afterPreset.lockAspectRatio, true)
+
+        // Aspect-locked resize by width computes height = width / 1.5
+        engine.resizeLayer(id: p1.id, newWidth: 450, newHeight: nil)
+        XCTAssertEqual(engine.document.layers[0].width, 450, accuracy: 0.5)
+        XCTAssertEqual(engine.document.layers[0].height, 300, accuracy: 0.5)
+
+        // Aspect-locked resize by height computes width = height * 1.5
+        engine.resizeLayer(id: p1.id, newWidth: nil, newHeight: 600)
+        XCTAssertEqual(engine.document.layers[0].width, 900, accuracy: 0.5)
+        XCTAssertEqual(engine.document.layers[0].height, 600, accuracy: 0.5)
+
+        // Match live camera sensor aspect (16:9)
+        engine.applySensorAspect(width: 1920, height: 1080, to: p1.id, lockAspect: true)
+        XCTAssertEqual(engine.document.layers[0].width / engine.document.layers[0].height, 16.0 / 9.0, accuracy: 0.02)
+
+        // Crop pan/zoom clamping + reset
+        engine.setPhotoCrop(id: p1.id, x: 1.5, y: -0.2, zoom: 6.0)
+        XCTAssertEqual(engine.document.layers[0].crop?.x, 1.0)
+        XCTAssertEqual(engine.document.layers[0].crop?.y, 0.0)
+        XCTAssertEqual(engine.document.layers[0].crop?.zoom, 4.0)
+        engine.resetPhotoCrop(id: p1.id)
+        XCTAssertEqual(engine.document.layers[0].crop, LayoutCrop(x: 0.5, y: 0.5, zoom: 1.0))
+
+        // Multi-select toggle + nudge (skips locked layers)
+        let p2 = engine.addPhotoLayer()
+        engine.updateLayer(id: p2.id) { $0.x = 100; $0.y = 900; $0.width = 400; $0.height = 300; $0.locked = true }
+        engine.toggleSelection(id: p1.id, additive: false)
+        engine.toggleSelection(id: p2.id, additive: true)
+        XCTAssertEqual(Set(engine.selectedIDs), Set([p1.id, p2.id]))
+        let p1StartX = engine.document.layers[0].x
+        let p2StartX = engine.document.layers[1].x
+        engine.nudgeSelected(dx: 10, dy: -10)
+        XCTAssertEqual(engine.document.layers[0].x, p1StartX + 10, accuracy: 0.01)
+        XCTAssertEqual(engine.document.layers[1].x, p2StartX, accuracy: 0.01)
+
+        // Unlock p2 -> matchAllPhotoSlotsToSelected + autoNumberPhotoSources
+        engine.document.layers[1].locked = false
+        engine.selectedIDs = [p1.id]
+        engine.matchAllPhotoSlotsToSelected()
+        XCTAssertEqual(engine.document.layers[1].width, engine.document.layers[0].width, accuracy: 0.5)
+        XCTAssertEqual(engine.document.layers[1].height, engine.document.layers[0].height, accuracy: 0.5)
+
+        engine.document.layers[0].source = 4
+        engine.document.layers[1].source = 4
+        engine.autoNumberPhotoSources()
+        XCTAssertEqual(engine.document.layers.compactMap(\.source), [0, 1])
+
+        // Rename, copy/paste, reorder
+        engine.renameLayer(id: p1.id, name: "Hero Slot")
+        XCTAssertEqual(engine.document.layers.first(where: { $0.id == p1.id })?.name, "Hero Slot")
+        let copied = engine.copySelectedLayers()
+        engine.pasteLayers(copied)
+        XCTAssertEqual(engine.document.layers.count, 3)
+        let topID = engine.document.layers[2].id
+        engine.reorderLayer(id: topID, toIndex: 0)
+        XCTAssertEqual(engine.document.layers[0].id, topID)
+    }
 }
