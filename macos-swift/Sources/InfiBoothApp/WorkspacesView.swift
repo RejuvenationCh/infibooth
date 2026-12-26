@@ -682,6 +682,14 @@ struct EventsWorkspaceView: View {
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
 
+                                Button {
+                                    _ = state.createNewTemplate(name: "\(state.events[idx].name) IG Story", width: 1080, height: 1920)
+                                    state.activeTab = .frames
+                                } label: {
+                                    Label("New IG Story", systemImage: "rectangle.portrait")
+                                }
+                                .studioButton(p, variant: .secondary, compact: true)
+
                                 if !state.sharedTemplates.isEmpty {
                                     Menu {
                                         ForEach(state.sharedTemplates, id: \.filename) { shared in

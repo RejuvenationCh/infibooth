@@ -312,6 +312,7 @@ struct FrameEditorView: View {
     @State private var sidebarMode: LeftSidebarMode = .frames
     @State private var showLeftSidebar: Bool = true
     @State private var showRightInspector: Bool = true
+    @State private var showCustomFrameSheet: Bool = false
     @State private var pendingDeleteTemplate: (filename: String, url: URL, name: String)?
     @State private var pinchStartZoom: CGFloat?
     @State private var snapEnabled: Bool = true
@@ -376,6 +377,14 @@ struct FrameEditorView: View {
         }
         .onDisappear {
             removeEditorKeyMonitor()
+        }
+        .sheet(isPresented: $showCustomFrameSheet) {
+            CustomFrameSheet(palette: p) { name, width, height, dpi in
+                _ = state.createNewTemplate(name: name, width: width, height: height, dpi: dpi)
+                sidebarMode = .layers
+                showNotice("Created \(name) (\(width)×\(height) px)")
+                toolTrigger += 1
+            }
         }
         .alert("Delete Frame?", isPresented: Binding(
             get: { pendingDeleteTemplate != nil },
@@ -508,6 +517,22 @@ struct FrameEditorView: View {
                 Button("New 4×6 Landscape (1800×1200)") {
                     state.requestGuardedNavigation {
                         _ = state.createNewTemplate(name: "Untitled 4x6 Landscape", width: 1800, height: 1200)
+                    }
+                }
+                Button("New 4×4 Square (1200×1200)") {
+                    state.requestGuardedNavigation {
+                        _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                    }
+                }
+                Button("New IG Story / 9:16 (1080×1920)") {
+                    state.requestGuardedNavigation {
+                        _ = state.createNewTemplate(name: "Untitled IG Story", width: 1080, height: 1920)
+                    }
+                }
+                Divider()
+                Button("+ Custom Size…") {
+                    state.requestGuardedNavigation {
+                        showCustomFrameSheet = true
                     }
                 }
             } label: {
@@ -707,6 +732,17 @@ struct FrameEditorView: View {
                     Button("4×4 Square (1200×1200)") {
                         state.requestGuardedNavigation {
                             _ = state.createNewTemplate(name: "Untitled 4x4 Square", width: 1200, height: 1200)
+                        }
+                    }
+                    Button("IG Story / 9:16 (1080×1920)") {
+                        state.requestGuardedNavigation {
+                            _ = state.createNewTemplate(name: "Untitled IG Story", width: 1080, height: 1920)
+                        }
+                    }
+                    Divider()
+                    Button("+ Custom Size…") {
+                        state.requestGuardedNavigation {
+                            showCustomFrameSheet = true
                         }
                     }
                 } label: {
@@ -1108,6 +1144,13 @@ struct FrameEditorView: View {
                 }
                 glassToolButton("square.on.square", label: "Import PNG Overlay or Background", active: false, p: p) {
                     importArtworkPanel()
+                }
+                glassToolButton("rectangle.3.group", label: "Auto-Place Photo Slots Behind Overlay", active: false, p: p) {
+                    if let overlay = state.editor.document.layers.last(where: { $0.type == .image }) {
+                        runAutoPlacePhotoSlots(forOverlayLayer: overlay)
+                    } else {
+                        importArtworkPanel()
+                    }
                 }
                 glassToolButton("textformat", label: "Add Text Layer", active: false, p: p) {
                     _ = state.editor.addTextLayer()
@@ -1946,32 +1989,9 @@ struct FrameEditorView: View {
                 .foregroundStyle(.secondary)
 
             Button {
-                guard let assetKey = layer.asset,
-                      let dataURI = state.editor.document.assets[assetKey]?.data else {
-                    showNotice("No image asset attached to this layer")
-                    return
-                }
-                let expectedDocID = state.editor.document.id
-                let layerID = layer.id
-                let bleed = cutoutBleed
-                Task {
-                    let analysis = await Task.detached(priority: .userInitiated) {
-                        LayoutEditorEngine.analyzeOverlayAssetDataURI(dataURI, bleedPixels: bleed)
-                    }.value
-                    guard state.editor.document.id == expectedDocID else { return }
-                    let placed = analysis.map {
-                        state.editor.applyAutoPlacedCutouts($0, forOverlayLayerID: layerID, replaceExisting: true)
-                    } ?? 0
-                    if placed > 0 {
-                        showNotice("Placed \(placed) photo slot\(placed == 1 ? "" : "s") behind overlay (⌘Z to undo)")
-                        sidebarMode = .layers
-                    } else {
-                        showNotice("No transparent photo cutouts found in this image")
-                    }
-                    toolTrigger += 1
-                }
+                runAutoPlacePhotoSlots(forOverlayLayer: layer)
             } label: {
-                Label("Auto-Place Photo Slots", systemImage: "wand.and.stars")
+                Label("Auto-Place Photo Slots", systemImage: "rectangle.3.group")
             }
             .studioButton(p, variant: .primary, compact: true, fullWidth: true)
             .help("Detect transparent openings in this PNG overlay and place photo slots behind it")
@@ -2049,6 +2069,13 @@ struct FrameEditorView: View {
                 paperPresetBtn("4×6 Portrait", w: 1200, h: 1800)
                 paperPresetBtn("4×6 Wide", w: 1800, h: 1200)
                 paperPresetBtn("4×4 Square", w: 1200, h: 1200)
+                paperPresetBtn("IG Story (9:16)", w: 1080, h: 1920)
+                Button("+ Custom…") {
+                    state.requestGuardedNavigation {
+                        showCustomFrameSheet = true
+                    }
+                }
+                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
@@ -2103,6 +2130,75 @@ struct FrameEditorView: View {
             ))
             .font(.caption)
             .controlSize(.small)
+
+            if let overlayLayer = state.editor.document.layers.last(where: { $0.type == .image }) {
+                Divider()
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Overlay Photo Slots")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Button {
+                        runAutoPlacePhotoSlots(forOverlayLayer: overlayLayer)
+                    } label: {
+                        Label("Auto-Place Photo Slots", systemImage: "rectangle.3.group")
+                    }
+                    .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+                    .help("Detect transparent openings in \(overlayLayer.name) and place photo slots behind it")
+
+                    HStack(spacing: 6) {
+                        Text("Cutout Bleed")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $cutoutBleed) {
+                            Text("0 px").tag(0.0)
+                            Text("2 px").tag(2.0)
+                            Text("4 px").tag(4.0)
+                            Text("8 px").tag(8.0)
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(.mini)
+                        .frame(maxWidth: 150)
+                    }
+
+                    if state.editor.document.placementCount >= 4 && state.editor.document.placementCount % 2 == 0 {
+                        Button("Pair Left/Right Columns (2×6)") {
+                            state.editor.pairDuplicateStripSources()
+                            showNotice("Paired duplicate strip columns")
+                            toolTrigger += 1
+                        }
+                        .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func runAutoPlacePhotoSlots(forOverlayLayer layer: LayoutLayer) {
+        guard let assetKey = layer.asset,
+              let dataURI = state.editor.document.assets[assetKey]?.data else {
+            showNotice("No image asset attached to \(layer.name)")
+            return
+        }
+        let expectedDocID = state.editor.document.id
+        let layerID = layer.id
+        let bleed = cutoutBleed
+        Task {
+            let analysis = await Task.detached(priority: .userInitiated) {
+                LayoutEditorEngine.analyzeOverlayAssetDataURI(dataURI, bleedPixels: bleed)
+            }.value
+            guard state.editor.document.id == expectedDocID else { return }
+            let placed = analysis.map {
+                state.editor.applyAutoPlacedCutouts($0, forOverlayLayerID: layerID, replaceExisting: true)
+            } ?? 0
+            if placed > 0 {
+                showNotice("Placed \(placed) photo slot\(placed == 1 ? "" : "s") behind overlay (⌘Z to undo)")
+                sidebarMode = .layers
+            } else {
+                showNotice("No transparent photo cutouts found in this image")
+            }
+            toolTrigger += 1
         }
     }
 
@@ -2257,5 +2353,85 @@ struct FrameEditorView: View {
             }
         }
         return true
+    }
+}
+
+private struct CustomFrameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let palette: StudioPalette
+    let onCreate: (String, Int, Int, Int) -> Void
+
+    @State private var name: String = "Custom Frame"
+    @State private var widthText: String = "1080"
+    @State private var heightText: String = "1920"
+    @State private var dpiText: String = "300"
+
+    private var parsedValues: (width: Int, height: Int, dpi: Int)? {
+        guard let w = Int(widthText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let h = Int(heightText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let d = Int(dpiText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              w >= 200, h >= 200, w <= 12000, h <= 12000, d >= 72, d <= 1200 else {
+            return nil
+        }
+        return (w, h, d)
+    }
+
+    private var cleanName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canCreate: Bool {
+        !cleanName.isEmpty && parsedValues != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New Custom Frame")
+                .font(.headline)
+
+            Form {
+                TextField("Frame Name", text: $name)
+                HStack(spacing: 10) {
+                    TextField("Width (px)", text: $widthText)
+                        .font(.body.monospacedDigit())
+                    Text("×")
+                        .foregroundStyle(.secondary)
+                    TextField("Height (px)", text: $heightText)
+                        .font(.body.monospacedDigit())
+                }
+                TextField("DPI", text: $dpiText)
+                    .font(.body.monospacedDigit())
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .frame(height: 155)
+
+            if !canCreate {
+                Text("Enter a frame name, width and height between 200 and 12000 px, and DPI between 72 and 1200.")
+                    .font(.caption)
+                    .foregroundStyle(Color(studioHex: palette.error))
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .studioButton(palette, variant: .secondary, compact: true)
+
+                Button("Create Frame") {
+                    guard let vals = parsedValues, !cleanName.isEmpty else { return }
+                    onCreate(cleanName, vals.width, vals.height, vals.dpi)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .studioButton(palette, variant: .primary, compact: true)
+                .disabled(!canCreate)
+            }
+        }
+        .padding(18)
+        .frame(width: 380)
+        .background(Color(studioHex: palette.bgPanel))
     }
 }
