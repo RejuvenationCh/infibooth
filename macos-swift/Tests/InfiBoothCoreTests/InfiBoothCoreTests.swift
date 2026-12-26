@@ -514,4 +514,92 @@ final class InfiBoothCoreTests: XCTestCase {
         let midB = "data:image/png;base64," + String(repeating: "A", count: 80) + "CCCC" + String(repeating: "A", count: 80)
         XCTAssertNotEqual(CollageRenderer.cacheKeyForTesting(midA), CollageRenderer.cacheKeyForTesting(midB))
     }
+
+    func testPhotoFiltersMirrorOrientationAndAnimatedGIF() throws {
+        // Build asymmetric image: red left half, blue right half (200x100)
+        let splitPNG = try makeTestPNG(width: 200, height: 100, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.9, alpha: 1.0))
+            ctx.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        }
+        let splitSrc = try XCTUnwrap(CGImageSourceCreateWithData(splitPNG as CFData, nil))
+        let splitCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(splitSrc, 0, nil))
+        let splitJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: splitCG, quality: 0.95))
+
+        // Fast path: mirror=false, filter=.none returns exact bytes untouched
+        let untouched = PhotoProcessor.processJPEGData(splitJPEG, mirror: false, filter: .none)
+        XCTAssertEqual(untouched, splitJPEG)
+
+        // Horizontal mirror swaps left (red) and right (blue)
+        let mirroredCG = PhotoProcessor.process(cgImage: splitCG, mirror: true, filter: .none)
+        let mirroredRep = NSBitmapImageRep(cgImage: mirroredCG)
+        let leftPx = try XCTUnwrap(mirroredRep.colorAt(x: 20, y: 50)?.usingColorSpace(.sRGB))
+        let rightPx = try XCTUnwrap(mirroredRep.colorAt(x: 180, y: 50)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(leftPx.blueComponent, 0.7)
+        XCTAssertLessThan(leftPx.redComponent, 0.3)
+        XCTAssertGreaterThan(rightPx.redComponent, 0.7)
+        XCTAssertLessThan(rightPx.blueComponent, 0.3)
+
+        // EXIF orientation=6 (90 deg CW): makeTestPNG uses top-left origin so y=0..100 is TOP (red), y=100..200 is BOTTOM (blue)
+        // After 90 deg CW: top(red)->right, bottom(blue)->left. After horizontal mirror: left=red, right=blue.
+        let rawTopBottomPNG = try makeTestPNG(width: 120, height: 200, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 100))
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.9, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 100, width: 120, height: 100))
+        }
+        let tbSrc = try XCTUnwrap(CGImageSourceCreateWithData(rawTopBottomPNG as CFData, nil))
+        let tbCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(tbSrc, 0, nil))
+        let orientedData = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(orientedData, UTType.jpeg.identifier as CFString, 1, nil))
+        let props: [CFString: Any] = [kCGImagePropertyOrientation: 6, kCGImageDestinationLossyCompressionQuality: 0.95]
+        CGImageDestinationAddImage(dest, tbCG, props as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let mirroredPortraitJPEG = PhotoProcessor.processJPEGData(orientedData as Data, mirror: true, filter: .none)
+        let mpSrc = try XCTUnwrap(CGImageSourceCreateWithData(mirroredPortraitJPEG as CFData, nil))
+        let mpCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(mpSrc, 0, nil))
+        // After orientation 6, 120x200 becomes 200x120 (wide); upright right was red, so mirrored left must be red!
+        XCTAssertEqual(mpCG.width, 200)
+        XCTAssertEqual(mpCG.height, 120)
+        let mpRep = NSBitmapImageRep(cgImage: mpCG)
+        let mpLeft = try XCTUnwrap(mpRep.colorAt(x: 20, y: 60)?.usingColorSpace(.sRGB))
+        let mpRight = try XCTUnwrap(mpRep.colorAt(x: 180, y: 60)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(mpLeft.redComponent, 0.7)
+        XCTAssertGreaterThan(mpRight.blueComponent, 0.7)
+
+        // B&W filter removes chroma
+        let bwCG = PhotoProcessor.process(cgImage: splitCG, mirror: false, filter: .bw)
+        let bwRep = NSBitmapImageRep(cgImage: bwCG)
+        let bwLeft = try XCTUnwrap(bwRep.colorAt(x: 20, y: 50)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(abs(bwLeft.redComponent - bwLeft.greenComponent), 0.05)
+        XCTAssertLessThan(abs(bwLeft.greenComponent - bwLeft.blueComponent), 0.05)
+
+        // Animated GIF: < 2 frames returns nil; 3 frames (including mixed size) builds looping GIF
+        XCTAssertNil(PhotoProcessor.exportAnimatedGIF(from: [splitJPEG]))
+        let tallPNG = try makeTestPNG(width: 100, height: 180, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.1, green: 0.8, blue: 0.2, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 180))
+        }
+        let tallSrc = try XCTUnwrap(CGImageSourceCreateWithData(tallPNG as CFData, nil))
+        let tallCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(tallSrc, 0, nil))
+        let tallJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: tallCG, quality: 0.9))
+
+        let gifData = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(
+            from: [splitJPEG, mirroredPortraitJPEG, tallJPEG],
+            frameDelay: 0.5,
+            maxPixelSize: 160
+        ))
+        let gifSrc = try XCTUnwrap(CGImageSourceCreateWithData(gifData as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gifSrc), 3)
+        let gifProps = try XCTUnwrap(CGImageSourceCopyProperties(gifSrc, nil) as? [CFString: Any])
+        let gifDict = try XCTUnwrap(gifProps[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+        XCTAssertEqual(gifDict[kCGImagePropertyGIFLoopCount] as? Int, 0)
+        let frame0 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gifSrc, 0, nil))
+        let frame2 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gifSrc, 2, nil))
+        XCTAssertLessThanOrEqual(max(frame0.width, frame0.height), 160)
+        XCTAssertEqual(frame0.width, frame2.width)
+        XCTAssertEqual(frame0.height, frame2.height)
+    }
 }
