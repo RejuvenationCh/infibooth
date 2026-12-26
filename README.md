@@ -4,30 +4,26 @@ InfiBooth (`v3.0.0`) is a native Swift 6 / SwiftUI macOS photobooth studio for A
 
 [Installation](INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Camera compatibility](docs/CAMERA-COMPATIBILITY.md) · [Packaging](docs/PACKAGING.md) · [Testing](docs/TESTING.md) · [Release notes](docs/RELEASE_NOTES.md) · [Privacy](PRIVACY.md)
 
-## Build and Run on macOS (Apple Silicon)
+## Quick Start on macOS (Apple Silicon)
 
 ### Prerequisites
 
 - macOS 14.0 or later on Apple Silicon (`arm64`)
-- Xcode / Swift 6 command-line toolchain (`swift --version`)
-- Optional for tethered DSLR / mirrorless cameras: [Homebrew](https://brew.sh/) + `brew install gphoto2`
+- Xcode or Swift 6 command-line toolchain (`xcode-select --install`)
 
-### Build, Test, and Install
+### One-Command Setup
 
 ```bash
-cd macos-swift
-swift test -Xswiftc -warnings-as-errors
-bash ./build_swift_app.sh
+bash setup.sh
 ```
 
-`build_swift_app.sh` builds the arm64 release binary, packages `assets/icons/InfiBooth.icns` and `Info.plist` into `macos-swift/dist/InfiBooth.app`, and applies a local ad-hoc code signature.
+`setup.sh` checks your Swift toolchain, installs `gphoto2` via [Homebrew](https://brew.sh/) if missing, runs the Swift unit tests, builds `macos-swift/dist/InfiBooth.app` with a self-contained `gphoto2` runtime bundled inside the app, installs to `/Applications/InfiBooth.app` (preserving existing data in `~/Library/Application Support/PhotoBooth/`), and launches InfiBooth.
 
-To install into `/Applications`:
+Useful flags:
 
 ```bash
-rm -rf /Applications/InfiBooth.app
-cp -R macos-swift/dist/InfiBooth.app /Applications/InfiBooth.app
-open /Applications/InfiBooth.app
+bash setup.sh --skip-tests --no-open
+bash macos-swift/build_swift_app.sh --no-bundle-gphoto2   # Webcam-only build without gphoto2
 ```
 
 See [INSTALLATION.md](INSTALLATION.md) for Google Drive OAuth setup (`Sharing -> OAuth Setup` or local `macos-swift/.oauth.env`), macOS Camera permission notes, and backup steps.

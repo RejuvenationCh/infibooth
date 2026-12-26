@@ -87,6 +87,16 @@ public struct DryRunShotResult: Sendable {
     }
 }
 
+public struct GPhotoRuntime: Equatable, Sendable {
+    public let executablePath: String
+    public let environment: [String: String]
+
+    public init(executablePath: String, environment: [String: String] = [:]) {
+        self.executablePath = executablePath
+        self.environment = environment
+    }
+}
+
 public struct CameraStatusSnapshot: Equatable, Sendable {
     public var available: Bool
     public var connecting: Bool
@@ -207,7 +217,7 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private let previewGate = PreviewGate()
     @ObservationIgnored private var latestFrame: NSImage?
 
-    @ObservationIgnored private var gphotoBinaryPath: String?
+    @ObservationIgnored private var gphotoRuntime: GPhotoRuntime?
     @ObservationIgnored private var gphotoPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var connectGeneration: Int = 0
     @ObservationIgnored private var stillCaptureGeneration: UInt64 = 0
@@ -307,27 +317,27 @@ public final class CameraEngine: NSObject {
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
-                let (bin, detected) = await Self.runOnProcessQueue {
+                let (runtime, detected) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
-                    let path = Self.findGPhoto2Binary()
-                    let model = path.flatMap { Self.detectTetheredCameraCLI(binary: $0) }
-                    return (path, model)
+                    let resolved = Self.resolveGPhotoRuntime()
+                    let model = resolved.flatMap { Self.detectTetheredCameraCLI(runtime: $0) }
+                    return (resolved, model)
                 }
                 guard let self, self.connectGeneration == gen else { return }
 
-                if let bin, let detected {
-                    self.gphotoBinaryPath = bin
+                if let runtime, let detected {
+                    self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
                         message: "USB DSLR connected via gPhoto2."
                     )
-                    self.startGPhotoPreviewLoop(binary: bin, generation: gen)
-                } else if bin == nil {
+                    self.startGPhotoPreviewLoop(runtime: runtime, generation: gen)
+                } else if runtime == nil {
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
                         backend: backend,
-                        message: "gphoto2 is not installed. Run `brew install gphoto2` in Terminal, or choose Webcam / Capture Card."
+                        message: "gPhoto2 is not bundled in this build or installed on this Mac. Run `bash setup.sh` in the InfiBooth folder, or choose Webcam / Capture Card."
                     )
                 } else {
                     self.status = CameraStatusSnapshot(
@@ -346,7 +356,7 @@ public final class CameraEngine: NSObject {
         previewGate.setLatestRawCG(nil)
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
-        gphotoBinaryPath = nil
+        gphotoRuntime = nil
         if let session = captureSession {
             videoQueue.async {
                 session.stopRunning()
@@ -390,7 +400,7 @@ public final class CameraEngine: NSObject {
             return bakeFilter ? captureStillJPEG(bakeFilter: true) : nil
         }
         // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
-        guard let bin = gphotoBinaryPath else {
+        guard let runtime = gphotoRuntime else {
             return nil
         }
         let gen = connectGeneration
@@ -407,7 +417,7 @@ public final class CameraEngine: NSObject {
         let cfg = previewGate.renderConfig()
         let effectiveFilter: PhotoFilterPreset = bakeFilter ? cfg.filter : .none
         let captured: (Data, CGImage?, CGSize)? = await Self.runOnProcessQueue {
-            guard let rawData = Self.captureGPhotoStill(binary: bin) else { return nil }
+            guard let rawData = Self.captureGPhotoStill(runtime: runtime) else { return nil }
             let processed = PhotoProcessor.processJPEGData(
                 rawData,
                 mirror: cfg.mirror,
@@ -439,13 +449,13 @@ public final class CameraEngine: NSObject {
             if sensorSize.width > 0 && sensorSize.height > 0 {
                 detectedSensorSize = sensorSize
             }
-            if status.available, gphotoBinaryPath != nil {
-                startGPhotoPreviewLoop(binary: bin, generation: gen)
+            if status.available, gphotoRuntime != nil {
+                startGPhotoPreviewLoop(runtime: runtime, generation: gen)
             }
             return data
         }
-        if status.available, gphotoBinaryPath != nil {
-            startGPhotoPreviewLoop(binary: bin, generation: gen)
+        if status.available, gphotoRuntime != nil {
+            startGPhotoPreviewLoop(runtime: runtime, generation: gen)
         }
         // Honest failure: never silently substitute a stale low-res preview frame when DSLR shutter fails.
         return nil
@@ -467,7 +477,7 @@ public final class CameraEngine: NSObject {
     }
 
     // MARK: - gPhoto2 Live Preview & Shutter Execution
-    private func startGPhotoPreviewLoop(binary: String, generation: Int) {
+    private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int) {
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
             var consecutiveFailures = 0
@@ -479,7 +489,7 @@ public final class CameraEngine: NSObject {
                 }
                 let cfg = self.previewGate.renderConfig()
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
-                    guard let data = Self.captureGPhotoPreviewFrame(binary: binary),
+                    guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime),
                           let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
                     return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
                 }
@@ -518,20 +528,53 @@ public final class CameraEngine: NSObject {
         return CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary)
     }
 
-    private nonisolated static func findGPhoto2Binary() -> String? {
-        let candidates = ["/opt/homebrew/bin/gphoto2", "/usr/local/bin/gphoto2", "/usr/bin/gphoto2"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    /// Prefers the relocatable gphoto2 runtime bundled inside InfiBooth.app, falling back to system installs.
+    public nonisolated static func resolveGPhotoRuntime(
+        bundleResourceURL: URL? = Bundle.main.resourceURL,
+        systemCandidates: [String] = ["/opt/homebrew/bin/gphoto2", "/usr/local/bin/gphoto2", "/usr/bin/gphoto2"]
+    ) -> GPhotoRuntime? {
+        let fm = FileManager.default
+        if let resources = bundleResourceURL {
+            let bundledRoot = resources.appendingPathComponent("gphoto2", isDirectory: true)
+            let bundledBin = bundledRoot.appendingPathComponent("bin/gphoto2").path
+            if fm.isExecutableFile(atPath: bundledBin) {
+                var env: [String: String] = [:]
+                let camlibsPath = bundledRoot.appendingPathComponent("camlibs").path
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: camlibsPath, isDirectory: &isDir), isDir.boolValue {
+                    env["CAMLIBS"] = camlibsPath
+                }
+                let iolibsPath = bundledRoot.appendingPathComponent("iolibs").path
+                isDir = false
+                if fm.fileExists(atPath: iolibsPath, isDirectory: &isDir), isDir.boolValue {
+                    env["IOLIBS"] = iolibsPath
+                }
+                return GPhotoRuntime(executablePath: bundledBin, environment: env)
+            }
+        }
+        if let systemPath = systemCandidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
+            return GPhotoRuntime(executablePath: systemPath)
+        }
+        return nil
     }
 
     /// Runs an external process with a strict timeout using lock-protected readabilityHandlers (zero pipe-close races).
     public nonisolated static func runProcessWithTimeout(
         executablePath: String,
         arguments: [String],
-        timeoutSeconds: TimeInterval
+        timeoutSeconds: TimeInterval,
+        environment: [String: String]? = nil
     ) -> (status: Int32, stdout: Data)? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executablePath)
         proc.arguments = arguments
+        if let environment, !environment.isEmpty {
+            var merged = ProcessInfo.processInfo.environment
+            for (k, v) in environment {
+                merged[k] = v
+            }
+            proc.environment = merged
+        }
         let outPipe = Pipe()
         let errPipe = Pipe()
         proc.standardOutput = outPipe
@@ -592,40 +635,55 @@ public final class CameraEngine: NSObject {
     }
 
     public nonisolated static func parseAutoDetectOutput(_ output: String) -> String? {
-        for line in output.components(separatedBy: .newlines).dropFirst(2) {
+        for rawLine in output.components(separatedBy: "\n") {
+            let line = rawLine.components(separatedBy: "\r").last ?? rawLine
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if !trimmed.isEmpty, let range = trimmed.range(of: "usb:") {
-                return String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let model = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                if !model.isEmpty {
+                    return model
+                }
             }
         }
         return nil
     }
 
-    private nonisolated static func detectTetheredCameraCLI(binary: String) -> String? {
-        guard let res = runProcessWithTimeout(executablePath: binary, arguments: ["--auto-detect"], timeoutSeconds: 6.0),
+    private nonisolated static func detectTetheredCameraCLI(runtime: GPhotoRuntime) -> String? {
+        guard let res = runProcessWithTimeout(
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--auto-detect"],
+            timeoutSeconds: 6.0,
+            environment: runtime.environment
+        ),
               let out = String(data: res.stdout, encoding: .utf8) else {
             return nil
         }
         return parseAutoDetectOutput(out)
     }
 
-    private nonisolated static func captureGPhotoPreviewFrame(binary: String) -> Data? {
-        guard let res = runProcessWithTimeout(executablePath: binary, arguments: ["--capture-preview", "--stdout"], timeoutSeconds: 4.0),
+    private nonisolated static func captureGPhotoPreviewFrame(runtime: GPhotoRuntime) -> Data? {
+        guard let res = runProcessWithTimeout(
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--capture-preview", "--stdout"],
+            timeoutSeconds: 4.0,
+            environment: runtime.environment
+        ),
               res.status == 0, res.stdout.count > 1024 else {
             return nil
         }
         return res.stdout
     }
 
-    private nonisolated static func captureGPhotoStill(binary: String) -> Data? {
+    private nonisolated static func captureGPhotoStill(runtime: GPhotoRuntime) -> Data? {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("infibooth-capture-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         guard let res = runProcessWithTimeout(
-            executablePath: binary,
-            arguments: ["--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path],
-            timeoutSeconds: 15.0
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path],
+            timeoutSeconds: 15.0,
+            environment: runtime.environment
         ),
               res.status == 0,
               let data = try? Data(contentsOf: tempURL), !data.isEmpty else {

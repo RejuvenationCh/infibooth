@@ -889,4 +889,65 @@ final class InfiBoothCoreTests: XCTestCase {
         let rawOnly = await cam.captureStillJPEGAsync(bakeFilter: false)
         XCTAssertNil(rawOnly)
     }
+
+    func testBundledGPhotoRuntimeResolutionAndProcessEnvironment() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-gphoto-bundle-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+
+        let binDir = tmp.appendingPathComponent("gphoto2/bin", isDirectory: true)
+        let camlibsDir = tmp.appendingPathComponent("gphoto2/camlibs", isDirectory: true)
+        let iolibsDir = tmp.appendingPathComponent("gphoto2/iolibs", isDirectory: true)
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: camlibsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: iolibsDir, withIntermediateDirectories: true)
+
+        let bundledBin = binDir.appendingPathComponent("gphoto2")
+        try "#!/bin/sh\necho ok\n".write(to: bundledBin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundledBin.path)
+
+        let fakeSystemBin = tmp.appendingPathComponent("sys-gphoto2")
+        try "#!/bin/sh\necho sys\n".write(to: fakeSystemBin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeSystemBin.path)
+
+        // Bundled runtime takes priority over system candidates and exports CAMLIBS/IOLIBS
+        let bundled = try XCTUnwrap(CameraEngine.resolveGPhotoRuntime(
+            bundleResourceURL: tmp,
+            systemCandidates: [fakeSystemBin.path]
+        ))
+        XCTAssertEqual(bundled.executablePath, bundledBin.path)
+        XCTAssertEqual(bundled.environment["CAMLIBS"], camlibsDir.path)
+        XCTAssertEqual(bundled.environment["IOLIBS"], iolibsDir.path)
+
+        // Falls back cleanly to system binary when bundle has no embedded runtime
+        let emptyBundle = tmp.appendingPathComponent("empty-bundle", isDirectory: true)
+        try fm.createDirectory(at: emptyBundle, withIntermediateDirectories: true)
+        let fallback = try XCTUnwrap(CameraEngine.resolveGPhotoRuntime(
+            bundleResourceURL: emptyBundle,
+            systemCandidates: ["/nonexistent/gphoto2", fakeSystemBin.path]
+        ))
+        XCTAssertEqual(fallback.executablePath, fakeSystemBin.path)
+        XCTAssertTrue(fallback.environment.isEmpty)
+
+        // Returns nil when neither bundled nor system binaries exist
+        XCTAssertNil(CameraEngine.resolveGPhotoRuntime(
+            bundleResourceURL: emptyBundle,
+            systemCandidates: ["/nonexistent/gphoto2"]
+        ))
+
+        // Child process inherits custom environment overrides
+        let envRes = try XCTUnwrap(CameraEngine.runProcessWithTimeout(
+            executablePath: "/usr/bin/env",
+            arguments: [],
+            timeoutSeconds: 2.0,
+            environment: ["INFIBOOTH_TEST_ENV": "bundled_ok"]
+        ))
+        XCTAssertEqual(envRes.status, 0)
+        let envOut = try XCTUnwrap(String(data: envRes.stdout, encoding: .utf8))
+        XCTAssertTrue(envOut.contains("INFIBOOTH_TEST_ENV=bundled_ok"))
+
+        // Auto-detect parser handles carriage-return progress lines cleanly
+        let progressDetect = "Loading drivers...\rModel                          Port\n----\nSony Alpha-A7 III              usb:001,007\n"
+        XCTAssertEqual(CameraEngine.parseAutoDetectOutput(progressDetect), "Sony Alpha-A7 III")
+    }
 }
