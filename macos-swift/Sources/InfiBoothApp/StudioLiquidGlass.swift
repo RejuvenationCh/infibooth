@@ -13,6 +13,7 @@ struct AdaptiveGlassContainer<Content: View>: View {
     }
 
     var body: some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) {
                 content()
@@ -20,6 +21,9 @@ struct AdaptiveGlassContainer<Content: View>: View {
         } else {
             content()
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -32,22 +36,32 @@ struct AdaptiveGlassSurfaceModifier<S: Shape>: ViewModifier {
     let clearOverMedia: Bool
     let fallbackColor: Color
 
+    private func materialFallback(_ content: Content) -> some View {
+        content
+            .background(.regularMaterial, in: shape)
+            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
                 .background(fallbackColor, in: shape)
                 .overlay(shape.stroke(Color.primary.opacity(0.18), lineWidth: 1))
-        } else if #available(macOS 26.0, *) {
-            if clearOverMedia {
-                content.glassEffect(interactive ? .clear.interactive() : .clear, in: shape)
-            } else {
-                content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-            }
         } else {
-            content
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                if clearOverMedia {
+                    content.glassEffect(interactive ? .clear.interactive() : .clear, in: shape)
+                } else {
+                    content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+                }
+            } else {
+                materialFallback(content)
+            }
+            #else
+            materialFallback(content)
+            #endif
         }
     }
 }
