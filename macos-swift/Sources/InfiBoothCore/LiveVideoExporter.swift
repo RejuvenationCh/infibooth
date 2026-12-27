@@ -210,6 +210,9 @@ public enum LiveVideoExporter {
         slotClips: [[LiveMotionFrame]],
         finalStills: [Data],
         photoFilters: [PhotoFilterPreset] = [],
+        photoBeauties: [Bool] = [],
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0,
         mirrorClips: Bool = false,
         outputURL: URL,
         maxDimension: Int = 1080,
@@ -234,7 +237,15 @@ public enum LiveVideoExporter {
                 return nil
             }
             let preset = idx < photoFilters.count ? photoFilters[idx] : .none
-            return PhotoProcessor.process(cgImage: base, mirror: false, filter: preset)
+            let beauty = idx < photoBeauties.count ? photoBeauties[idx] : false
+            return PhotoProcessor.process(
+                cgImage: base,
+                mirror: false,
+                beautyEnabled: beauty,
+                beautyStrength: beautyStrength,
+                filter: preset,
+                filterStrength: filterStrength
+            )
         }
 
         // Pre-decode and filter each slot's live clip frames once (subsampled to target motion frame count).
@@ -244,6 +255,7 @@ public enum LiveVideoExporter {
 
         let decodedClips: [[CGImage]] = (0..<slotCount).map { slot in
             let preset = slot < photoFilters.count ? photoFilters[slot] : .none
+            let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
             let rawClip = slot < slotClips.count ? slotClips[slot] : []
             guard !rawClip.isEmpty else {
                 if let still = decodedStills[slot] { return [still] }
@@ -256,7 +268,14 @@ public enum LiveVideoExporter {
             for k in 0..<targetCount {
                 let srcIdx = targetCount == 1 ? (rawClip.count - 1) : Int(round(Double(k) * Double(rawClip.count - 1) / Double(targetCount - 1)))
                 if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: slotDecodeCap) {
-                    let processed = PhotoProcessor.process(cgImage: base, mirror: mirrorClips, filter: preset)
+                    let processed = PhotoProcessor.process(
+                        cgImage: base,
+                        mirror: mirrorClips,
+                        beautyEnabled: beauty,
+                        beautyStrength: beautyStrength,
+                        filter: preset,
+                        filterStrength: filterStrength
+                    )
                     out.append(processed)
                 }
             }
@@ -289,11 +308,45 @@ public enum LiveVideoExporter {
         }
     }
 
+    /// Encodes a single shot's pre-shutter live clip ending on the crisp full-res still (for embedding into a raw Motion Photo .jpg).
+    public static func exportSingleShotMotionMP4(
+        clip: [LiveMotionFrame],
+        finalStill: Data,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filter: PhotoFilterPreset = .none,
+        filterStrength: Double = 1.0,
+        mirrorClip: Bool = false,
+        outputURL: URL,
+        maxDimension: Int = 960,
+        fps: Int = 15,
+        motionSeconds: Double = 1.8,
+        holdSeconds: Double = 0.8
+    ) async -> Bool {
+        await exportLiveReelMP4(
+            slotClips: [clip],
+            finalStills: [finalStill],
+            photoFilters: [filter],
+            photoBeauties: [beautyEnabled],
+            beautyStrength: beautyStrength,
+            filterStrength: filterStrength,
+            mirrorClips: mirrorClip,
+            outputURL: outputURL,
+            maxDimension: maxDimension,
+            fps: fps,
+            perShotMotionSeconds: motionSeconds,
+            perShotHoldSeconds: holdSeconds
+        )
+    }
+
     /// Full-frame Live Photo reel: plays each shot's pre-shutter live clip followed by a crisp freeze on the full-res still.
     public static func exportLiveReelMP4(
         slotClips: [[LiveMotionFrame]],
         finalStills: [Data],
         photoFilters: [PhotoFilterPreset] = [],
+        photoBeauties: [Bool] = [],
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0,
         mirrorClips: Bool = false,
         outputURL: URL,
         maxDimension: Int = 1080,
@@ -307,7 +360,15 @@ public enum LiveVideoExporter {
         let decodedStills: [CGImage] = finalStills.enumerated().compactMap { idx, data in
             guard let base = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: maxDimension) else { return nil }
             let preset = idx < photoFilters.count ? photoFilters[idx] : .none
-            return PhotoProcessor.process(cgImage: base, mirror: false, filter: preset)
+            let beauty = idx < photoBeauties.count ? photoBeauties[idx] : false
+            return PhotoProcessor.process(
+                cgImage: base,
+                mirror: false,
+                beautyEnabled: beauty,
+                beautyStrength: beautyStrength,
+                filter: preset,
+                filterStrength: filterStrength
+            )
         }
         guard let firstStill = decodedStills.first else { return false }
 
@@ -324,6 +385,7 @@ public enum LiveVideoExporter {
 
         for (slot, stillCG) in decodedStills.enumerated() {
             let preset = slot < photoFilters.count ? photoFilters[slot] : .none
+            let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
             let rawClip = slot < slotClips.count ? slotClips[slot] : []
 
             if !rawClip.isEmpty {
@@ -333,7 +395,14 @@ public enum LiveVideoExporter {
                 for k in 0..<targetCount {
                     let srcIdx = targetCount == 1 ? (rawClip.count - 1) : Int(round(Double(k) * Double(rawClip.count - 1) / Double(targetCount - 1)))
                     if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: maxDimension) {
-                        let filtered = PhotoProcessor.process(cgImage: base, mirror: mirrorClips, filter: preset)
+                        let filtered = PhotoProcessor.process(
+                            cgImage: base,
+                            mirror: mirrorClips,
+                            beautyEnabled: beauty,
+                            beautyStrength: beautyStrength,
+                            filter: preset,
+                            filterStrength: filterStrength
+                        )
                         if let fitted = renderAspectFill(filtered, width: outW, height: outH, colorSpace: cs) {
                             decoded.append(fitted)
                         }
@@ -492,5 +561,203 @@ public enum LiveVideoExporter {
                 continuation.resume(returning: ok)
             }
         }
+    }
+}
+
+/// Packs and extracts Google Motion Photos (single standard `.jpg` with dual Motion Photo 1.0 + MicroVideo XMP and appended MP4).
+public enum MotionPhotoPacker {
+    private static let xmpPrefix = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
+    private static let ftypMagic = Data("ftyp".utf8)
+
+    /// Injects dual Motion Photo v2 (`Container:Directory`) + legacy MicroVideo (`GCamera:MicroVideo`) XMP into a JPEG
+    /// while preserving EXIF/ICC segments verbatim, and appends `mp4Data` cleanly after JPEG EOI (`FF D9`).
+    public static func pack(
+        jpegData: Data,
+        mp4Data: Data,
+        presentationTimestampUs: Int64 = 0
+    ) -> Data? {
+        guard jpegData.count >= 4,
+              jpegData[jpegData.startIndex] == 0xFF,
+              jpegData[jpegData.startIndex + 1] == 0xD8,
+              mp4Data.count >= 16 else {
+            return nil
+        }
+
+        // Preserve everything from SOI through outer EOI, stripping only a prior XMP APP1 if present.
+        let cleanJPEG = stripExistingXMPAndTruncateAtEOI(jpegData)
+        guard cleanJPEG.count >= 4 else { return nil }
+
+        let mp4Len = mp4Data.count
+        let ts = max(0, presentationTimestampUs)
+        let xmpXML = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="InfiBooth">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""
+              xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
+              xmlns:Container="http://ns.google.com/photos/1.0/container/"
+              xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+              GCamera:MotionPhoto="1"
+              GCamera:MotionPhotoVersion="1"
+              GCamera:MotionPhotoPresentationTimestampUs="\(ts)"
+              GCamera:MicroVideo="1"
+              GCamera:MicroVideoVersion="1"
+              GCamera:MicroVideoOffset="\(mp4Len)"
+              GCamera:MicroVideoPresentationTimestampUs="\(ts)">
+              <Container:Directory>
+                <rdf:Seq>
+                  <rdf:li rdf:parseType="Resource">
+                    <Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/>
+                  </rdf:li>
+                  <rdf:li rdf:parseType="Resource">
+                    <Container:Item Item:Semantic="MotionPhoto" Item:Mime="video/mp4" Item:Length="\(mp4Len)" Item:Padding="0"/>
+                  </rdf:li>
+                </rdf:Seq>
+              </Container:Directory>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        let payload = xmpPrefix + Data(xmpXML.utf8)
+        let segLen = payload.count + 2
+        guard segLen <= 0xFFFF else { return nil }
+
+        // Insert right after initial JFIF/EXIF APP0/APP1 header so EXIF readers remain happy.
+        let insertOffset = preferredXMPInsertionOffset(in: cleanJPEG)
+        var out = Data(capacity: cleanJPEG.count + segLen + 2 + mp4Len)
+        out.append(cleanJPEG[0..<insertOffset])
+        out.append(contentsOf: [0xFF, 0xE1, UInt8((segLen >> 8) & 0xFF), UInt8(segLen & 0xFF)])
+        out.append(payload)
+        out.append(cleanJPEG[insertOffset..<cleanJPEG.count])
+        out.append(mp4Data)
+        return out
+    }
+
+    /// Fast header-only probe (reads at most 64 KB) so 500+ session grids detect Motion Photos without loading full files.
+    public static func hasMotionPhotoHeader(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 65_536), !header.isEmpty else { return false }
+        return embeddedMP4Length(inHeader: header) != nil
+    }
+
+    public static func hasMotionPhotoHeader(in data: Data) -> Bool {
+        embeddedMP4Length(inHeader: data.prefix(65_536)) != nil
+    }
+
+    /// Extracts the appended MP4 video bytes from a Motion Photo `.jpg` in memory.
+    public static func extractEmbeddedMP4(from data: Data) -> Data? {
+        guard let mp4Len = embeddedMP4Length(inHeader: data.prefix(65_536)),
+              mp4Len >= 16,
+              mp4Len < data.count else {
+            return nil
+        }
+        let start = data.count - mp4Len
+        guard start + 8 <= data.count,
+              data[(start + 4)..<(start + 8)] == ftypMagic else {
+            return nil
+        }
+        return Data(data[start..<data.count])
+    }
+
+    /// Extracts the appended MP4 from a Motion Photo file on disk directly to `destinationURL` for playback.
+    @discardableResult
+    public static func extractEmbeddedMP4(at sourceURL: URL, to destinationURL: URL) -> Bool {
+        guard let data = try? Data(contentsOf: sourceURL),
+              let mp4 = extractEmbeddedMP4(from: data) else {
+            return false
+        }
+        do {
+            try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try mp4.write(to: destinationURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func embeddedMP4Length(inHeader header: Data) -> Int? {
+        let text = String(decoding: header, as: UTF8.self)
+        guard text.contains("MotionPhoto=\"1\"") || text.contains("MicroVideo=\"1\"") else {
+            return nil
+        }
+        // Prefer Motion Photo 1.0 Item:Length near Item:Semantic="MotionPhoto"
+        if let semanticRange = text.range(of: "Item:Semantic=\"MotionPhoto\"") {
+            let tail = text[semanticRange.upperBound...]
+            if let len = parseXMLIntAttribute("Item:Length", in: tail) {
+                return len
+            }
+        }
+        if let len = parseXMLIntAttribute("MicroVideoOffset", in: text[...]) {
+            return len
+        }
+        return parseXMLIntAttribute("Item:Length", in: text[...])
+    }
+
+    private static func parseXMLIntAttribute(_ name: String, in text: Substring) -> Int? {
+        guard let r = text.range(of: "\(name)=\"") else { return nil }
+        let rest = text[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return Int(rest[..<end])
+    }
+
+    private static func preferredXMPInsertionOffset(in jpeg: Data) -> Int {
+        var i = 2
+        while i + 4 <= jpeg.count, jpeg[i] == 0xFF {
+            let marker = jpeg[i + 1]
+            // Keep leading APP0 (JFIF) and APP1 (EXIF) right at the start of the file.
+            guard marker == 0xE0 || marker == 0xE1 else { break }
+            let segLen = (Int(jpeg[i + 2]) << 8) | Int(jpeg[i + 3])
+            guard segLen >= 2, i + 2 + segLen <= jpeg.count else { break }
+            i += 2 + segLen
+        }
+        return i
+    }
+
+    private static func stripExistingXMPAndTruncateAtEOI(_ data: Data) -> Data {
+        var splitter = MJPEGStreamSplitter(maxBufferBytes: max(16 * 1024 * 1024, data.count + 1024))
+        let primaryJPEG = splitter.append(data).first ?? data
+
+        var out = Data(capacity: primaryJPEG.count)
+        out.append(contentsOf: [0xFF, 0xD8])
+        var i = 2
+        let n = primaryJPEG.count
+        while i < n {
+            guard primaryJPEG[i] == 0xFF else {
+                out.append(primaryJPEG[i..<n])
+                break
+            }
+            var j = i + 1
+            while j < n && primaryJPEG[j] == 0xFF { j += 1 }
+            guard j < n else { break }
+            let marker = primaryJPEG[j]
+            if marker == 0xDA || marker == 0xD9 {
+                out.append(primaryJPEG[i..<n])
+                break
+            }
+            if marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+                out.append(primaryJPEG[i...(j)])
+                i = j + 1
+                continue
+            }
+            guard j + 2 < n else {
+                out.append(primaryJPEG[i..<n])
+                break
+            }
+            let segLen = (Int(primaryJPEG[j + 1]) << 8) | Int(primaryJPEG[j + 2])
+            let segEnd = j + 1 + segLen
+            guard segLen >= 2, segEnd <= n else {
+                out.append(primaryJPEG[i..<n])
+                break
+            }
+            let payloadStart = j + 3
+            let isPriorXMP = marker == 0xE1
+                && (segEnd - payloadStart) >= xmpPrefix.count
+                && primaryJPEG[payloadStart..<(payloadStart + xmpPrefix.count)] == xmpPrefix
+            if !isPriorXMP {
+                out.append(primaryJPEG[i..<segEnd])
+            }
+            i = segEnd
+        }
+        return out
     }
 }

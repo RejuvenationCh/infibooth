@@ -26,7 +26,7 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Generates a concrete folder tree sample reflecting the active event name, raw toggle, GIF toggle, and Live Video mode.
+    /// Generates a concrete folder tree sample reflecting the active event name, raw toggle, GIF toggle, and Motion Photo mode.
     public func previewTree(
         eventName: String,
         includeRaw: Bool,
@@ -37,72 +37,70 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
         let root = trimmed.isEmpty ? "Event Folder" : trimmed
         var lines: [String] = ["\(root)/"]
 
-        var session1Extras: [String] = []
-        if includeGIF { session1Extras.append("animated.gif") }
-        if liveVideoMode.exportsMovingStrip { session1Extras.append("live_strip.mp4") }
-        if liveVideoMode.exportsLiveReel { session1Extras.append("live_reel.mp4") }
+        let stripPrefix = liveVideoMode.embedsMotionInStrip ? "MVIMG_" : ""
+        let rawPrefix = liveVideoMode.embedsMotionInRaws ? "MVIMG_" : ""
+        let s1Strip = "\(stripPrefix)session_1_collage.jpg"
+        let s2Strip = "\(stripPrefix)session_2_collage.jpg"
 
         switch self {
         case .flatWithRaw:
-            lines.append("├── session_1_collage.jpg")
-            for extra in session1Extras {
-                lines.append("├── session_1_\(extra)")
-            }
+            lines.append("├── \(s1Strip)")
+            if includeGIF { lines.append("├── session_1_animated.gif") }
             if includeRaw {
-                lines.append("├── session_2_collage.jpg")
+                lines.append("├── \(s2Strip)")
                 lines.append("└── raw/")
-                lines.append("    ├── session_1_photo_01.jpg")
-                lines.append("    ├── session_1_photo_02.jpg")
-                lines.append("    └── session_2_photo_01.jpg")
+                lines.append("    ├── \(rawPrefix)session_1_photo_01.jpg")
+                lines.append("    ├── \(rawPrefix)session_1_photo_02.jpg")
+                lines.append("    └── \(rawPrefix)session_2_photo_01.jpg")
             } else {
-                if let firstExtra = session1Extras.first {
-                    lines.append("├── session_2_collage.jpg")
-                    lines.append("└── session_2_\(firstExtra)")
+                if includeGIF {
+                    lines.append("├── \(s2Strip)")
+                    lines.append("└── session_2_animated.gif")
                 } else {
-                    lines.append("└── session_2_collage.jpg")
+                    lines.append("└── \(s2Strip)")
                 }
             }
 
         case .perSessionRaw:
-            lines.append("├── session_1_collage.jpg")
-            for extra in session1Extras {
-                lines.append("├── session_1_\(extra)")
-            }
+            lines.append("├── \(s1Strip)")
+            if includeGIF { lines.append("├── session_1_animated.gif") }
             if includeRaw {
-                lines.append("├── session_2_collage.jpg")
+                lines.append("├── \(s2Strip)")
                 lines.append("└── raw/")
                 lines.append("    ├── session_1/")
-                lines.append("    │   ├── photo_01.jpg")
-                lines.append("    │   └── photo_02.jpg")
+                lines.append("    │   ├── \(rawPrefix)photo_01.jpg")
+                lines.append("    │   └── \(rawPrefix)photo_02.jpg")
                 lines.append("    └── session_2/")
-                lines.append("        └── photo_01.jpg")
+                lines.append("        └── \(rawPrefix)photo_01.jpg")
             } else {
-                lines.append("└── session_2_collage.jpg")
+                lines.append("└── \(s2Strip)")
                 lines.append("(Enable raw/ above to create raw/session_1/ folders)")
             }
 
         case .perSessionAll:
+            let perSessionStrip = "\(stripPrefix)collage.jpg"
             lines.append("├── session_1/")
-            let s1Files = ["collage.jpg"] + session1Extras
-            for (i, file) in s1Files.enumerated() {
-                let isLast = !includeRaw && i == s1Files.count - 1
-                lines.append("│   \(isLast ? "└──" : "├──") \(file)")
+            if includeGIF {
+                lines.append("│   ├── \(perSessionStrip)")
+                lines.append("│   \(includeRaw ? "├──" : "└──") animated.gif")
+            } else {
+                lines.append("│   \(includeRaw ? "├──" : "└──") \(perSessionStrip)")
             }
             if includeRaw {
                 lines.append("│   └── raw/")
-                lines.append("│       ├── photo_01.jpg")
-                lines.append("│       └── photo_02.jpg")
+                lines.append("│       ├── \(rawPrefix)photo_01.jpg")
+                lines.append("│       └── \(rawPrefix)photo_02.jpg")
             }
             lines.append("└── session_2/")
             if includeRaw {
-                lines.append("    ├── collage.jpg")
+                lines.append("    ├── \(perSessionStrip)")
                 lines.append("    └── raw/")
-                lines.append("        └── photo_01.jpg")
-            } else if let firstExtra = session1Extras.first {
-                lines.append("    ├── collage.jpg")
-                lines.append("    └── \(firstExtra)")
+                lines.append("        └── \(rawPrefix)photo_01.jpg")
+            } else if includeGIF {
+                lines.append("    ├── \(perSessionStrip)")
+                lines.append("    └── animated.gif")
             } else {
-                lines.append("    └── collage.jpg")
+                lines.append("    └── \(perSessionStrip)")
             }
         }
         return lines.joined(separator: "\n")
@@ -238,16 +236,18 @@ public struct SessionWatchlistScanner: Sendable {
                 }
             }()
 
-            // Final framed collage + optional animated GIF
+            // Final framed collage + optional animated GIF (Motion Photo strips use MVIMG_ prefix for broad Android/Google Photos detection)
             let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
             let finalFile = ["collage.jpg", "collage.png"].map { outputsDir.appendingPathComponent($0) }
                 .first { fm.fileExists(atPath: $0.path) }
             if let finalFile {
                 let key = "\(sid)/outputs/\(finalFile.lastPathComponent)"
                 if !isAlreadyUploaded(key: key, fileURL: finalFile, ledger: ledger) {
+                    let isMotion = MotionPhotoPacker.hasMotionPhotoHeader(at: finalFile)
+                    let mvPrefix = isMotion ? "MVIMG_" : ""
                     let outName = (folderLayout == .perSessionAll)
-                        ? finalFile.lastPathComponent
-                        : "\(sessionTag)_\(finalFile.lastPathComponent)"
+                        ? "\(mvPrefix)\(finalFile.lastPathComponent)"
+                        : "\(mvPrefix)\(sessionTag)_\(finalFile.lastPathComponent)"
                     results.append(WatchlistCandidate(
                         ledgerKey: key,
                         fileURL: finalFile,
@@ -293,7 +293,7 @@ public struct SessionWatchlistScanner: Sendable {
                 }
             }
 
-            // Optional camera originals
+            // Optional camera originals (preserve MVIMG_ prefix when raw shot carries an embedded Motion Photo clip)
             if includeRawOriginals {
                 let originalsDir = dir.appendingPathComponent("originals", isDirectory: true)
                 if let rawFiles = try? fm.contentsOfDirectory(at: originalsDir, includingPropertiesForKeys: [.fileSizeKey]) {
@@ -302,9 +302,11 @@ public struct SessionWatchlistScanner: Sendable {
                         guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
                         let key = "\(sid)/originals/\(raw.lastPathComponent)"
                         if isAlreadyUploaded(key: key, fileURL: raw, ledger: ledger) { continue }
+                        let isMotionRaw = MotionPhotoPacker.hasMotionPhotoHeader(at: raw)
+                        let mvPrefix = isMotionRaw ? "MVIMG_" : ""
                         let outName = (folderLayout == .flatWithRaw)
-                            ? "\(sessionTag)_\(raw.lastPathComponent)"
-                            : raw.lastPathComponent
+                            ? "\(mvPrefix)\(sessionTag)_\(raw.lastPathComponent)"
+                            : "\(mvPrefix)\(raw.lastPathComponent)"
                         results.append(WatchlistCandidate(
                             ledgerKey: key,
                             fileURL: raw,

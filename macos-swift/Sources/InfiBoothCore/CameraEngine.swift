@@ -122,7 +122,10 @@ private final class PreviewGate: @unchecked Sendable {
     private var liveMotionEnabled: Bool = false
     private var isDecodingStreamFrame: Bool = false
     private var mirror: Bool = false
+    private var beautyEnabled: Bool = false
+    private var beautyStrength: Double = 0.55
     private var filter: PhotoFilterPreset = .none
+    private var filterStrength: Double = 1.0
     private var generation: Int = 0
     private var latestRawCG: CGImage?
 
@@ -189,23 +192,45 @@ private final class PreviewGate: @unchecked Sendable {
         lock.unlock()
     }
 
-    func snapshotRawCGAndConfig() -> (cg: CGImage?, mirror: Bool, filter: PhotoFilterPreset) {
+    func snapshotRawCGAndConfig() -> (
+        cg: CGImage?,
+        mirror: Bool,
+        beautyEnabled: Bool,
+        beautyStrength: Double,
+        filter: PhotoFilterPreset,
+        filterStrength: Double
+    ) {
         lock.lock()
         defer { lock.unlock() }
-        return (latestRawCG, mirror, filter)
+        return (latestRawCG, mirror, beautyEnabled, beautyStrength, filter, filterStrength)
     }
 
-    func setRenderConfig(mirror: Bool? = nil, filter: PhotoFilterPreset? = nil) {
+    func setRenderConfig(
+        mirror: Bool? = nil,
+        beautyEnabled: Bool? = nil,
+        beautyStrength: Double? = nil,
+        filter: PhotoFilterPreset? = nil,
+        filterStrength: Double? = nil
+    ) {
         lock.lock()
         if let mirror { self.mirror = mirror }
+        if let beautyEnabled { self.beautyEnabled = beautyEnabled }
+        if let beautyStrength { self.beautyStrength = beautyStrength }
         if let filter { self.filter = filter }
+        if let filterStrength { self.filterStrength = filterStrength }
         lock.unlock()
     }
 
-    func renderConfig() -> (mirror: Bool, filter: PhotoFilterPreset) {
+    func renderConfig() -> (
+        mirror: Bool,
+        beautyEnabled: Bool,
+        beautyStrength: Double,
+        filter: PhotoFilterPreset,
+        filterStrength: Double
+    ) {
         lock.lock()
         defer { lock.unlock() }
-        return (mirror, filter)
+        return (mirror, beautyEnabled, beautyStrength, filter, filterStrength)
     }
 
     func shouldEmitFrame(minInterval: CFAbsoluteTime = 1.0 / 24.0) -> Bool {
@@ -383,7 +408,10 @@ public final class CameraEngine: NSObject {
     public var availableVideoDevices: [VideoDeviceInfo] = []
     public var selectedVideoDeviceID: String = ""
     public var mirrorPhotos: Bool = false
+    public var activeBeautyEnabled: Bool = false
+    public var beautyStrength: Double = 0.55
     public var activeFilter: PhotoFilterPreset = .none
+    public var filterStrength: Double = 1.0
     public var isPreviewPaused: Bool = false
     public var detectedSensorSize: CGSize?
 
@@ -432,6 +460,26 @@ public final class CameraEngine: NSObject {
         guard filter != activeFilter else { return }
         activeFilter = filter
         previewGate.setRenderConfig(filter: filter)
+    }
+
+    public func setActiveBeautyEnabled(_ enabled: Bool) {
+        guard enabled != activeBeautyEnabled else { return }
+        activeBeautyEnabled = enabled
+        previewGate.setRenderConfig(beautyEnabled: enabled)
+    }
+
+    public func setBeautyStrength(_ strength: Double) {
+        let clamped = max(0.15, min(1.0, strength))
+        guard abs(clamped - beautyStrength) > 0.001 else { return }
+        beautyStrength = clamped
+        previewGate.setRenderConfig(beautyStrength: clamped)
+    }
+
+    public func setFilterStrength(_ strength: Double) {
+        let clamped = max(0.2, min(1.0, strength))
+        guard abs(clamped - filterStrength) > 0.001 else { return }
+        filterStrength = clamped
+        previewGate.setRenderConfig(filterStrength: clamped)
     }
 
     /// Returns the most recent unfiltered camera preview frame for live filter swatch generation.
@@ -590,8 +638,16 @@ public final class CameraEngine: NSObject {
     public func captureStillJPEG(bakeFilter: Bool = true) -> Data? {
         let snap = previewGate.snapshotRawCGAndConfig()
         if let rawCG = snap.cg {
+            let effectiveBeauty = bakeFilter && snap.beautyEnabled
             let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
-            let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: effectiveFilter)
+            let processed = PhotoProcessor.process(
+                cgImage: rawCG,
+                mirror: snap.mirror,
+                beautyEnabled: effectiveBeauty,
+                beautyStrength: snap.beautyStrength,
+                filter: effectiveFilter,
+                filterStrength: snap.filterStrength
+            )
             return CollageRenderer.jpegData(from: processed, quality: 0.94)
         }
         guard bakeFilter else { return nil }
@@ -603,14 +659,22 @@ public final class CameraEngine: NSObject {
 
     /// Asynchronous full-resolution still capture: triggers real USB DSLR shutter via `gphoto2 --capture-image-and-download`
     /// when tethered, or encodes the live AVFoundation frame off-main when using a webcam/capture card.
-    /// Pass `bakeFilter: false` to keep clean mirrored color for non-destructive post-capture per-photo filter review.
+    /// Pass `bakeFilter: false` to keep clean mirrored color for non-destructive post-capture per-photo beauty + filter review.
     public func captureStillJPEGAsync(bakeFilter: Bool = true) async -> Data? {
         if status.backend == .webcam {
             let snap = previewGate.snapshotRawCGAndConfig()
             if let rawCG = snap.cg {
+                let effectiveBeauty = bakeFilter && snap.beautyEnabled
                 let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
                 return await Self.runOnProcessQueue {
-                    let processed = PhotoProcessor.process(cgImage: rawCG, mirror: snap.mirror, filter: effectiveFilter)
+                    let processed = PhotoProcessor.process(
+                        cgImage: rawCG,
+                        mirror: snap.mirror,
+                        beautyEnabled: effectiveBeauty,
+                        beautyStrength: snap.beautyStrength,
+                        filter: effectiveFilter,
+                        filterStrength: snap.filterStrength
+                    )
                     return CollageRenderer.jpegData(from: processed, quality: 0.94)
                 }
             }
@@ -633,19 +697,30 @@ public final class CameraEngine: NSObject {
         await pendingPreview?.value
 
         let cfg = previewGate.renderConfig()
+        let effectiveBeauty = bakeFilter && cfg.beautyEnabled
         let effectiveFilter: PhotoFilterPreset = bakeFilter ? cfg.filter : .none
         let captured: (Data, CGImage?, CGSize)? = await Self.runOnProcessQueue {
             guard let rawData = Self.captureGPhotoStill(runtime: runtime) else { return nil }
             let processed = PhotoProcessor.processJPEGData(
                 rawData,
                 mirror: cfg.mirror,
+                beautyEnabled: effectiveBeauty,
+                beautyStrength: cfg.beautyStrength,
                 filter: effectiveFilter,
+                filterStrength: cfg.filterStrength,
                 quality: 0.94
             )
             let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
             let basePreview = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
             let previewCG = basePreview.map {
-                bakeFilter ? $0 : PhotoProcessor.process(cgImage: $0, mirror: false, filter: cfg.filter)
+                bakeFilter ? $0 : PhotoProcessor.process(
+                    cgImage: $0,
+                    mirror: false,
+                    beautyEnabled: cfg.beautyEnabled,
+                    beautyStrength: cfg.beautyStrength,
+                    filter: cfg.filter,
+                    filterStrength: cfg.filterStrength
+                )
             }
             let sensorSize = CGSize(
                 width: dims.width > 0 ? dims.width : (previewCG?.width ?? 0),
@@ -755,7 +830,14 @@ public final class CameraEngine: NSObject {
                                 guard let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600) else { return }
                                 gate.setLatestRawCG(rawCG)
                                 let cfg = gate.renderConfig()
-                                let processed = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
+                                let processed = PhotoProcessor.process(
+                                    cgImage: rawCG,
+                                    mirror: cfg.mirror,
+                                    beautyEnabled: cfg.beautyEnabled,
+                                    beautyStrength: cfg.beautyStrength,
+                                    filter: cfg.filter,
+                                    filterStrength: cfg.filterStrength
+                                )
                                 Task { @MainActor in
                                     deliverPreview(processed)
                                 }
@@ -834,7 +916,14 @@ public final class CameraEngine: NSObject {
                     }
                     guard let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
                     gate.setLatestRawCG(cg)
-                    return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
+                    return PhotoProcessor.process(
+                        cgImage: cg,
+                        mirror: cfg.mirror,
+                        beautyEnabled: cfg.beautyEnabled,
+                        beautyStrength: cfg.beautyStrength,
+                        filter: cfg.filter,
+                        filterStrength: cfg.filterStrength
+                    )
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }
                 if let cg = decodedCG {
@@ -1166,7 +1255,14 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
             liveRingBuffer.append(frame: .cgImage(motionCG))
         }
         let cfg = previewGate.renderConfig()
-        let cg = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
+        let cg = PhotoProcessor.process(
+            cgImage: rawCG,
+            mirror: cfg.mirror,
+            beautyEnabled: cfg.beautyEnabled,
+            beautyStrength: cfg.beautyStrength,
+            filter: cfg.filter,
+            filterStrength: cfg.filterStrength
+        )
         let size = CGSize(width: cg.width, height: cg.height)
         Task { @MainActor [weak self] in
             guard let self,

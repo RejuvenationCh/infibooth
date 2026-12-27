@@ -278,6 +278,9 @@ struct CaptureWorkspaceView: View {
                         LiveFilterSwatchGrid(
                             selected: state.camera.activeFilter,
                             sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                            beautyEnabled: state.camera.activeBeautyEnabled,
+                            beautyStrength: state.activeBeautyStrength,
+                            filterStrength: state.activeFilterStrength,
                             palette: p,
                             onSelect: { preset in
                                 state.setPhotoFilter(preset)
@@ -296,6 +299,16 @@ struct CaptureWorkspaceView: View {
                 .studioButton(p, variant: .secondary, compact: true)
                 .help("Photo filters are turned off for this event; click to enable")
             }
+        }
+
+        if state.isBeautyAllowedForActiveEvent {
+            Toggle("Beauty", isOn: Binding(
+                get: { state.camera.activeBeautyEnabled },
+                set: { state.setBeautyEnabled($0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("Toggle face-aware skin smoothing and glow (strength set per event)")
         }
 
         Toggle("Mirror", isOn: Binding(
@@ -388,6 +401,19 @@ struct CaptureWorkspaceView: View {
                             fallbackColor: Color.black.opacity(0.72)
                         )
 
+                        if state.camera.activeBeautyEnabled {
+                            Text("Beauty")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .adaptiveGlassCapsule(
+                                    interactive: false,
+                                    clearOverMedia: true,
+                                    fallbackColor: Color.black.opacity(0.68)
+                                )
+                        }
+
                         if state.camera.activeFilter != .none {
                             Text(state.camera.activeFilter.label)
                                 .font(.caption2.weight(.semibold))
@@ -465,7 +491,7 @@ struct CaptureWorkspaceView: View {
                 .background(Color(studioHex: p.bgChrome))
             }
 
-            if state.isReviewingPendingSession && state.isFiltersAllowedForActiveEvent
+            if state.isReviewingPendingSession && state.isReviewEnabledForActiveEvent
                 && !state.showVisitorReviewSheet && !state.capturedPhotos.isEmpty {
                 Divider()
                 inlineFilterReviewStrip(p)
@@ -485,7 +511,7 @@ struct CaptureWorkspaceView: View {
                         VStack(spacing: 4) {
                             if isCaptured, let displayThumb {
                                 Button {
-                                    if state.isReviewingPendingSession && state.isFiltersAllowedForActiveEvent {
+                                    if state.isReviewingPendingSession && state.isReviewEnabledForActiveEvent {
                                         // In review mode, clicking a filmstrip thumbnail selects it for filtering cleanly (no accidental retake arm).
                                         state.selectedRetakeSlotIndex = nil
                                         inlineFilterTargetSlot = (inlineFilterTargetSlot == idx) ? nil : idx
@@ -680,11 +706,18 @@ struct CaptureWorkspaceView: View {
             return state.capturedPhotoFilters.allSatisfy({ $0 == first }) ? first : nil
         }()
 
+        let activeBeauty: Bool = {
+            if let slot = inlineFilterTargetSlot {
+                return state.beautyForCapturedSlot(slot)
+            }
+            return !state.capturedPhotoBeauties.isEmpty && state.capturedPhotoBeauties.allSatisfy { $0 }
+        }()
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Text("Pick Filter")
+                        Text(state.isFiltersAllowedForActiveEvent ? "Pick Filter" : "Beauty")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
 
@@ -703,6 +736,17 @@ struct CaptureWorkspaceView: View {
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
+                }
+
+                if state.isBeautyAllowedForActiveEvent {
+                    Button {
+                        state.setBeauty(!activeBeauty, forCapturedSlot: inlineFilterTargetSlot)
+                    } label: {
+                        Label(activeBeauty ? "Beauty On" : "Beauty Off", systemImage: activeBeauty ? "face.smiling.inverse" : "face.smiling")
+                    }
+                    .studioButton(p, variant: activeBeauty ? .primary : .secondary, compact: true)
+                    .disabled(state.isSavingPendingSession)
+                    .fixedSize()
                 }
 
                 if let slot = inlineFilterTargetSlot, slot < state.capturedPhotos.count {
@@ -725,39 +769,41 @@ struct CaptureWorkspaceView: View {
                 .fixedSize()
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(PhotoFilterPreset.allCases) { preset in
-                        let isSelected = activePreset == preset
-                        Button {
-                            state.setFilter(preset, forCapturedSlot: inlineFilterTargetSlot)
-                        } label: {
-                            VStack(spacing: 3) {
-                                Group {
-                                    if let swatch = swatches[preset] {
-                                        Image(nsImage: swatch)
-                                            .resizable()
-                                            .aspectRatio(contentMode: .fill)
-                                    } else {
-                                        Color(studioHex: p.bgRaised)
+            if state.isFiltersAllowedForActiveEvent {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(PhotoFilterPreset.allCases) { preset in
+                            let isSelected = activePreset == preset
+                            Button {
+                                state.setFilter(preset, forCapturedSlot: inlineFilterTargetSlot)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Group {
+                                        if let swatch = swatches[preset] {
+                                            Image(nsImage: swatch)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fill)
+                                        } else {
+                                            Color(studioHex: p.bgRaised)
+                                        }
                                     }
-                                }
-                                .frame(width: inlineSwatchWidth, height: inlineSwatchHeight)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .stroke(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isSelected ? 2 : 1)
-                                )
+                                    .frame(width: inlineSwatchWidth, height: inlineSwatchHeight)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isSelected ? 2 : 1)
+                                    )
 
-                                Text(preset.label)
-                                    .font(.caption2.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text2))
-                                    .lineLimit(1)
+                                    Text(preset.label)
+                                        .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text2))
+                                        .lineLimit(1)
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .disabled(state.isSavingPendingSession)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .disabled(state.isSavingPendingSession)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
             }
@@ -799,6 +845,13 @@ private struct VisitorFilterReviewSheet: View {
         }
         guard let first = state.capturedPhotoFilters.first else { return PhotoFilterPreset.none }
         return state.capturedPhotoFilters.allSatisfy({ $0 == first }) ? first : nil
+    }
+
+    private var activeBeauty: Bool {
+        if let slot = selectedTargetSlot {
+            return state.beautyForCapturedSlot(slot)
+        }
+        return !state.capturedPhotoBeauties.isEmpty && state.capturedPhotoBeauties.allSatisfy { $0 }
     }
 
     private var hasNonOriginalFilter: Bool {
@@ -966,69 +1019,99 @@ private struct VisitorFilterReviewSheet: View {
                             }
                         }
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(selectedTargetSlot.map { "2. Filter for Photo \($0 + 1)" } ?? "2. Filter for All Photos")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if hasNonOriginalFilter {
-                                    Button("Reset All to Original") {
-                                        state.setFilter(.none, forCapturedSlot: nil)
-                                    }
-                                    .buttonStyle(.link)
-                                    .font(.caption2)
-                                    .disabled(state.isSavingPendingSession)
+                        if state.isBeautyAllowedForActiveEvent {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(selectedTargetSlot.map { "Beauty Filter (Photo \($0 + 1))" } ?? "Beauty Filter (All Photos)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Smooth skin and studio glow before color filter.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { activeBeauty },
+                                    set: { state.setBeauty($0, forCapturedSlot: selectedTargetSlot) }
+                                ))
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .disabled(state.isSavingPendingSession)
                             }
+                            .padding(10)
+                            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(activeBeauty ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: activeBeauty ? 1.5 : 1)
+                            )
+                            .accessibilityElement(children: .combine)
+                        }
 
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                ForEach(PhotoFilterPreset.allCases) { preset in
-                                    let isSelected = activePreset == preset
-                                    let isFocused = focusedControl == .preset(preset)
-                                    Button {
-                                        state.setFilter(preset, forCapturedSlot: selectedTargetSlot)
-                                    } label: {
-                                        VStack(spacing: 5) {
-                                            ZStack(alignment: .topTrailing) {
-                                                Group {
-                                                    if let swatch = swatches[preset] {
-                                                        Image(nsImage: swatch)
-                                                            .resizable()
-                                                            .aspectRatio(contentMode: .fill)
-                                                    } else {
-                                                        Color(studioHex: p.bgRaised)
+                        if state.isFiltersAllowedForActiveEvent {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(selectedTargetSlot.map { "2. Color Filter for Photo \($0 + 1)" } ?? "2. Color Filter for All Photos")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if hasNonOriginalFilter {
+                                        Button("Reset All to Original") {
+                                            state.setFilter(.none, forCapturedSlot: nil)
+                                        }
+                                        .buttonStyle(.link)
+                                        .font(.caption2)
+                                        .disabled(state.isSavingPendingSession)
+                                    }
+                                }
+
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                                    ForEach(PhotoFilterPreset.allCases) { preset in
+                                        let isSelected = activePreset == preset
+                                        let isFocused = focusedControl == .preset(preset)
+                                        Button {
+                                            state.setFilter(preset, forCapturedSlot: selectedTargetSlot)
+                                        } label: {
+                                            VStack(spacing: 5) {
+                                                ZStack(alignment: .topTrailing) {
+                                                    Group {
+                                                        if let swatch = swatches[preset] {
+                                                            Image(nsImage: swatch)
+                                                                .resizable()
+                                                                .aspectRatio(contentMode: .fill)
+                                                        } else {
+                                                            Color(studioHex: p.bgRaised)
+                                                        }
+                                                    }
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: swatchHeight)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                            .stroke(
+                                                                (isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
+                                                                lineWidth: (isSelected || isFocused) ? 2 : 1
+                                                            )
+                                                    )
+
+                                                    if isSelected {
+                                                        Image(systemName: "checkmark.circle.fill")
+                                                            .font(.caption)
+                                                            .foregroundStyle(.white, Color(studioHex: p.accent))
+                                                            .padding(5)
                                                     }
                                                 }
-                                                .frame(maxWidth: .infinity)
-                                                .frame(height: swatchHeight)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                        .stroke(
-                                                            (isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
-                                                            lineWidth: (isSelected || isFocused) ? 2 : 1
-                                                        )
-                                                )
 
-                                                if isSelected {
-                                                    Image(systemName: "checkmark.circle.fill")
-                                                        .font(.caption)
-                                                        .foregroundStyle(.white, Color(studioHex: p.accent))
-                                                        .padding(5)
-                                                }
+                                                Text(preset.label)
+                                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text))
+                                                    .lineLimit(1)
                                             }
-
-                                            Text(preset.label)
-                                                .font(.caption.weight(isSelected ? .semibold : .medium))
-                                                .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text))
-                                                .lineLimit(1)
                                         }
+                                        .buttonStyle(.plain)
+                                        .focused($focusedControl, equals: .preset(preset))
+                                        .disabled(state.isSavingPendingSession)
+                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                                     }
-                                    .buttonStyle(.plain)
-                                    .focused($focusedControl, equals: .preset(preset))
-                                    .disabled(state.isSavingPendingSession)
-                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                                 }
                             }
                         }
@@ -1502,13 +1585,73 @@ struct EventsWorkspaceView: View {
                                 palette: p
                             )
 
-                            Toggle("Allow Photo Filters", isOn: Binding(
+                            Toggle("Allow Color Filters", isOn: Binding(
                                 get: { state.events[idx].settings.filters },
                                 set: { val in
                                     state.events[idx].settings.filters = val
                                     state.syncFilterWithActiveEvent()
                                 }
                             ))
+                            if state.events[idx].settings.filters {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("Color Filter Strength (Operator Only)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(Int(round(state.events[idx].settings.filterStrength * 100)))%")
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { state.events[idx].settings.filterStrength },
+                                            set: { val in
+                                                state.events[idx].settings.filterStrength = val
+                                                state.syncFilterWithActiveEvent()
+                                            }
+                                        ),
+                                        in: 0.2...1.0,
+                                        step: 0.05
+                                    )
+                                }
+                            }
+
+                            Toggle("Allow Beauty Filter (Skin Smooth & Glow)", isOn: Binding(
+                                get: { state.events[idx].settings.beautyFilters },
+                                set: { val in
+                                    state.events[idx].settings.beautyFilters = val
+                                    state.syncFilterWithActiveEvent()
+                                }
+                            ))
+                            if state.events[idx].settings.beautyFilters {
+                                let strength = state.events[idx].settings.beautyStrength
+                                let tierLabel = strength < 0.40 ? "Light" : (strength < 0.72 ? "Natural" : "Soft Glow")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("Beauty Strength (Operator Only)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(tierLabel) · \(Int(round(strength * 100)))%")
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                    }
+                                    Slider(
+                                        value: Binding(
+                                            get: { state.events[idx].settings.beautyStrength },
+                                            set: { val in
+                                                state.events[idx].settings.beautyStrength = val
+                                                state.syncFilterWithActiveEvent()
+                                            }
+                                        ),
+                                        in: 0.15...1.0,
+                                        step: 0.05
+                                    )
+                                    Text("Runs before color filter using native Vision face detection + CoreImage. Guests only see Beauty On / Off.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
                             Toggle("Generate Animated GIF", isOn: $state.events[idx].settings.generateGIF)
                             if state.events[idx].settings.generateGIF {
                                 GIFSpeedPreviewBar(
@@ -1676,6 +1819,8 @@ struct SessionsWorkspaceView: View {
     @State private var showQR: Bool = false
     @State private var activeAssetTab: SessionAssetTab = .collage
     @State private var sessionPendingDelete: SessionSummary?
+    @State private var playingMotionSessionID: String?
+    @State private var extractedMotionURL: URL?
 
     var body: some View {
         @Bindable var state = state
@@ -1756,12 +1901,25 @@ struct SessionsWorkspaceView: View {
                             ForEach(state.sessions) { sess in
                                 let sel = state.selectedSessionID == sess.id
                                 VStack(alignment: .leading, spacing: 6) {
-                                    ZStack {
+                                    ZStack(alignment: .topLeading) {
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                                             .fill(Color(studioHex: p.bgRaised))
                                         AsyncSessionThumbnailView(url: sess.previewImageURL, maxPixelSize: 360, contentMode: .fill)
                                             .frame(height: 124)
                                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        if sess.hasMotionPhoto {
+                                            HStack(spacing: 3) {
+                                                Image(systemName: "livephoto")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                Text("LIVE")
+                                                    .font(.system(size: 9, weight: .bold))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.68), in: Capsule())
+                                            .padding(5)
+                                        }
                                     }
                                     .frame(height: 124)
 
@@ -1798,6 +1956,7 @@ struct SessionsWorkspaceView: View {
                         let effectiveTab = availableTabs.contains(activeAssetTab) ? activeAssetTab : .collage
                         let assetBadgeParts: [String] = {
                             var parts = ["\(sess.captureCount) photos"]
+                            if sess.hasMotionPhoto { parts.append("Motion Photo") }
                             if sess.gifURL != nil { parts.append("GIF") }
                             if sess.liveStripURL != nil || sess.liveReelURL != nil { parts.append("MP4") }
                             return parts
@@ -1840,8 +1999,57 @@ struct SessionsWorkspaceView: View {
                                 switch effectiveTab {
                                 case .collage:
                                     let previewTarget = sess.fullImageURL ?? sess.previewImageURL
-                                    AsyncSessionThumbnailView(url: previewTarget, maxPixelSize: 960, contentMode: .fit)
-                                        .padding(12)
+                                    let isPlayingLive = playingMotionSessionID == sess.id && extractedMotionURL != nil
+                                    ZStack(alignment: .topLeading) {
+                                        if isPlayingLive, let motionURL = extractedMotionURL {
+                                            LoopingVideoPlayerView(url: motionURL)
+                                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                                .padding(10)
+                                        } else {
+                                            AsyncSessionThumbnailView(url: previewTarget, maxPixelSize: 960, contentMode: .fit)
+                                                .padding(12)
+                                        }
+                                        if sess.hasMotionPhoto, let sourceURL = sess.fullImageURL {
+                                            Button {
+                                                if isPlayingLive {
+                                                    playingMotionSessionID = nil
+                                                    extractedMotionURL = nil
+                                                } else {
+                                                    let sid = sess.id
+                                                    let tempOut = FileManager.default.temporaryDirectory
+                                                        .appendingPathComponent("infibooth-motion-preview", isDirectory: true)
+                                                        .appendingPathComponent("\(sid).mp4")
+                                                    Task {
+                                                        let ok = await Task.detached(priority: .userInitiated) {
+                                                            MotionPhotoPacker.extractEmbeddedMP4(at: sourceURL, to: tempOut)
+                                                        }.value
+                                                        if ok && state.selectedSessionID == sid {
+                                                            extractedMotionURL = tempOut
+                                                            playingMotionSessionID = sid
+                                                        }
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: isPlayingLive ? "stop.fill" : "livephoto")
+                                                        .font(.caption2.weight(.semibold))
+                                                    Text(isPlayingLive ? "STOP" : "LIVE")
+                                                        .font(.caption2.weight(.bold))
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .adaptiveGlassCapsule(
+                                                    interactive: true,
+                                                    clearOverMedia: true,
+                                                    fallbackColor: Color.black.opacity(0.72)
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                            .padding(14)
+                                            .help(isPlayingLive ? "Return to still photo" : "Play embedded Motion Photo clip")
+                                        }
+                                    }
                                 case .gif:
                                     if let gifURL = sess.gifURL {
                                         AnimatedGIFView(url: gifURL)
@@ -1958,6 +2166,8 @@ struct SessionsWorkspaceView: View {
         }
         .onChange(of: state.selectedSessionID) { _, _ in
             activeAssetTab = .collage
+            playingMotionSessionID = nil
+            extractedMotionURL = nil
         }
         .confirmationDialog(
             "Delete Session \(sessionPendingDelete.map { String($0.id.prefix(8)).uppercased() } ?? "")?",
@@ -2151,9 +2361,21 @@ struct CameraWorkspaceView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    if state.isBeautyAllowedForActiveEvent {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Toggle("Beauty Filter", isOn: Binding(
+                                get: { state.camera.activeBeautyEnabled },
+                                set: { state.setBeautyEnabled($0) }
+                            ))
+                            Text("Face-aware smoothing & glow (strength set in Events tab).")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Photo Filter")
+                            Text("Color Filter")
                             Spacer()
                             Text(state.camera.activeFilter.label)
                                 .font(.caption)
@@ -2163,6 +2385,9 @@ struct CameraWorkspaceView: View {
                             LiveFilterSwatchGrid(
                                 selected: state.camera.activeFilter,
                                 sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                                beautyEnabled: state.camera.activeBeautyEnabled,
+                                beautyStrength: state.activeBeautyStrength,
+                                filterStrength: state.activeFilterStrength,
                                 palette: p,
                                 onSelect: { state.setPhotoFilter($0) }
                             )
@@ -2429,6 +2654,9 @@ private struct SlotCropGuideOverlay: View {
 private struct LiveFilterSwatchGrid: View {
     let selected: PhotoFilterPreset
     let sourceCG: CGImage?
+    var beautyEnabled: Bool = false
+    var beautyStrength: Double = 0.55
+    var filterStrength: Double = 1.0
     let palette: StudioPalette
     let onSelect: (PhotoFilterPreset) -> Void
 
@@ -2512,11 +2740,20 @@ private struct LiveFilterSwatchGrid: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .task(id: sourceCG != nil) {
+        .task(id: "\(sourceCG != nil):\(beautyEnabled):\(Int(round(beautyStrength * 100))):\(Int(round(filterStrength * 100)))") {
             let input = sourceCG ?? Self.fallbackSampleCG
             guard let input else { return }
+            let bOn = beautyEnabled
+            let bStr = beautyStrength
+            let fStr = filterStrength
             let generated = await Task.detached(priority: .userInitiated) {
-                PhotoProcessor.generateFilterSwatches(from: input, maxPixelSize: 160)
+                PhotoProcessor.generateFilterSwatches(
+                    from: input,
+                    maxPixelSize: 160,
+                    beautyEnabled: bOn,
+                    beautyStrength: bStr,
+                    filterStrength: fStr
+                )
             }.value
             if !Task.isCancelled {
                 swatches = generated
@@ -2701,7 +2938,7 @@ private struct LiveVideoModeSelector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Live Photo Video (.mp4)")
+                Text("Motion Photo (.jpg)")
                 Spacer()
                 Text(selection.label)
                     .font(.caption.weight(.medium))
@@ -2759,29 +2996,23 @@ private struct LiveVideoModeSelector: View {
             Image(systemName: "photo")
                 .font(.title3)
                 .foregroundStyle(.secondary)
-        case .movingStrip:
-            // Mini strip outline with tiny play symbols inside its photo slots
-            VStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color(studioHex: palette.accent).opacity(0.32))
-                        .frame(width: 16, height: 7)
+        case .motionStrip:
+            HStack(spacing: 4) {
+                VStack(spacing: 2) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Color(studioHex: palette.accent).opacity(0.32))
+                            .frame(width: 15, height: 6)
+                    }
                 }
-            }
-            .padding(3)
-            .background(Color(studioHex: palette.bgCanvas), in: RoundedRectangle(cornerRadius: 3))
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(studioHex: palette.borderStrong), lineWidth: 1))
-        case .liveReel:
-            ZStack {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color(studioHex: palette.accent).opacity(0.22))
-                    .frame(width: 34, height: 24)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(studioHex: palette.accent), lineWidth: 1))
-                Image(systemName: "play.fill")
-                    .font(.caption2)
+                .padding(3)
+                .background(Color(studioHex: palette.bgCanvas), in: RoundedRectangle(cornerRadius: 3))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(studioHex: palette.borderStrong), lineWidth: 1))
+                Image(systemName: "livephoto")
+                    .font(.caption)
                     .foregroundStyle(Color(studioHex: palette.accent))
             }
-        case .both:
+        case .motionStripAndRaws:
             HStack(spacing: 4) {
                 VStack(spacing: 1.5) {
                     RoundedRectangle(cornerRadius: 1).fill(Color(studioHex: palette.accent).opacity(0.4)).frame(width: 11, height: 5)
@@ -2797,8 +3028,8 @@ private struct LiveVideoModeSelector: View {
                         .fill(Color(studioHex: palette.accent).opacity(0.22))
                         .frame(width: 22, height: 18)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(studioHex: palette.accent), lineWidth: 0.8))
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 8))
+                    Image(systemName: "livephoto")
+                        .font(.system(size: 9))
                         .foregroundStyle(Color(studioHex: palette.accent))
                 }
             }

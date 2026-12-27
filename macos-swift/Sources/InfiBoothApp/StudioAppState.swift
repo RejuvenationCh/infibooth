@@ -236,6 +236,7 @@ public final class StudioAppState {
                 capturedRawJPEGs.removeAll()
                 capturedLiveClips.removeAll()
                 capturedPhotoFilters.removeAll()
+                capturedPhotoBeauties.removeAll()
                 filterSwatchesBySlot.removeAll()
                 selectedRetakeSlotIndex = nil
                 currentSessionID = nil
@@ -364,11 +365,12 @@ public final class StudioAppState {
     public var canvasZoom: CGFloat = 1.0
     public var browserZoom: CGFloat = 1.0
 
-    // Capture session & non-destructive per-photo filter review state
+    // Capture session & non-destructive per-photo beauty + color filter review state
     public var capturedPhotos: [NSImage] = []
     @ObservationIgnored public var capturedRawJPEGs: [Data] = []
     @ObservationIgnored public var capturedLiveClips: [[LiveMotionFrame]] = []
     public var capturedPhotoFilters: [PhotoFilterPreset] = []
+    public var capturedPhotoBeauties: [Bool] = []
     public var filterSwatchesBySlot: [Int: [PhotoFilterPreset: NSImage]] = [:]
     public var isReviewingPendingSession: Bool = false
     public var showVisitorReviewSheet: Bool = false
@@ -828,7 +830,8 @@ public final class StudioAppState {
         let accID = activeDriveAccount?.id
         let makePub = driveMakePublic
         let driveClient = drive
-        let filename = "\(session.eventName)-\(session.id.prefix(8)).jpg"
+        let prefix = session.hasMotionPhoto ? "MVIMG_" : ""
+        let filename = "\(prefix)\(session.eventName)-\(session.id.prefix(8)).jpg"
         Task {
             do {
                 let data = try await Task.detached(priority: .utility) {
@@ -987,6 +990,9 @@ public final class StudioAppState {
         }
         if capturedPhotoFilters.count > cap {
             capturedPhotoFilters = Array(capturedPhotoFilters.prefix(cap))
+        }
+        if capturedPhotoBeauties.count > cap {
+            capturedPhotoBeauties = Array(capturedPhotoBeauties.prefix(cap))
         }
         filterSwatchesBySlot = filterSwatchesBySlot.filter { $0.key < cap }
         if capturedPhotos.count < cap {
@@ -1221,7 +1227,26 @@ public final class StudioAppState {
         activeEvent?.settings.filters ?? true
     }
 
+    public var isBeautyAllowedForActiveEvent: Bool {
+        activeEvent?.settings.beautyFilters ?? false
+    }
+
+    public var activeBeautyStrength: Double {
+        activeEvent?.settings.beautyStrength ?? 0.55
+    }
+
+    public var activeFilterStrength: Double {
+        activeEvent?.settings.filterStrength ?? 1.0
+    }
+
+    public var isReviewEnabledForActiveEvent: Bool {
+        isFiltersAllowedForActiveEvent || isBeautyAllowedForActiveEvent
+    }
+
     public func syncFilterWithActiveEvent() {
+        camera.setBeautyStrength(activeBeautyStrength)
+        camera.setFilterStrength(activeFilterStrength)
+
         if !isFiltersAllowedForActiveEvent {
             if camera.activeFilter != .none {
                 camera.setActiveFilter(.none)
@@ -1230,11 +1255,22 @@ public final class StudioAppState {
                 capturedPhotoFilters = Array(repeating: .none, count: capturedPhotoFilters.count)
             }
             filterSwatchesBySlot.removeAll()
-            if isReviewingPendingSession {
-                resetPendingReviewState()
+        }
+        if !isBeautyAllowedForActiveEvent {
+            if camera.activeBeautyEnabled {
+                camera.setActiveBeautyEnabled(false)
             }
-            if !capturedRawJPEGs.isEmpty {
-                refreshProofImageAsync()
+            if !capturedPhotoBeauties.isEmpty {
+                capturedPhotoBeauties = Array(repeating: false, count: capturedPhotoBeauties.count)
+            }
+        }
+        if !isReviewEnabledForActiveEvent && isReviewingPendingSession {
+            resetPendingReviewState()
+        }
+        if !capturedRawJPEGs.isEmpty {
+            refreshProofImageAsync()
+            if isFiltersAllowedForActiveEvent {
+                regenerateSwatchesForAllCapturedSlots()
             }
         }
     }
@@ -1247,12 +1283,18 @@ public final class StudioAppState {
         Task.detached(priority: .utility) {
             try? storeCopy.saveEvent(updated)
         }
+        syncFilterWithActiveEvent()
     }
 
     public func setPhotoFilter(_ filter: PhotoFilterPreset) {
         guard isFiltersAllowedForActiveEvent || filter == .none else { return }
         camera.setActiveFilter(filter)
         schedulePrefWrite(section: "Camera", key: "PHOTO_FILTER", value: filter.rawValue)
+    }
+
+    public func setBeautyEnabled(_ enabled: Bool) {
+        guard isBeautyAllowedForActiveEvent || !enabled else { return }
+        camera.setActiveBeautyEnabled(enabled)
     }
 
     public func retryCameraConnection() {
@@ -1438,6 +1480,9 @@ public final class StudioAppState {
         let doc = editor.document
         let rawJPEGs = capturedRawJPEGs
         let filters = capturedPhotoFilters
+        let beauties = capturedPhotoBeauties
+        let beautyStrength = activeBeautyStrength
+        let filterStrength = activeFilterStrength
         let hasPhotos = !rawJPEGs.isEmpty
         proofRenderTask = Task { [weak self] in
             let cg = await Task.detached(priority: .userInitiated) {
@@ -1445,6 +1490,9 @@ public final class StudioAppState {
                     document: doc,
                     photoJPEGs: rawJPEGs,
                     photoFilters: filters,
+                    photoBeauties: beauties,
+                    beautyStrength: beautyStrength,
+                    filterStrength: filterStrength,
                     scale: hasPhotos ? 0.4 : 0.32
                 )
             }.value
@@ -1464,7 +1512,12 @@ public final class StudioAppState {
         return capturedPhotoFilters[index]
     }
 
-    /// Sets a photo filter for one captured slot, or for all captured slots when `slot == nil`.
+    public func beautyForCapturedSlot(_ index: Int) -> Bool {
+        guard index >= 0, index < capturedPhotoBeauties.count else { return false }
+        return capturedPhotoBeauties[index]
+    }
+
+    /// Sets a color filter for one captured slot, or for all captured slots when `slot == nil`.
     public func setFilter(_ preset: PhotoFilterPreset, forCapturedSlot slot: Int?) {
         guard !isSavingPendingSession, !capturedPhotos.isEmpty else { return }
         pendingReviewError = nil
@@ -1482,6 +1535,62 @@ public final class StudioAppState {
         refreshProofImageAsync()
     }
 
+    /// Toggles Beauty (Photo -> Beauty -> Color) for one captured slot, or for all slots when `slot == nil`.
+    public func setBeauty(_ enabled: Bool, forCapturedSlot slot: Int?) {
+        guard !isSavingPendingSession, !capturedPhotos.isEmpty else { return }
+        guard isBeautyAllowedForActiveEvent || !enabled else { return }
+        pendingReviewError = nil
+        if capturedPhotoBeauties.count < capturedPhotos.count {
+            capturedPhotoBeauties.append(contentsOf: Array(repeating: false, count: capturedPhotos.count - capturedPhotoBeauties.count))
+        }
+        let affectedSlots: [Int]
+        if let slot {
+            guard slot >= 0, slot < capturedPhotoBeauties.count else { return }
+            capturedPhotoBeauties[slot] = enabled
+            affectedSlots = [slot]
+        } else {
+            for idx in 0..<capturedPhotoBeauties.count {
+                capturedPhotoBeauties[idx] = enabled
+            }
+            affectedSlots = Array(0..<capturedPhotoBeauties.count)
+        }
+        refreshProofImageAsync()
+        if isFiltersAllowedForActiveEvent {
+            regenerateSwatches(forSlots: affectedSlots)
+        }
+    }
+
+    private func regenerateSwatchesForAllCapturedSlots() {
+        regenerateSwatches(forSlots: Array(0..<capturedRawJPEGs.count))
+    }
+
+    private func regenerateSwatches(forSlots slots: [Int]) {
+        let beautyStrength = activeBeautyStrength
+        let filterStrength = activeFilterStrength
+        let gen = captureSequenceGeneration
+        for idx in slots where idx >= 0 && idx < capturedRawJPEGs.count {
+            let jpeg = capturedRawJPEGs[idx]
+            let beauty = beautyForCapturedSlot(idx)
+            Task { [weak self] in
+                let swatches = await Task.detached(priority: .userInitiated) {
+                    PhotoProcessor.generateFilterSwatches(
+                        from: jpeg,
+                        maxPixelSize: 180,
+                        beautyEnabled: beauty,
+                        beautyStrength: beautyStrength,
+                        filterStrength: filterStrength
+                    )
+                }.value
+                guard let self, self.captureSequenceGeneration == gen, idx < self.capturedRawJPEGs.count else { return }
+                var swatchNS: [PhotoFilterPreset: NSImage] = [:]
+                for (preset, cg) in swatches {
+                    swatchNS[preset] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                }
+                self.filterSwatchesBySlot[idx] = swatchNS
+            }
+        }
+    }
+
     /// Re-shoots a specific slot from the Visitor Review Sheet and returns to Review once captured.
     public func retakeSlotFromReview(_ slot: Int) {
         guard camera.status.available,
@@ -1497,50 +1606,77 @@ public final class StudioAppState {
         }
     }
 
-    private nonisolated static func exportLiveVideosIfNeeded(
+    /// Packs embedded Motion Photo H.264 clips directly inside the finished strip `.jpg` (and optional raw `.jpg` shots).
+    private nonisolated static func packMotionPhotosIfNeeded(
         mode: LiveVideoMode,
         document: LayoutDocument,
         slotClips: [[LiveMotionFrame]],
-        finalStills: [Data],
+        rawSourceStills: [Data],
+        processedRawPhotos: [Data],
+        collageJPEG: Data,
         photoFilters: [PhotoFilterPreset],
+        photoBeauties: [Bool],
+        beautyStrength: Double,
+        filterStrength: Double,
         mirrorClips: Bool
-    ) async -> (strip: Data?, reel: Data?) {
-        guard mode.recordsLiveMotion, !finalStills.isEmpty else { return (nil, nil) }
+    ) async -> (collageJPEG: Data, rawPhotos: [Data]) {
+        guard mode.recordsLiveMotion, !rawSourceStills.isEmpty else {
+            return (collageJPEG, processedRawPhotos)
+        }
         let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("infibooth-vid-\(UUID().uuidString)", isDirectory: true)
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("infibooth-motion-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: tempDir) }
         try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
-        var stripData: Data?
-        if mode.exportsMovingStrip {
-            let url = tempDir.appendingPathComponent("live_strip.mp4")
+        var finalCollage = collageJPEG
+        if mode.embedsMotionInStrip {
+            let stripURL = tempDir.appendingPathComponent("strip.mp4")
             let ok = await LiveVideoExporter.exportMovingStripMP4(
                 document: document,
                 slotClips: slotClips,
-                finalStills: finalStills,
+                finalStills: rawSourceStills,
                 photoFilters: photoFilters,
+                photoBeauties: photoBeauties,
+                beautyStrength: beautyStrength,
+                filterStrength: filterStrength,
                 mirrorClips: mirrorClips,
-                outputURL: url
+                outputURL: stripURL,
+                motionDurationSeconds: 2.0,
+                stillHoldSeconds: 1.0
             )
-            if ok { stripData = try? Data(contentsOf: url) }
+            if ok, let mp4Bytes = try? Data(contentsOf: stripURL),
+               let packed = MotionPhotoPacker.pack(jpegData: collageJPEG, mp4Data: mp4Bytes, presentationTimestampUs: 2_000_000) {
+                finalCollage = packed
+            }
         }
 
-        var reelData: Data?
-        if mode.exportsLiveReel {
-            let url = tempDir.appendingPathComponent("live_reel.mp4")
-            let ok = await LiveVideoExporter.exportLiveReelMP4(
-                slotClips: slotClips,
-                finalStills: finalStills,
-                photoFilters: photoFilters,
-                mirrorClips: mirrorClips,
-                outputURL: url
-            )
-            if ok { reelData = try? Data(contentsOf: url) }
+        var finalRaws = processedRawPhotos
+        if mode.embedsMotionInRaws {
+            for idx in 0..<min(rawSourceStills.count, finalRaws.count) {
+                let clip = idx < slotClips.count ? slotClips[idx] : []
+                guard !clip.isEmpty else { continue }
+                let shotURL = tempDir.appendingPathComponent("shot_\(idx).mp4")
+                let ok = await LiveVideoExporter.exportSingleShotMotionMP4(
+                    clip: clip,
+                    finalStill: rawSourceStills[idx],
+                    beautyEnabled: idx < photoBeauties.count ? photoBeauties[idx] : false,
+                    beautyStrength: beautyStrength,
+                    filter: idx < photoFilters.count ? photoFilters[idx] : .none,
+                    filterStrength: filterStrength,
+                    mirrorClip: mirrorClips,
+                    outputURL: shotURL
+                )
+                if ok, let mp4Bytes = try? Data(contentsOf: shotURL),
+                   let packed = MotionPhotoPacker.pack(jpegData: finalRaws[idx], mp4Data: mp4Bytes, presentationTimestampUs: 1_800_000) {
+                    finalRaws[idx] = packed
+                }
+            }
         }
-        return (stripData, reelData)
+
+        return (finalCollage, finalRaws)
     }
 
-    /// Commits the pending reviewed session: bakes each photo's chosen filter into collage, GIF, live videos, and originals once.
+    /// Commits the pending reviewed session: bakes Photo -> Beauty -> Color into collage, GIF, Motion Photo .jpg, and originals once.
     public func savePendingSession() {
         guard !isSavingPendingSession, !isCapturingSequence, !isRunningDryRun else { return }
         let needed = max(1, editor.document.captureCount)
@@ -1557,6 +1693,11 @@ public final class StudioAppState {
         let chosenFilters: [PhotoFilterPreset] = (0..<needed).map { idx in
             idx < capturedPhotoFilters.count ? capturedPhotoFilters[idx] : .none
         }
+        let chosenBeauties: [Bool] = (0..<needed).map { idx in
+            (ev.settings.beautyFilters && idx < capturedPhotoBeauties.count) ? capturedPhotoBeauties[idx] : false
+        }
+        let beautyStrength = ev.settings.beautyStrength
+        let filterStrength = ev.settings.filterStrength
         let docSnapshot = editor.document
         let storeCopy = store
         let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
@@ -1571,30 +1712,51 @@ public final class StudioAppState {
                     document: docSnapshot,
                     photoJPEGs: rawDatas,
                     photoFilters: chosenFilters,
+                    photoBeauties: chosenBeauties,
+                    beautyStrength: beautyStrength,
+                    filterStrength: filterStrength,
                     scale: 1.0
                 ),
-                      let collageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
+                      let baseCollageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
                     return nil
                 }
                 let filteredPhotos: [Data] = rawDatas.enumerated().map { idx, data in
-                    PhotoProcessor.processJPEGData(data, mirror: false, filter: chosenFilters[idx], quality: 0.94)
+                    PhotoProcessor.processJPEGData(
+                        data,
+                        mirror: false,
+                        beautyEnabled: chosenBeauties[idx],
+                        beautyStrength: beautyStrength,
+                        filter: chosenFilters[idx],
+                        filterStrength: filterStrength,
+                        quality: 0.94
+                    )
                 }
-                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, filters: chosenFilters, frameDelay: ev.settings.gifFrameDelay) : nil
-                let liveVideos = await Self.exportLiveVideosIfNeeded(
+                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(
+                    from: rawDatas,
+                    filters: chosenFilters,
+                    beautyFlags: chosenBeauties,
+                    beautyStrength: beautyStrength,
+                    filterStrength: filterStrength,
+                    frameDelay: ev.settings.gifFrameDelay
+                ) : nil
+                let packed = await Self.packMotionPhotosIfNeeded(
                     mode: liveMode,
                     document: docSnapshot,
                     slotClips: clipDatas,
-                    finalStills: rawDatas,
+                    rawSourceStills: rawDatas,
+                    processedRawPhotos: filteredPhotos,
+                    collageJPEG: baseCollageData,
                     photoFilters: chosenFilters,
+                    photoBeauties: chosenBeauties,
+                    beautyStrength: beautyStrength,
+                    filterStrength: filterStrength,
                     mirrorClips: mirrorClips
                 )
                 guard let summary = try? storeCopy.saveCompletedSession(
                     event: ev,
-                    captureImages: filteredPhotos,
-                    collageJPEG: collageData,
+                    captureImages: packed.rawPhotos,
+                    collageJPEG: packed.collageJPEG,
                     animatedGIF: gifData,
-                    liveStripMP4: liveVideos.strip,
-                    liveReelMP4: liveVideos.reel,
                     existingSessionID: existingID
                 ) else {
                     return nil
@@ -1632,6 +1794,7 @@ public final class StudioAppState {
                 self.capturedRawJPEGs.removeAll()
                 self.capturedLiveClips.removeAll()
                 self.capturedPhotoFilters.removeAll()
+                self.capturedPhotoBeauties.removeAll()
                 self.filterSwatchesBySlot.removeAll()
                 if let proofCG {
                     let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
@@ -1639,8 +1802,8 @@ public final class StudioAppState {
                     self.proofImage = ns
                 }
                 var extras: [String] = []
+                if summary.hasMotionPhoto { extras.append("Motion Photo") }
                 if summary.gifURL != nil { extras.append("GIF") }
-                if summary.liveStripURL != nil || summary.liveReelURL != nil { extras.append("Video") }
                 let suffix = extras.isEmpty ? "" : " + " + extras.joined(separator: " + ")
                 self.statusMessage = "Saved session \(summary.id.prefix(8).uppercased())\(suffix)"
             }
@@ -1675,6 +1838,7 @@ public final class StudioAppState {
         if !capturedRawJPEGs.isEmpty { capturedRawJPEGs.removeLast() }
         if !capturedLiveClips.isEmpty { capturedLiveClips.removeLast() }
         if !capturedPhotoFilters.isEmpty { capturedPhotoFilters.removeLast() }
+        if !capturedPhotoBeauties.isEmpty { capturedPhotoBeauties.removeLast() }
         filterSwatchesBySlot.removeValue(forKey: removedIndex)
         resetPendingReviewState()
         if let sel = selectedRetakeSlotIndex, sel >= capturedPhotos.count {
@@ -1694,6 +1858,7 @@ public final class StudioAppState {
         capturedRawJPEGs.removeAll()
         capturedLiveClips.removeAll()
         capturedPhotoFilters.removeAll()
+        capturedPhotoBeauties.removeAll()
         filterSwatchesBySlot.removeAll()
         lastProofImage = nil
         refreshProofImageAsync()
@@ -1747,8 +1912,13 @@ public final class StudioAppState {
         let activeEv = events.first(where: { $0.id == selectedEventID })
         let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
         let betweenDelay = max(0, activeEv?.settings.betweenShotDelay ?? 1)
-        let useFilterReview = isFiltersAllowedForActiveEvent
-        let defaultFilter = useFilterReview ? camera.activeFilter : .none
+        let useColorReview = isFiltersAllowedForActiveEvent
+        let useBeautyReview = isBeautyAllowedForActiveEvent
+        let useReview = useColorReview || useBeautyReview
+        let defaultFilter = useColorReview ? camera.activeFilter : .none
+        let defaultBeauty = useBeautyReview ? camera.activeBeautyEnabled : false
+        let beautyStrength = activeBeautyStrength
+        let filterStrength = activeFilterStrength
         let liveMode = activeEv?.settings.liveVideoMode ?? .off
         let wantsLiveVideo = liveMode.recordsLiveMotion
         let mirrorClips = camera.mirrorPhotos
@@ -1798,6 +1968,7 @@ public final class StudioAppState {
                         self.capturedRawJPEGs.removeAll()
                         self.capturedLiveClips.removeAll()
                         self.capturedPhotoFilters.removeAll()
+                        self.capturedPhotoBeauties.removeAll()
                         self.filterSwatchesBySlot.removeAll()
                     }
                 }
@@ -1826,12 +1997,19 @@ public final class StudioAppState {
                 let shotLiveClip = wantsLiveVideo ? self.camera.snapshotLiveBurst(windowSeconds: 2.0) : []
 
                 var didCaptureShot = false
-                // Non-destructive when filters are enabled: keep clean mirrored color so every guest can switch freely.
-                if let jpeg = await self.camera.captureStillJPEGAsync(bakeFilter: !useFilterReview) {
+                // Non-destructive when review is enabled: keep clean mirrored color so guests can toggle beauty & filters freely.
+                if let jpeg = await self.camera.captureStillJPEGAsync(bakeFilter: !useReview) {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
+                    let slotBeauty = (take < self.capturedPhotoBeauties.count) ? self.capturedPhotoBeauties[take] : defaultBeauty
                     let decoded: (CGImage?, [PhotoFilterPreset: CGImage]) = await Task.detached(priority: .userInitiated) {
                         let thumb = PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)
-                        let swatches = useFilterReview ? PhotoProcessor.generateFilterSwatches(from: jpeg, maxPixelSize: 180) : [:]
+                        let swatches = useColorReview ? PhotoProcessor.generateFilterSwatches(
+                            from: jpeg,
+                            maxPixelSize: 180,
+                            beautyEnabled: slotBeauty,
+                            beautyStrength: beautyStrength,
+                            filterStrength: filterStrength
+                        ) : [:]
                         return (thumb, swatches)
                     }.value
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
@@ -1847,16 +2025,18 @@ public final class StudioAppState {
                                 self.capturedLiveClips.append([])
                             }
                             self.capturedLiveClips[take] = shotLiveClip
-                            if take < self.capturedPhotoFilters.count {
-                                // Preserve existing filter choice when retaking this slot.
-                            } else {
+                            if take >= self.capturedPhotoFilters.count {
                                 self.capturedPhotoFilters.append(defaultFilter)
+                            }
+                            if take >= self.capturedPhotoBeauties.count {
+                                self.capturedPhotoBeauties.append(defaultBeauty)
                             }
                         } else {
                             self.capturedPhotos.append(img)
                             self.capturedRawJPEGs.append(jpeg)
                             self.capturedLiveClips.append(shotLiveClip)
                             self.capturedPhotoFilters.append(defaultFilter)
+                            self.capturedPhotoBeauties.append(defaultBeauty)
                         }
                         if !decoded.1.isEmpty {
                             var swatchNS: [PhotoFilterPreset: NSImage] = [:]
@@ -1890,11 +2070,15 @@ public final class StudioAppState {
 
                 let currentJPEGs = self.capturedRawJPEGs
                 let currentFilters = self.capturedPhotoFilters
+                let currentBeauties = self.capturedPhotoBeauties
                 let proofCG = await Task.detached(priority: .userInitiated) {
                     CollageRenderer.renderCGImage(
                         document: docSnapshot,
                         photoJPEGs: currentJPEGs,
                         photoFilters: currentFilters,
+                        photoBeauties: currentBeauties,
+                        beautyStrength: beautyStrength,
+                        filterStrength: filterStrength,
                         scale: 0.4
                     )
                 }.value
@@ -1913,7 +2097,7 @@ public final class StudioAppState {
 
             if Task.isCancelled || self.captureSequenceGeneration != seqGen || !didCaptureAny { return }
             if self.capturedRawJPEGs.count >= needed, let ev = activeEv {
-                if useFilterReview {
+                if useReview {
                     self.isReviewingPendingSession = true
                     if self.filterReviewStyle == .sheet || self.returnToReviewSheetAfterRetake {
                         self.showVisitorReviewSheet = true
@@ -1923,32 +2107,35 @@ public final class StudioAppState {
                     return
                 }
 
-                // Filters disabled for this event: keep instant auto-save behavior.
+                // Filters & Beauty disabled for this event: keep instant auto-save behavior.
                 let rawDatas = Array(self.capturedRawJPEGs.prefix(needed))
                 let clipDatas = Array(self.capturedLiveClips.prefix(needed))
                 let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
                 let existingID = retakeSlot != nil ? self.currentSessionID : nil
                 let saved: SessionSummary? = await Task.detached(priority: .userInitiated) {
                     guard let finalCG = CollageRenderer.renderCGImage(document: docSnapshot, photoJPEGs: rawDatas, scale: 1.0),
-                          let collageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
+                          let baseCollageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
                         return nil
                     }
                     let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, frameDelay: ev.settings.gifFrameDelay) : nil
-                    let liveVideos = await Self.exportLiveVideosIfNeeded(
+                    let packed = await Self.packMotionPhotosIfNeeded(
                         mode: liveMode,
                         document: docSnapshot,
                         slotClips: clipDatas,
-                        finalStills: rawDatas,
+                        rawSourceStills: rawDatas,
+                        processedRawPhotos: rawDatas,
+                        collageJPEG: baseCollageData,
                         photoFilters: Array(repeating: .none, count: rawDatas.count),
+                        photoBeauties: Array(repeating: false, count: rawDatas.count),
+                        beautyStrength: beautyStrength,
+                        filterStrength: filterStrength,
                         mirrorClips: mirrorClips
                     )
                     return try? storeCopy.saveCompletedSession(
                         event: ev,
-                        captureImages: rawDatas,
-                        collageJPEG: collageData,
+                        captureImages: packed.rawPhotos,
+                        collageJPEG: packed.collageJPEG,
                         animatedGIF: gifData,
-                        liveStripMP4: liveVideos.strip,
-                        liveReelMP4: liveVideos.reel,
                         existingSessionID: existingID
                     )
                 }.value
@@ -1957,8 +2144,8 @@ public final class StudioAppState {
                     self.resetPendingReviewState()
                     self.currentSessionID = saved.id
                     var extras: [String] = []
+                    if saved.hasMotionPhoto { extras.append("Motion Photo") }
                     if saved.gifURL != nil { extras.append("GIF") }
-                    if saved.liveStripURL != nil || saved.liveReelURL != nil { extras.append("Video") }
                     let suffix = extras.isEmpty ? "" : " + " + extras.joined(separator: " + ")
                     let verb = existingID != nil ? "Updated" : "Saved"
                     self.statusMessage = "\(verb) session \(saved.id.prefix(8).uppercased())\(suffix)"

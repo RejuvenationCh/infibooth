@@ -1213,14 +1213,31 @@ final class InfiBoothCoreTests: XCTestCase {
         ring.reset()
         XCTAssertTrue(ring.snapshot(windowSeconds: 5.0, now: 12.6).isEmpty)
 
-        // 3. EventSettings.liveVideoMode defaults to .off on legacy JSON and round-trips cleanly
+        // 3. EventSettings.liveVideoMode defaults to .off on legacy JSON and maps legacy MP4 modes cleanly
         let legacy = try JSONDecoder().decode(EventSettings.self, from: #"{"countdown":3}"#.data(using: .utf8)!)
         XCTAssertEqual(legacy.liveVideoMode, .off)
-        let encoded = try JSONEncoder().encode(EventSettings(liveVideoMode: .movingStrip))
-        let roundTripped = try JSONDecoder().decode(EventSettings.self, from: encoded)
-        XCTAssertEqual(roundTripped.liveVideoMode, .movingStrip)
+        XCTAssertFalse(legacy.beautyFilters)
+        XCTAssertEqual(legacy.beautyStrength, 0.55, accuracy: 0.001)
+        XCTAssertEqual(legacy.filterStrength, 1.0, accuracy: 0.001)
 
-        // 4. LiveVideoExporter encodes valid playable H.264 MP4s for both Moving Strip and Live Reel
+        let legacyStrip = try JSONDecoder().decode(EventSettings.self, from: #"{"live_video_mode":"moving_strip"}"#.data(using: .utf8)!)
+        XCTAssertEqual(legacyStrip.liveVideoMode, .motionStrip)
+        let legacyBoth = try JSONDecoder().decode(EventSettings.self, from: #"{"live_video_mode":"both"}"#.data(using: .utf8)!)
+        XCTAssertEqual(legacyBoth.liveVideoMode, .motionStripAndRaws)
+
+        let encoded = try JSONEncoder().encode(EventSettings(
+            liveVideoMode: .motionStrip,
+            beautyFilters: true,
+            beautyStrength: 0.72,
+            filterStrength: 0.65
+        ))
+        let roundTripped = try JSONDecoder().decode(EventSettings.self, from: encoded)
+        XCTAssertEqual(roundTripped.liveVideoMode, .motionStrip)
+        XCTAssertTrue(roundTripped.beautyFilters)
+        XCTAssertEqual(roundTripped.beautyStrength, 0.72, accuracy: 0.001)
+        XCTAssertEqual(roundTripped.filterStrength, 0.65, accuracy: 0.001)
+
+        // 4. LiveVideoExporter encodes H.264 MP4s and MotionPhotoPacker embeds them cleanly inside standard .jpg files
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-live-mp4-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: tmp) }
@@ -1248,61 +1265,172 @@ final class InfiBoothCoreTests: XCTestCase {
             fps: 12
         )
         XCTAssertTrue(stripOK)
+        let stripMP4 = try Data(contentsOf: stripURL)
         let stripAsset = AVURLAsset(url: stripURL)
         let stripTracks = try await stripAsset.loadTracks(withMediaType: .video)
         XCTAssertEqual(stripTracks.count, 1)
         let stripDuration = try await stripAsset.load(.duration).seconds
         XCTAssertGreaterThan(stripDuration, 1.0)
 
-        let reelURL = tmp.appendingPathComponent("live_reel.mp4")
-        let reelOK = await LiveVideoExporter.exportLiveReelMP4(
-            slotClips: [clip0, clip1],
-            finalStills: [jpg1, jpg2],
-            photoFilters: [.none, .warmFilm],
-            outputURL: reelURL,
+        let rawShotMP4URL = tmp.appendingPathComponent("shot_0.mp4")
+        let rawShotOK = await LiveVideoExporter.exportSingleShotMotionMP4(
+            clip: clip0,
+            finalStill: jpg1,
+            filter: .warmFilm,
+            outputURL: rawShotMP4URL,
             maxDimension: 480,
             fps: 12
         )
-        XCTAssertTrue(reelOK)
-        let reelAsset = AVURLAsset(url: reelURL)
-        let reelTracks = try await reelAsset.loadTracks(withMediaType: .video)
-        XCTAssertEqual(reelTracks.count, 1)
-        let reelDuration = try await reelAsset.load(.duration).seconds
-        XCTAssertGreaterThan(reelDuration, 1.0)
+        XCTAssertTrue(rawShotOK)
+        let rawShotMP4 = try Data(contentsOf: rawShotMP4URL)
 
-        // 5. Store persistence, Videos/ client export, and Watchlist Drive sync pick up both MP4s
+        // Pack into standard collage JPEG + verify dual XMP (MotionPhoto v2 + GCamera MicroVideo v1), EXIF preservation, and exact MP4 extraction
+        let exifBuf = NSMutableData()
+        let exifDest = try XCTUnwrap(CGImageDestinationCreateWithData(exifBuf, UTType.jpeg.identifier as CFString, 1, nil))
+        let exifOpts: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImageDestinationLossyCompressionQuality: 0.92,
+        ]
+        CGImageDestinationAddImage(exifDest, cg1, exifOpts as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(exifDest))
+        let exifJPEG = exifBuf as Data
+        XCTAssertEqual(PhotoProcessor.orientedPixelDimensions(of: exifJPEG).width, 120)
+
+        let packedCollage = try XCTUnwrap(MotionPhotoPacker.pack(jpegData: exifJPEG, mp4Data: stripMP4, presentationTimestampUs: 2_000_000))
+        XCTAssertGreaterThan(packedCollage.count, exifJPEG.count + stripMP4.count)
+        let packedDims = PhotoProcessor.orientedPixelDimensions(of: packedCollage)
+        XCTAssertEqual(packedDims.width, 120) // EXIF orientation 6 preserved (160x120 -> 120x160 upright)
+        XCTAssertEqual(packedDims.height, 160)
+
+        let xmpProbe = String(decoding: packedCollage.prefix(8192), as: UTF8.self)
+        XCTAssertTrue(xmpProbe.contains("MotionPhoto=\"1\""))
+        XCTAssertTrue(xmpProbe.contains("Container:Directory"))
+        XCTAssertTrue(xmpProbe.contains("MicroVideo=\"1\""))
+        XCTAssertTrue(xmpProbe.contains("MicroVideoOffset=\"\(stripMP4.count)\""))
+
+        let extractedMP4 = try XCTUnwrap(MotionPhotoPacker.extractEmbeddedMP4(from: packedCollage))
+        XCTAssertEqual(extractedMP4, stripMP4)
+
+        let packedRaw0 = try XCTUnwrap(MotionPhotoPacker.pack(jpegData: jpg1, mp4Data: rawShotMP4))
+        XCTAssertEqual(MotionPhotoPacker.extractEmbeddedMP4(from: packedRaw0), rawShotMP4)
+
+        // Plain JPEG has no motion photo header
+        let plainURL = tmp.appendingPathComponent("plain.jpg")
+        try jpg1.write(to: plainURL)
+        XCTAssertFalse(MotionPhotoPacker.hasMotionPhotoHeader(at: plainURL))
+        XCTAssertNil(MotionPhotoPacker.extractEmbeddedMP4(from: jpg1))
+
+        // 5. Store persistence, MVIMG_ client export, and Watchlist Drive sync use single .jpg files (zero standalone .mp4)
         let paths = AppPaths(dataRoot: tmp.appendingPathComponent("data", isDirectory: true))
         try paths.ensureDirectories()
         let store = EventAndSessionStore(paths: paths)
-        let ev = EventRecord(name: "ZV-E10 Live Gig", settings: EventSettings(liveVideoMode: .both))
+        let ev = EventRecord(name: "ZV-E10 Live Gig", settings: EventSettings(liveVideoMode: .motionStripAndRaws))
         try store.saveEvent(ev)
-        let stripBytes = try Data(contentsOf: stripURL)
-        let reelBytes = try Data(contentsOf: reelURL)
         let saved = try store.saveCompletedSession(
             event: ev,
-            captureImages: [jpg1, jpg2],
-            collageJPEG: jpg1,
-            liveStripMP4: stripBytes,
-            liveReelMP4: reelBytes
+            captureImages: [packedRaw0, jpg2],
+            collageJPEG: packedCollage
         )
-        XCTAssertEqual(saved.liveStripURL?.lastPathComponent, "live_strip.mp4")
-        XCTAssertEqual(saved.liveReelURL?.lastPathComponent, "live_reel.mp4")
+        XCTAssertTrue(saved.hasMotionPhoto)
+        XCTAssertNil(saved.liveStripURL)
+        XCTAssertNil(saved.liveReelURL)
 
         let listed = store.listSessions(eventID: ev.id)
-        XCTAssertEqual(listed.first?.liveStripURL?.lastPathComponent, "live_strip.mp4")
-        XCTAssertEqual(listed.first?.liveReelURL?.lastPathComponent, "live_reel.mp4")
+        XCTAssertEqual(listed.first?.hasMotionPhoto, true)
 
         let exportOut = try store.exportEventSessions(
             eventID: ev.id,
             eventName: ev.name,
             to: tmp.appendingPathComponent("exports", isDirectory: true)
         )
-        XCTAssertEqual(exportOut.videoCount, 2)
+        XCTAssertEqual(exportOut.collageCount, 1)
+        XCTAssertEqual(exportOut.videoCount, 0)
+        let exportedFiles = try fm.contentsOfDirectory(atPath: exportOut.destinationURL.path)
+        XCTAssertTrue(exportedFiles.contains(where: { $0.hasPrefix("MVIMG_") && $0.hasSuffix(".jpg") }))
 
         let scanner = SessionWatchlistScanner(paths: paths)
-        let pending = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false)
-        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_strip.mp4" }))
-        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_reel.mp4" }))
+        let pending = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: true)
+        XCTAssertTrue(pending.contains(where: { $0.uploadFilename.hasPrefix("MVIMG_") && $0.uploadFilename.hasSuffix("_collage.jpg") }))
+        XCTAssertTrue(pending.contains(where: { $0.uploadFilename.hasPrefix("MVIMG_") && $0.uploadFilename.hasSuffix("photo_01.jpg") }))
+        XCTAssertFalse(pending.contains(where: { $0.uploadFilename.hasSuffix(".mp4") }))
+
+        let treeWithMotion = DriveFolderLayout.flatWithRaw.previewTree(
+            eventName: "Wedding", includeRaw: true, includeGIF: false, liveVideoMode: .motionStripAndRaws
+        )
+        XCTAssertTrue(treeWithMotion.contains("MVIMG_session_1_collage.jpg"))
+        XCTAssertFalse(treeWithMotion.contains(".mp4"))
+    }
+
+    func testBeautyFilterStrengthAndPipelineOrder() throws {
+        // Build a synthetic warm skin-tone portrait tile with alternating noise pixels
+        let noisyPNG = try makeTestPNG(width: 240, height: 240, hasAlpha: false) { ctx in
+            for y in stride(from: 0, to: 240, by: 2) {
+                for x in stride(from: 0, to: 240, by: 2) {
+                    let bump: CGFloat = ((x + y) / 2) % 2 == 0 ? 0.08 : -0.08
+                    ctx.setFillColor(CGColor(
+                        srgbRed: min(1, max(0, 0.84 + bump)),
+                        green: min(1, max(0, 0.65 + bump)),
+                        blue: min(1, max(0, 0.54 + bump)),
+                        alpha: 1.0
+                    ))
+                    ctx.fill(CGRect(x: x, y: y, width: 2, height: 2))
+                }
+            }
+        }
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(noisyPNG as CFData, nil))
+        let baseCG = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+
+        // Beauty enabled smooths texture while preserving exact image dimensions
+        let beautified = PhotoProcessor.process(
+            cgImage: baseCG,
+            mirror: false,
+            beautyEnabled: true,
+            beautyStrength: 0.85,
+            filter: .none,
+            filterStrength: 1.0
+        )
+        XCTAssertEqual(beautified.width, 240)
+        XCTAssertEqual(beautified.height, 240)
+
+        func localContrast(_ cg: CGImage) throws -> CGFloat {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            var sum: CGFloat = 0
+            for x in stride(from: 40, to: 200, by: 4) {
+                let c1 = try XCTUnwrap(rep.colorAt(x: x, y: 120)?.usingColorSpace(.sRGB))
+                let c2 = try XCTUnwrap(rep.colorAt(x: x + 2, y: 120)?.usingColorSpace(.sRGB))
+                sum += abs(c1.redComponent - c2.redComponent)
+            }
+            return sum
+        }
+        XCTAssertLessThan(try localContrast(beautified), try localContrast(baseCG))
+
+        // Pipeline order: Photo -> Beauty -> Color Filter (.bw must stay strictly monochrome!)
+        let beautyThenBW = PhotoProcessor.process(
+            cgImage: baseCG,
+            mirror: false,
+            beautyEnabled: true,
+            beautyStrength: 0.7,
+            filter: .bw,
+            filterStrength: 1.0
+        )
+        let bwPx = try XCTUnwrap(NSBitmapImageRep(cgImage: beautyThenBW).colorAt(x: 120, y: 120)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(abs(bwPx.redComponent - bwPx.blueComponent), 0.04)
+
+        // Operator color filter strength 0.45 on .bw partially desaturates (strictly between full color and full B&W)
+        let halfBW = PhotoProcessor.process(
+            cgImage: baseCG,
+            mirror: false,
+            beautyEnabled: false,
+            beautyStrength: 0.55,
+            filter: .bw,
+            filterStrength: 0.45
+        )
+        let origPx = try XCTUnwrap(NSBitmapImageRep(cgImage: baseCG).colorAt(x: 120, y: 120)?.usingColorSpace(.sRGB))
+        let halfPx = try XCTUnwrap(NSBitmapImageRep(cgImage: halfBW).colorAt(x: 120, y: 120)?.usingColorSpace(.sRGB))
+        let origSpread = origPx.redComponent - origPx.blueComponent
+        let halfSpread = halfPx.redComponent - halfPx.blueComponent
+        XCTAssertGreaterThan(halfSpread, 0.05)
+        XCTAssertLessThan(halfSpread, origSpread - 0.05)
     }
 
     func testRunProcessWithTimeoutCapturesFastProcessStdoutReliably() throws {
@@ -1424,14 +1552,26 @@ final class InfiBoothCoreTests: XCTestCase {
             ]
         )
 
+        let tBeauty = CFAbsoluteTimeGetCurrent()
         let collageCG = try XCTUnwrap(CollageRenderer.renderCGImage(
             document: doc,
             photoJPEGs: [shot1, shot2],
             photoFilters: [.none, .warmFilm],
+            photoBeauties: [true, true],
+            beautyStrength: 0.55,
+            filterStrength: 0.85,
             scale: 1.0
         ))
+        let beautyCollageSec = CFAbsoluteTimeGetCurrent() - tBeauty
         let collageJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: collageCG, quality: 0.92))
-        let gifData = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(from: [shot1, shot2], filters: [.none, .warmFilm], frameDelay: 0.45))
+        let gifData = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(
+            from: [shot1, shot2],
+            filters: [.none, .warmFilm],
+            beautyFlags: [true, true],
+            beautyStrength: 0.55,
+            filterStrength: 0.85,
+            frameDelay: 0.45
+        ))
 
         let stripURL = tmp.appendingPathComponent("live_strip.mp4")
         let stripOK = await LiveVideoExporter.exportMovingStripMP4(
@@ -1439,39 +1579,32 @@ final class InfiBoothCoreTests: XCTestCase {
             slotClips: [burst1, burst2],
             finalStills: [shot1, shot2],
             photoFilters: [.none, .warmFilm],
+            photoBeauties: [true, true],
+            beautyStrength: 0.55,
+            filterStrength: 0.85,
             outputURL: stripURL
         )
         XCTAssertTrue(stripOK)
+        let stripMP4 = try Data(contentsOf: stripURL)
         let stripAsset = AVURLAsset(url: stripURL)
         let stripTracks = try await stripAsset.loadTracks(withMediaType: .video)
         XCTAssertEqual(stripTracks.count, 1)
         let stripDur = try await stripAsset.load(.duration).seconds
-        let stripSize = (try? Data(contentsOf: stripURL).count) ?? 0
         XCTAssertGreaterThan(stripDur, 2.0)
 
-        let reelURL = tmp.appendingPathComponent("live_reel.mp4")
-        let reelOK = await LiveVideoExporter.exportLiveReelMP4(
-            slotClips: [burst1, burst2],
-            finalStills: [shot1, shot2],
-            photoFilters: [.none, .warmFilm],
-            outputURL: reelURL
-        )
-        XCTAssertTrue(reelOK)
-        let reelAsset = AVURLAsset(url: reelURL)
-        let reelTracks = try await reelAsset.loadTracks(withMediaType: .video)
-        XCTAssertEqual(reelTracks.count, 1)
-        let reelDur = try await reelAsset.load(.duration).seconds
-        let reelSize = (try? Data(contentsOf: reelURL).count) ?? 0
-        XCTAssertGreaterThan(reelDur, 3.0)
+        let motionJPEG = try XCTUnwrap(MotionPhotoPacker.pack(jpegData: collageJPEG, mp4Data: stripMP4, presentationTimestampUs: 2_000_000))
+        let motionDims = PhotoProcessor.orientedPixelDimensions(of: motionJPEG)
+        XCTAssertEqual(motionDims.width, 600)
+        XCTAssertEqual(motionDims.height, 1200)
+        XCTAssertEqual(MotionPhotoPacker.extractEmbeddedMP4(from: motionJPEG), stripMP4)
 
         print("""
         [HW_E2E_METRICS] model=\(engine.status.model)
         [HW_E2E_METRICS] burst1=\(burst1.count)f burst2=\(burst2.count)f
         [HW_E2E_METRICS] shot1=\(dims1.width)x\(dims1.height) \(shot1.count)B in \(String(format: "%.2f", d1))s
         [HW_E2E_METRICS] shot2=\(dims2.width)x\(dims2.height) \(shot2.count)B in \(String(format: "%.2f", d2))s
-        [HW_E2E_METRICS] collage=\(collageJPEG.count)B gif=\(gifData.count)B
-        [HW_E2E_METRICS] live_strip.mp4=\(stripSize)B dur=\(String(format: "%.2f", stripDur))s
-        [HW_E2E_METRICS] live_reel.mp4=\(reelSize)B dur=\(String(format: "%.2f", reelDur))s
+        [HW_E2E_METRICS] beauty+collage=\(String(format: "%.2f", beautyCollageSec))s plain=\(collageJPEG.count)B gif=\(gifData.count)B
+        [HW_E2E_METRICS] MVIMG_strip.jpg=\(motionJPEG.count)B (embedded_mp4=\(stripMP4.count)B dur=\(String(format: "%.2f", stripDur))s)
         """)
     }
 }

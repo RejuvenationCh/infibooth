@@ -3,6 +3,7 @@ import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 
 public enum PhotoFilterPreset: String, CaseIterable, Identifiable, Sendable {
     case none = "none"
@@ -87,11 +88,27 @@ public enum PhotoProcessor {
         return (w, h)
     }
 
-    /// Processes a CGImage with optional horizontal mirror and CoreImage filter.
-    public static func process(cgImage: CGImage, mirror: Bool, filter: PhotoFilterPreset) -> CGImage {
-        guard mirror || filter != .none else { return cgImage }
+    /// Processes a CGImage in order: mirror -> optional Beauty filter -> optional Color filter.
+    public static func process(
+        cgImage: CGImage,
+        mirror: Bool,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filter: PhotoFilterPreset,
+        filterStrength: Double = 1.0
+    ) -> CGImage {
+        let needsBeauty = beautyEnabled && beautyStrength > 0.01
+        let needsColor = filter != .none && filterStrength > 0.01
+        guard mirror || needsBeauty || needsColor else { return cgImage }
         let input = CIImage(cgImage: cgImage)
-        let output = applyPipeline(to: input, mirror: mirror, filter: filter)
+        let output = applyPipeline(
+            to: input,
+            mirror: mirror,
+            beautyEnabled: needsBeauty,
+            beautyStrength: beautyStrength,
+            filter: filter,
+            filterStrength: filterStrength
+        )
         let rect = output.extent.integral
         guard rect.width > 0, rect.height > 0,
               let rendered = sharedContext.createCGImage(output, from: rect) else {
@@ -100,18 +117,30 @@ public enum PhotoProcessor {
         return rendered
     }
 
-    /// Processes JPEG/PNG bytes honoring EXIF orientation BEFORE horizontal mirror and filter.
+    /// Processes JPEG/PNG bytes honoring EXIF orientation BEFORE mirror -> Beauty -> Color filter.
     public static func processJPEGData(
         _ data: Data,
         mirror: Bool,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
         filter: PhotoFilterPreset,
+        filterStrength: Double = 1.0,
         quality: CGFloat = 0.94
     ) -> Data {
-        guard mirror || filter != .none else { return data }
+        let needsBeauty = beautyEnabled && beautyStrength > 0.01
+        let needsColor = filter != .none && filterStrength > 0.01
+        guard mirror || needsBeauty || needsColor else { return data }
         guard let input = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             return data
         }
-        let output = applyPipeline(to: input, mirror: mirror, filter: filter)
+        let output = applyPipeline(
+            to: input,
+            mirror: mirror,
+            beautyEnabled: needsBeauty,
+            beautyStrength: beautyStrength,
+            filter: filter,
+            filterStrength: filterStrength
+        )
         let rect = output.extent.integral
         guard rect.width > 0, rect.height > 0,
               let cg = sharedContext.createCGImage(output, from: rect),
@@ -124,31 +153,53 @@ public enum PhotoProcessor {
     /// Generates small visual preview swatches for all filter presets from a single captured photo.
     public static func generateFilterSwatches(
         from data: Data,
-        maxPixelSize: Int = 180
+        maxPixelSize: Int = 180,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0
     ) -> [PhotoFilterPreset: CGImage] {
         guard let base = decodeOrientedCGImage(from: data, maxPixelSize: max(64, maxPixelSize)) else {
             return [:]
         }
-        return generateFilterSwatches(from: base, maxPixelSize: maxPixelSize)
+        return generateFilterSwatches(
+            from: base,
+            maxPixelSize: maxPixelSize,
+            beautyEnabled: beautyEnabled,
+            beautyStrength: beautyStrength,
+            filterStrength: filterStrength
+        )
     }
 
-    /// Generates small visual preview swatches for all filter presets from an in-memory CGImage (e.g. live preview frame).
+    /// Generates small visual preview swatches for all filter presets from an in-memory CGImage.
     public static func generateFilterSwatches(
         from cgImage: CGImage,
-        maxPixelSize: Int = 140
+        maxPixelSize: Int = 140,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0
     ) -> [PhotoFilterPreset: CGImage] {
         let limit = CGFloat(max(64, maxPixelSize))
         let longest = CGFloat(max(cgImage.width, cgImage.height))
-        let base: CGImage = {
+        let scaledBase: CGImage = {
             if longest > limit, let scaled = CollageRenderer.downscaleCGImage(cgImage, scale: limit / longest) {
                 return scaled
             }
             return cgImage
         }()
+        // Apply beauty once up front so all 6 color swatches share the exact same beauty pass.
+        let base = beautyEnabled
+            ? process(cgImage: scaledBase, mirror: false, beautyEnabled: true, beautyStrength: beautyStrength, filter: .none)
+            : scaledBase
         var results: [PhotoFilterPreset: CGImage] = [:]
         results.reserveCapacity(PhotoFilterPreset.allCases.count)
         for preset in PhotoFilterPreset.allCases {
-            results[preset] = process(cgImage: base, mirror: false, filter: preset)
+            results[preset] = process(
+                cgImage: base,
+                mirror: false,
+                beautyEnabled: false,
+                filter: preset,
+                filterStrength: filterStrength
+            )
         }
         return results
     }
@@ -157,6 +208,9 @@ public enum PhotoProcessor {
     public static func exportAnimatedGIF(
         from jpegs: [Data],
         filters: [PhotoFilterPreset] = [],
+        beautyFlags: [Bool] = [],
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0,
         frameDelay: Double = 0.65,
         maxPixelSize: Int = 900
     ) -> Data? {
@@ -168,7 +222,15 @@ public enum PhotoProcessor {
         for (idx, data) in jpegs.enumerated() {
             guard let base = decodeOrientedCGImage(from: data, maxPixelSize: limit) else { continue }
             let preset = idx < filters.count ? filters[idx] : .none
-            let filtered = process(cgImage: base, mirror: false, filter: preset)
+            let beauty = idx < beautyFlags.count ? beautyFlags[idx] : false
+            let filtered = process(
+                cgImage: base,
+                mirror: false,
+                beautyEnabled: beauty,
+                beautyStrength: beautyStrength,
+                filter: preset,
+                filterStrength: filterStrength
+            )
             decoded.append(filtered)
         }
         guard decoded.count >= 2 else { return nil }
@@ -211,8 +273,15 @@ public enum PhotoProcessor {
         return outData as Data
     }
 
-    // MARK: - Internal CoreImage & Framing Helpers
-    private static func applyPipeline(to input: CIImage, mirror: Bool, filter: PhotoFilterPreset) -> CIImage {
+    // MARK: - Internal CoreImage, Vision Beauty & Framing Helpers
+    private static func applyPipeline(
+        to input: CIImage,
+        mirror: Bool,
+        beautyEnabled: Bool,
+        beautyStrength: Double,
+        filter: PhotoFilterPreset,
+        filterStrength: Double
+    ) -> CIImage {
         var img = input
         // Translate origin to (0, 0) so transforms stay strictly positive and predictable.
         if img.extent.origin != .zero {
@@ -225,6 +294,141 @@ public enum PhotoProcessor {
                 .transformed(by: CGAffineTransform(translationX: w, y: 0))
         }
 
+        // Stage 1: Photo -> Beauty Filter (runs before color grading so B&W / film looks stay true).
+        if beautyEnabled {
+            let clampedBeauty = max(0.0, min(1.0, beautyStrength))
+            if clampedBeauty > 0.01 {
+                img = applyBeauty(to: img, strength: clampedBeauty)
+            }
+        }
+
+        // Stage 2: Beauty -> Color Filter (blended at operator's per-event filterStrength).
+        let clampedFilter = CGFloat(max(0.0, min(1.0, filterStrength)))
+        guard filter != .none, clampedFilter > 0.01 else {
+            return img
+        }
+        let styled = applyColorPreset(filter, to: img)
+        if clampedFilter >= 0.99 {
+            return styled
+        }
+        return blend(overlay: styled, over: img, alpha: clampedFilter)
+    }
+
+    /// Face-aware native Vision + CoreImage beauty pass: smooths skin texture while keeping eyes, hair, and clothes sharp.
+    private static func applyBeauty(to image: CIImage, strength: Double) -> CIImage {
+        let extent = image.extent
+        let minDim = Double(min(extent.width, extent.height))
+        guard minDim >= 16 else { return image }
+
+        // Edge-preserving noise reduction keeps eyes/lashes crisp while softening pores.
+        var smooth = image
+        if let nr = CIFilter(name: "CINoiseReduction") {
+            nr.setValue(image, forKey: kCIInputImageKey)
+            nr.setValue(0.018 + 0.042 * strength, forKey: "inputNoiseLevel")
+            nr.setValue(max(0.15, 0.50 - 0.25 * strength), forKey: "inputSharpness")
+            if let out = nr.outputImage?.cropped(to: extent) {
+                smooth = out
+            }
+        }
+
+        // Resolution-normalized soft diffusion layer for natural even skin tone.
+        let blurRadius = max(1.0, min(18.0, minDim * 0.0055 * strength))
+        if let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.setValue(smooth.clampedToExtent(), forKey: kCIInputImageKey)
+            blur.setValue(blurRadius, forKey: kCIInputRadiusKey)
+            if let blurred = blur.outputImage?.cropped(to: extent) {
+                smooth = blend(overlay: blurred, over: smooth, alpha: CGFloat(0.22 + 0.34 * strength))
+            }
+        }
+
+        // Gentle shadow lift and subtle studio glow.
+        if let hs = CIFilter(name: "CIHighlightShadowAdjust") {
+            hs.setValue(smooth, forKey: kCIInputImageKey)
+            hs.setValue(0.10 * strength, forKey: "inputShadowAmount")
+            hs.setValue(1.0 - 0.04 * strength, forKey: "inputHighlightAmount")
+            if let out = hs.outputImage?.cropped(to: extent) {
+                smooth = out
+            }
+        }
+        if strength > 0.35 {
+            let bloomRadius = max(4.0, min(28.0, minDim * 0.014))
+            let glow = applyBloom(to: smooth, radius: bloomRadius, intensity: 0.16 * (strength - 0.25))
+            smooth = blend(overlay: glow, over: smooth, alpha: CGFloat(0.28 * strength))
+        }
+
+        // Restrict full smoothing primarily to Vision-detected faces; fall back to gentle global polish when 0 faces.
+        if let faceMask = detectFaceFeatheredMask(for: image) {
+            let baseGlow = blend(overlay: smooth, over: image, alpha: CGFloat(0.22 * strength))
+            if let maskBlend = CIFilter(name: "CIBlendWithMask") {
+                maskBlend.setValue(smooth, forKey: kCIInputImageKey)
+                maskBlend.setValue(baseGlow, forKey: kCIInputBackgroundImageKey)
+                maskBlend.setValue(faceMask, forKey: kCIInputMaskImageKey)
+                if let masked = maskBlend.outputImage?.cropped(to: extent) {
+                    return masked
+                }
+            }
+        }
+        return blend(overlay: smooth, over: image, alpha: CGFloat(0.35 + 0.50 * strength))
+    }
+
+    private static func detectFaceFeatheredMask(for image: CIImage) -> CIImage? {
+        let extent = image.extent
+        let longest = max(extent.width, extent.height)
+        guard longest >= 48 else { return nil }
+
+        // Downscale proxy to <= 480px so Vision face detection completes in a few milliseconds even on 24MP stills.
+        let proxyImage: CIImage = {
+            if longest > 480 {
+                let s = 480.0 / longest
+                return image.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            }
+            return image
+        }()
+
+        let request = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(ciImage: proxyImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let faces = request.results, !faces.isEmpty else { return nil }
+
+        var combinedMask = CIImage(color: .clear).cropped(to: extent)
+        for face in faces {
+            let bb = face.boundingBox
+            let cx = extent.minX + (bb.midX * extent.width)
+            let cy = extent.minY + (bb.midY * extent.height)
+            let rx = max(12.0, bb.width * extent.width * 0.64)
+            let ry = max(12.0, bb.height * extent.height * 0.72)
+            let r = max(rx, ry)
+
+            guard let grad = CIFilter(name: "CIRadialGradient") else { continue }
+            grad.setValue(CIVector(x: 0, y: 0), forKey: "inputCenter")
+            grad.setValue(r * 0.55, forKey: "inputRadius0")
+            grad.setValue(r * 1.15, forKey: "inputRadius1")
+            grad.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 1), forKey: "inputColor0")
+            grad.setValue(CIColor(red: 1, green: 1, blue: 1, alpha: 0), forKey: "inputColor1")
+            guard var oval = grad.outputImage else { continue }
+            let scaleX = rx / r
+            let scaleY = ry / r
+            oval = oval
+                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+                .transformed(by: CGAffineTransform(translationX: cx, y: cy))
+                .cropped(to: extent)
+
+            if let maxComp = CIFilter(name: "CIMaximumCompositing") {
+                maxComp.setValue(oval, forKey: kCIInputImageKey)
+                maxComp.setValue(combinedMask, forKey: kCIInputBackgroundImageKey)
+                if let merged = maxComp.outputImage?.cropped(to: extent) {
+                    combinedMask = merged
+                }
+            }
+        }
+        return combinedMask
+    }
+
+    private static func applyColorPreset(_ filter: PhotoFilterPreset, to img: CIImage) -> CIImage {
         switch filter {
         case .none:
             return img

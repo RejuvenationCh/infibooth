@@ -53,12 +53,15 @@ public enum CollageRenderer {
         return NSImage(cgImage: outCG, size: NSSize(width: outCG.width, height: outCG.height))
     }
 
-    /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers with optional per-photo filters.
+    /// Swift-6 Sendable off-main-thread render entry point using raw JPEG/PNG Data buffers with per-photo beauty + color filters.
     /// When `scale < 1.0` and `maxPhotoPixelSize == nil`, automatically caps photo decode size to keep preview renders fast.
     public static func renderCGImage(
         document: LayoutDocument,
         photoJPEGs: [Data],
         photoFilters: [PhotoFilterPreset] = [],
+        photoBeauties: [Bool] = [],
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0,
         scale: CGFloat = 1.0,
         maxPhotoPixelSize: Int? = nil
     ) -> CGImage? {
@@ -73,7 +76,15 @@ public enum CollageRenderer {
         let cgs: [CGImage?] = photoJPEGs.enumerated().map { idx, data in
             guard let oriented = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: decodeCap) else { return nil }
             let filter = idx < photoFilters.count ? photoFilters[idx] : .none
-            return PhotoProcessor.process(cgImage: oriented, mirror: false, filter: filter)
+            let beauty = idx < photoBeauties.count ? photoBeauties[idx] : false
+            return PhotoProcessor.process(
+                cgImage: oriented,
+                mirror: false,
+                beautyEnabled: beauty,
+                beautyStrength: beautyStrength,
+                filter: filter,
+                filterStrength: filterStrength
+            )
         }
         return renderCGImage(document: document, photoCGImages: cgs, scale: scale)
     }
