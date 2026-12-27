@@ -49,6 +49,7 @@ struct CaptureWorkspaceView: View {
     @ScaledMetric(relativeTo: .body) private var thumbHeight: CGFloat = 60
     @ScaledMetric(relativeTo: .caption) private var inlineSwatchWidth: CGFloat = 68
     @ScaledMetric(relativeTo: .caption) private var inlineSwatchHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .largeTitle) private var countdownFontSize: CGFloat = 112
     @State private var keyMonitor: Any?
     /// `nil` targets all photos in inline review; otherwise targets a specific photo index.
     @State private var inlineFilterTargetSlot: Int? = nil
@@ -448,15 +449,16 @@ struct CaptureWorkspaceView: View {
                 if let count = state.countdownValue {
                     ZStack {
                         Color.black.opacity(0.45)
-                        VStack(spacing: 18) {
+                        VStack(spacing: 12) {
+                            // True vector font size avoids bitmap blur from scaleEffect on large Retina digits.
                             Text("\(count)")
-                                .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-                                .scaleEffect(2.4)
+                                .font(.system(size: countdownFontSize, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                                 .contentTransition(.numericText())
                             Text("Press Esc to cancel")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.75))
+                                .foregroundStyle(.white.opacity(0.80))
                         }
                     }
                 } else if state.isWaitingForShutter {

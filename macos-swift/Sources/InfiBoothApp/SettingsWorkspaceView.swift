@@ -1,6 +1,7 @@
 import AppKit
 import InfiBoothCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case appearance = "Appearance"
@@ -240,9 +241,35 @@ struct SettingsWorkspaceView: View {
                 .padding(.vertical, 2)
             }
 
-            Section("Capture & Filter Review") {
-                Toggle("Countdown & Shutter Sounds", isOn: $state.countdownAudioEnabled)
+            Section("Capture, Audio & Filter Review") {
+                Toggle("Master Booth Audio", isOn: $state.countdownAudioEnabled)
                 Toggle("Screen Flash on Capture", isOn: $state.shutterFlashEnabled)
+
+                if state.countdownAudioEnabled {
+                    audioCueRow(
+                        cue: .countdown,
+                        enabled: $state.countdownSoundEnabled,
+                        palette: p,
+                        extraContent: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("Countdown Timing", selection: $state.countdownAudioMode) {
+                                    ForEach(CountdownAudioMode.allCases) { mode in
+                                        Text(mode.label).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .controlSize(.small)
+                                Text(state.countdownAudioMode.summary)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    )
+
+                    audioCueRow(cue: .shutter, enabled: $state.shutterSoundEnabled, palette: p)
+                    audioCueRow(cue: .photoTaken, enabled: $state.photoTakenSoundEnabled, palette: p)
+                    audioCueRow(cue: .skipped, enabled: $state.skippedSoundEnabled, palette: p)
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Visitor Filter Picker")
@@ -251,7 +278,7 @@ struct SettingsWorkspaceView: View {
                         filterReviewCard(style: .sheet, palette: p)
                         filterReviewCard(style: .inline, palette: p)
                     }
-                    Text("Shown after the last shot before saving whenever Photo Filters are enabled for the event.")
+                    Text("Shown after the last shot before saving whenever Color or Beauty Filters are enabled for the event.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -275,6 +302,71 @@ struct SettingsWorkspaceView: View {
                 Toggle("Show Live Magenta Measurements by default", isOn: $state.defaultMeasurements)
             }
         }
+    }
+
+    private func pickCustomAudio(for cue: StudioAudioCue) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(cue.title) Audio"
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            state.importCustomAudio(from: url, for: cue)
+        }
+    }
+
+    private func audioCueRow<Extra: View>(
+        cue: StudioAudioCue,
+        enabled: Binding<Bool>,
+        palette p: StudioPalette,
+        @ViewBuilder extraContent: () -> Extra = { EmptyView() }
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Toggle(cue.title, isOn: enabled)
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button {
+                    state.previewAudioCue(cue)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.caption2)
+                }
+                .studioButton(p, variant: .subtle, compact: true)
+                .help("Test \(cue.title.lowercased()) audio")
+                .accessibilityLabel("Test \(cue.title) audio")
+            }
+
+            if enabled.wrappedValue {
+                HStack(spacing: 8) {
+                    Text(state.customAudioDisplayName(for: cue))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Choose Audio…") {
+                        pickCustomAudio(for: cue)
+                    }
+                    .studioButton(p, variant: .secondary, compact: true)
+
+                    if state.hasCustomAudio(for: cue) {
+                        Button("Reset") {
+                            state.clearCustomAudio(for: cue)
+                        }
+                        .studioButton(p, variant: .subtle, compact: true)
+                    }
+                }
+
+                extraContent()
+            }
+        }
+        .padding(9)
+        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(studioHex: p.border), lineWidth: 0.75)
+        )
     }
 
     private func panelLayoutCard(title: String, subtitle: String, swapped: Bool, palette p: StudioPalette) -> some View {

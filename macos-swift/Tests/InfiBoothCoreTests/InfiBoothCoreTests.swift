@@ -1451,6 +1451,46 @@ final class InfiBoothCoreTests: XCTestCase {
         }
     }
 
+    func testCountdownAudioModesAndCustomCueImport() throws {
+        // Every 1s plays on every tick of every shot
+        XCTAssertTrue(CountdownAudioMode.perSecond.shouldPlay(atSecond: 3, countdownTotal: 3, shotOffset: 0))
+        XCTAssertTrue(CountdownAudioMode.perSecond.shouldPlay(atSecond: 2, countdownTotal: 3, shotOffset: 0))
+        XCTAssertTrue(CountdownAudioMode.perSecond.shouldPlay(atSecond: 1, countdownTotal: 3, shotOffset: 1))
+
+        // Once per shot plays only at the start of each photo's countdown
+        XCTAssertTrue(CountdownAudioMode.oncePerShot.shouldPlay(atSecond: 3, countdownTotal: 3, shotOffset: 0))
+        XCTAssertFalse(CountdownAudioMode.oncePerShot.shouldPlay(atSecond: 2, countdownTotal: 3, shotOffset: 0))
+        XCTAssertTrue(CountdownAudioMode.oncePerShot.shouldPlay(atSecond: 3, countdownTotal: 3, shotOffset: 1))
+        XCTAssertFalse(CountdownAudioMode.oncePerShot.shouldPlay(atSecond: 1, countdownTotal: 3, shotOffset: 1))
+
+        // Once per sequence plays only at the start of the first shot's countdown
+        XCTAssertTrue(CountdownAudioMode.oncePerSequence.shouldPlay(atSecond: 3, countdownTotal: 3, shotOffset: 0))
+        XCTAssertFalse(CountdownAudioMode.oncePerSequence.shouldPlay(atSecond: 2, countdownTotal: 3, shotOffset: 0))
+        XCTAssertFalse(CountdownAudioMode.oncePerSequence.shouldPlay(atSecond: 3, countdownTotal: 3, shotOffset: 1))
+
+        // Importing a custom audio file copies it into paths.audioDir so moving the original file never breaks gigs
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-audio-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let paths = AppPaths(dataRoot: tmp.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+
+        let srcFile = tmp.appendingPathComponent("my_beep.wav")
+        try Data("RIFF0000WAVE".utf8).write(to: srcFile)
+
+        let imported = try XCTUnwrap(AudioCueStorage.importCustomAudio(from: srcFile, for: .countdown, paths: paths))
+        XCTAssertTrue(imported.path.hasPrefix(paths.audioDir.path))
+        XCTAssertTrue(fm.fileExists(atPath: imported.path))
+        XCTAssertEqual(try Data(contentsOf: imported), Data("RIFF0000WAVE".utf8))
+
+        // Replacing the same cue removes the prior imported file cleanly
+        let srcFile2 = tmp.appendingPathComponent("voiceover.mp3")
+        try Data("ID3TEST".utf8).write(to: srcFile2)
+        let imported2 = try XCTUnwrap(AudioCueStorage.importCustomAudio(from: srcFile2, for: .countdown, paths: paths))
+        XCTAssertFalse(fm.fileExists(atPath: imported.path))
+        XCTAssertTrue(fm.fileExists(atPath: imported2.path))
+    }
+
     func testLibGPhotoLibraryResolutionAndSummaryParsing() throws {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-libgp-\(UUID().uuidString)")

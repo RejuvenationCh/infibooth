@@ -187,8 +187,39 @@ public final class StudioAppState {
             }
         }
     }
+    /// Master booth audio switch (also toggled from the Capture toolbar speaker button).
     public var countdownAudioEnabled: Bool {
-        didSet { schedulePrefWrite(section: "Operator", key: "COUNTDOWN_AUDIO", value: countdownAudioEnabled ? "true" : "false") }
+        didSet {
+            schedulePrefWrite(section: "Operator", key: "COUNTDOWN_AUDIO", value: countdownAudioEnabled ? "true" : "false")
+            if !countdownAudioEnabled { audioPlayer.stopAll() }
+        }
+    }
+    public var countdownSoundEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Audio", key: "COUNTDOWN_ENABLED", value: countdownSoundEnabled ? "true" : "false") }
+    }
+    public var countdownAudioMode: CountdownAudioMode {
+        didSet { schedulePrefWrite(section: "Audio", key: "COUNTDOWN_MODE", value: countdownAudioMode.rawValue) }
+    }
+    public var shutterSoundEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Audio", key: "SHUTTER_ENABLED", value: shutterSoundEnabled ? "true" : "false") }
+    }
+    public var photoTakenSoundEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Audio", key: "PHOTO_TAKEN_ENABLED", value: photoTakenSoundEnabled ? "true" : "false") }
+    }
+    public var skippedSoundEnabled: Bool {
+        didSet { schedulePrefWrite(section: "Audio", key: "SKIPPED_ENABLED", value: skippedSoundEnabled ? "true" : "false") }
+    }
+    public var customCountdownAudioPath: String {
+        didSet { schedulePrefWrite(section: "Audio", key: "COUNTDOWN_FILE", value: customCountdownAudioPath) }
+    }
+    public var customShutterAudioPath: String {
+        didSet { schedulePrefWrite(section: "Audio", key: "SHUTTER_FILE", value: customShutterAudioPath) }
+    }
+    public var customPhotoTakenAudioPath: String {
+        didSet { schedulePrefWrite(section: "Audio", key: "PHOTO_TAKEN_FILE", value: customPhotoTakenAudioPath) }
+    }
+    public var customSkippedAudioPath: String {
+        didSet { schedulePrefWrite(section: "Audio", key: "SKIPPED_FILE", value: customSkippedAudioPath) }
     }
     public var shutterFlashEnabled: Bool {
         didSet { schedulePrefWrite(section: "Operator", key: "SHUTTER_FLASH", value: shutterFlashEnabled ? "true" : "false") }
@@ -401,14 +432,7 @@ public final class StudioAppState {
     @ObservationIgnored private var captureTask: Task<Void, Never>?
     @ObservationIgnored private var shutterFlashTask: Task<Void, Never>?
     @ObservationIgnored private var dryRunTask: Task<Void, Never>?
-    @ObservationIgnored private lazy var tickSound: NSSound? = NSSound(named: NSSound.Name("Tink"))
-    @ObservationIgnored private lazy var finalTickSound: NSSound? = NSSound(named: NSSound.Name("Pop"))
-    @ObservationIgnored private lazy var shutterSound: NSSound? = {
-        NSSound(
-            contentsOfFile: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Shutter.aif",
-            byReference: true
-        ) ?? NSSound(named: NSSound.Name("Glass"))
-    }()
+    @ObservationIgnored private let audioPlayer = StudioAudioPlayer()
     @ObservationIgnored private var captureSequenceGeneration: UInt64 = 0
     @ObservationIgnored private var dryRunGeneration: UInt64 = 0
     @ObservationIgnored private var savePendingGeneration: UInt64 = 0
@@ -445,6 +469,15 @@ public final class StudioAppState {
         self.panelsSwapped = prefs.readValue(section: "Operator", key: "PANELS_SWAPPED", default: "false").lowercased() == "true"
         self.filterReviewStyle = FilterReviewStyle(rawValue: prefs.readValue(section: "Operator", key: "FILTER_REVIEW_STYLE", default: "sheet")) ?? .sheet
         self.countdownAudioEnabled = prefs.readValue(section: "Operator", key: "COUNTDOWN_AUDIO", default: "true").lowercased() != "false"
+        self.countdownSoundEnabled = prefs.readValue(section: "Audio", key: "COUNTDOWN_ENABLED", default: "true").lowercased() != "false"
+        self.countdownAudioMode = CountdownAudioMode(rawValue: prefs.readValue(section: "Audio", key: "COUNTDOWN_MODE", default: CountdownAudioMode.perSecond.rawValue)) ?? .perSecond
+        self.shutterSoundEnabled = prefs.readValue(section: "Audio", key: "SHUTTER_ENABLED", default: "true").lowercased() != "false"
+        self.photoTakenSoundEnabled = prefs.readValue(section: "Audio", key: "PHOTO_TAKEN_ENABLED", default: "false").lowercased() == "true"
+        self.skippedSoundEnabled = prefs.readValue(section: "Audio", key: "SKIPPED_ENABLED", default: "false").lowercased() == "true"
+        self.customCountdownAudioPath = prefs.readValue(section: "Audio", key: "COUNTDOWN_FILE", default: "")
+        self.customShutterAudioPath = prefs.readValue(section: "Audio", key: "SHUTTER_FILE", default: "")
+        self.customPhotoTakenAudioPath = prefs.readValue(section: "Audio", key: "PHOTO_TAKEN_FILE", default: "")
+        self.customSkippedAudioPath = prefs.readValue(section: "Audio", key: "SKIPPED_FILE", default: "")
         self.shutterFlashEnabled = prefs.readValue(section: "Operator", key: "SHUTTER_FLASH", default: "true").lowercased() != "false"
         self.showCaptureCropGuide = prefs.readValue(section: "Operator", key: "CAPTURE_CROP_GUIDE", default: "false").lowercased() == "true"
 
@@ -1821,6 +1854,7 @@ public final class StudioAppState {
     public func discardPendingSession() {
         guard !isSavingPendingSession else { return }
         clearCaptureSession()
+        playSkippedCue()
         statusMessage = "Session discarded"
     }
 
@@ -1846,12 +1880,13 @@ public final class StudioAppState {
             selectedRetakeSlotIndex = nil
         }
         lastProofImage = nil
+        playSkippedCue()
         refreshProofImageAsync()
     }
 
     public func clearCaptureSession() {
         guard !isSavingPendingSession else { return }
-        cancelActiveCountdown()
+        cancelActiveCountdown(playCue: false)
         resetPendingReviewState()
         selectedRetakeSlotIndex = nil
         currentSessionID = nil
@@ -1865,17 +1900,22 @@ public final class StudioAppState {
         refreshProofImageAsync()
     }
 
-    public func cancelActiveCountdown() {
+    public func cancelActiveCountdown(playCue: Bool = true) {
+        let wasActive = isCapturingSequence || countdownValue != nil || isWaitingForShutter
         captureSequenceGeneration &+= 1
         captureTask?.cancel()
         captureTask = nil
         shutterFlashTask?.cancel()
         shutterFlashTask = nil
+        audioPlayer.stop(cue: .countdown)
         isShutterFlashVisible = false
         camera.setLiveMotionCaptureEnabled(false)
         countdownValue = nil
         isWaitingForShutter = false
         isCapturingSequence = false
+        if playCue && wasActive {
+            playSkippedCue()
+        }
         let shouldReturnToSheet = returnToReviewSheetAfterRetake && isReviewingPendingSession
         returnToReviewSheetAfterRetake = false
         if isReviewingPendingSession {
@@ -1886,17 +1926,93 @@ public final class StudioAppState {
         }
     }
 
-    private func playCountdownTick(secondsRemaining: Int) {
-        guard countdownAudioEnabled else { return }
-        let sound = secondsRemaining <= 1 ? (finalTickSound ?? tickSound) : tickSound
-        sound?.stop()
-        sound?.play()
+    // MARK: - Custom Audio Cue Controls & Playback
+    public func customAudioPath(for cue: StudioAudioCue) -> String {
+        switch cue {
+        case .countdown: return customCountdownAudioPath
+        case .shutter: return customShutterAudioPath
+        case .photoTaken: return customPhotoTakenAudioPath
+        case .skipped: return customSkippedAudioPath
+        }
+    }
+
+    public func customAudioDisplayName(for cue: StudioAudioCue) -> String {
+        let raw = customAudioPath(for: cue).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, FileManager.default.fileExists(atPath: raw) else {
+            return cue.builtInLabel
+        }
+        let name = URL(fileURLWithPath: raw).lastPathComponent
+        let prefix = "\(cue.rawValue)_"
+        return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
+    }
+
+    public func hasCustomAudio(for cue: StudioAudioCue) -> Bool {
+        let raw = customAudioPath(for: cue).trimmingCharacters(in: .whitespacesAndNewlines)
+        return !raw.isEmpty && FileManager.default.fileExists(atPath: raw)
+    }
+
+    public func importCustomAudio(from sourceURL: URL, for cue: StudioAudioCue) {
+        guard let imported = AudioCueStorage.importCustomAudio(from: sourceURL, for: cue, paths: paths) else {
+            statusMessage = "Could not import audio file"
+            return
+        }
+        switch cue {
+        case .countdown:
+            customCountdownAudioPath = imported.path
+            countdownSoundEnabled = true
+        case .shutter:
+            customShutterAudioPath = imported.path
+            shutterSoundEnabled = true
+        case .photoTaken:
+            customPhotoTakenAudioPath = imported.path
+            photoTakenSoundEnabled = true
+        case .skipped:
+            customSkippedAudioPath = imported.path
+            skippedSoundEnabled = true
+        }
+        statusMessage = "Loaded custom \(cue.title.lowercased()) audio"
+    }
+
+    public func clearCustomAudio(for cue: StudioAudioCue) {
+        audioPlayer.stop(cue: cue)
+        AudioCueStorage.removeCustomAudio(for: cue, paths: paths)
+        switch cue {
+        case .countdown: customCountdownAudioPath = ""
+        case .shutter: customShutterAudioPath = ""
+        case .photoTaken: customPhotoTakenAudioPath = ""
+        case .skipped: customSkippedAudioPath = ""
+        }
+    }
+
+    public func previewAudioCue(_ cue: StudioAudioCue) {
+        audioPlayer.play(cue: cue, customPath: customAudioPath(for: cue), isFinalTick: false)
+    }
+
+    private func playCountdownCue(secondsRemaining: Int, countdownTotal: Int, shotOffset: Int) {
+        guard countdownAudioEnabled && countdownSoundEnabled else { return }
+        guard countdownAudioMode.shouldPlay(atSecond: secondsRemaining, countdownTotal: countdownTotal, shotOffset: shotOffset) else {
+            return
+        }
+        audioPlayer.play(
+            cue: .countdown,
+            customPath: customCountdownAudioPath,
+            isFinalTick: secondsRemaining <= 1
+        )
+    }
+
+    private func playPhotoTakenCue() {
+        guard countdownAudioEnabled && photoTakenSoundEnabled else { return }
+        audioPlayer.play(cue: .photoTaken, customPath: customPhotoTakenAudioPath)
+    }
+
+    private func playSkippedCue() {
+        guard countdownAudioEnabled && skippedSoundEnabled else { return }
+        audioPlayer.play(cue: .skipped, customPath: customSkippedAudioPath)
     }
 
     private func triggerShutterFeedback() {
-        if countdownAudioEnabled, let sound = shutterSound {
-            sound.stop()
-            sound.play()
+        if countdownAudioEnabled && shutterSoundEnabled {
+            audioPlayer.play(cue: .shutter, customPath: customShutterAudioPath)
         }
         guard shutterFlashEnabled else { return }
         shutterFlashTask?.cancel()
@@ -1909,7 +2025,7 @@ public final class StudioAppState {
     }
 
     public func startCaptureSequence() {
-        guard !isCapturingSequence, countdownValue == nil, !isRunningDryRun, !isSavingPendingSession else { return }
+        guard camera.status.available, !isCapturingSequence, countdownValue == nil, !isRunningDryRun, !isSavingPendingSession else { return }
         let needed = max(1, editor.document.captureCount)
         let activeEv = events.first(where: { $0.id == selectedEventID })
         let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
@@ -1991,7 +2107,7 @@ public final class StudioAppState {
                 for sec in stride(from: countdownSeconds, through: 1, by: -1) {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                     self.countdownValue = sec
-                    self.playCountdownTick(secondsRemaining: sec)
+                    self.playCountdownCue(secondsRemaining: sec, countdownTotal: countdownSeconds, shotOffset: offset)
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
@@ -2008,6 +2124,7 @@ public final class StudioAppState {
                 if let jpeg = capturedJPEG {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                     self.triggerShutterFeedback()
+                    self.playPhotoTakenCue()
                     let slotBeauty = (take < self.capturedPhotoBeauties.count) ? self.capturedPhotoBeauties[take] : defaultBeauty
                     let decoded: (CGImage?, [PhotoFilterPreset: CGImage]) = await Task.detached(priority: .userInitiated) {
                         let thumb = PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)
@@ -2060,6 +2177,8 @@ public final class StudioAppState {
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
 
                 if !didCaptureShot {
+                    self.audioPlayer.stop(cue: .countdown)
+                    self.playSkippedCue()
                     let hint = CameraEngine.shutterFailureHint(for: self.camera.status.backend)
                     let errMsg = retakeSlot != nil
                         ? "Retake failed. \(hint)"

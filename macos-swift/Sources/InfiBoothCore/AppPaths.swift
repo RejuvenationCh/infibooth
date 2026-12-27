@@ -27,12 +27,13 @@ public struct AppPaths: Sendable {
     public var dcimDir: URL { dataRoot.appendingPathComponent("DCIM", isDirectory: true) }
     public var eventsDir: URL { dcimDir.appendingPathComponent("events", isDirectory: true) }
     public var exportsDir: URL { dataRoot.appendingPathComponent("PhotoExports", isDirectory: true) }
+    public var audioDir: URL { dataRoot.appendingPathComponent("audio", isDirectory: true) }
     public var workspaceLayoutsFile: URL { dataRoot.appendingPathComponent("workspace_layouts.json") }
     public var driveTokensFile: URL { dataRoot.appendingPathComponent("gdrive_tokens.json") }
 
     public func ensureDirectories() throws {
         let fm = FileManager.default
-        for dir in [dataRoot, templatesDir, dcimDir, eventsDir, exportsDir] {
+        for dir in [dataRoot, templatesDir, dcimDir, eventsDir, exportsDir, audioDir] {
             if !fm.fileExists(atPath: dir.path) {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }
