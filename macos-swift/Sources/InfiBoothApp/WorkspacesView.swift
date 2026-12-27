@@ -443,27 +443,6 @@ struct CaptureWorkspaceView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: state.isShutterFlashVisible)
 
-            if let camWarn = state.camera.status.captureWarning, !camWarn.isEmpty {
-                Divider()
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Color(studioHex: p.warning))
-                    Text(camWarn)
-                        .font(.caption)
-                        .foregroundStyle(Color(studioHex: p.text))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Recheck") {
-                        state.retryCameraConnection()
-                    }
-                    .studioButton(p, variant: .secondary, compact: true)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(studioHex: p.bgChrome))
-            }
-
             if let err = state.pendingReviewError, !state.showVisitorReviewSheet {
                 Divider()
                 HStack(spacing: 8) {
@@ -473,7 +452,7 @@ struct CaptureWorkspaceView: View {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(Color(studioHex: p.error))
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Dismiss") {
                         state.pendingReviewError = nil
@@ -2006,6 +1985,7 @@ struct SessionsWorkspaceView: View {
 // MARK: - Camera Workspace
 struct CameraWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
+    @State private var showUSBSetupChecklist: Bool = false
 
     var body: some View {
         let p = state.palette
@@ -2095,6 +2075,26 @@ struct CameraWorkspaceView: View {
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                    if state.cameraBackend != .webcam {
+                        DisclosureGroup("Sony / USB Camera Checklist", isExpanded: $showUSBSetupChecklist) {
+                            VStack(alignment: .leading, spacing: 7) {
+                                usbChecklistItem(
+                                    title: "USB Connection",
+                                    detail: "Set camera to PC Remote (turn off Mass Storage or Smartphone Control)."
+                                )
+                                usbChecklistItem(
+                                    title: "Still Img. Save Dest.",
+                                    detail: "In PC Remote Settings, set to PC+Camera (keeps SD backup) or PC Only."
+                                )
+                                usbChecklistItem(
+                                    title: "Image Quality & Focus",
+                                    detail: "Use JPEG (or RAW+JPEG with PC Save Img set to JPEG / RAW+JPEG) and ensure autofocus can lock."
+                                )
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption.weight(.medium))
                     }
                 }
 
@@ -2220,7 +2220,24 @@ struct CameraWorkspaceView: View {
         }
         .onAppear {
             state.refreshVideoDevices()
+            showUSBSetupChecklist = !state.camera.status.available
         }
+        .onChange(of: state.camera.status.available) { _, available in
+            showUSBSetupChecklist = !available
+        }
+    }
+
+    private func usbChecklistItem(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

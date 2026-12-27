@@ -103,16 +103,14 @@ public struct CameraStatusSnapshot: Equatable, Sendable {
     public var model: String
     public var backend: CameraBackendMode
     public var message: String
-    public var captureWarning: String?
 
     public init(available: Bool = false, connecting: Bool = false, model: String = "",
-                backend: CameraBackendMode = .auto, message: String = "", captureWarning: String? = nil) {
+                backend: CameraBackendMode = .auto, message: String = "") {
         self.available = available
         self.connecting = connecting
         self.model = model
         self.backend = backend
         self.message = message
-        self.captureWarning = captureWarning
     }
 }
 
@@ -396,7 +394,7 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private nonisolated static let streamDecodeQueue = DispatchQueue(label: "infibooth.camera.streamDecode", qos: .userInitiated)
     @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let previewGate = PreviewGate()
-    @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 48)
+    @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 64)
     @ObservationIgnored private var latestFrame: NSImage?
 
     @ObservationIgnored private var gphotoRuntime: GPhotoRuntime?
@@ -523,14 +521,11 @@ public final class CameraEngine: NSObject {
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
-                let (runtime, detected, warning) = await Self.runOnProcessQueue {
+                let (runtime, detected) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
                     let resolved = Self.resolveGPhotoRuntime()
                     let model = resolved.flatMap { Self.detectTetheredCameraCLI(runtime: $0) }
-                    let warn: String? = (resolved != nil && model != nil)
-                        ? Self.probeGPhotoCaptureWarning(runtime: resolved!)
-                        : nil
-                    return (resolved, model, warn)
+                    return (resolved, model)
                 }
                 guard let self, self.connectGeneration == gen else { return }
 
@@ -539,8 +534,7 @@ public final class CameraEngine: NSObject {
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
-                        message: warning ?? "USB DSLR connected via gPhoto2.",
-                        captureWarning: warning
+                        message: "USB DSLR connected via gPhoto2."
                     )
                     self.startGPhotoPreviewLoop(runtime: runtime, generation: gen)
                 } else if runtime == nil {
@@ -798,7 +792,7 @@ public final class CameraEngine: NSObject {
                             }
                             break
                         }
-                        if st.frameCount == 0 && st.elapsedSinceStart > 2.6 {
+                        if st.frameCount == 0 && st.elapsedSinceStart > 4.5 {
                             self.gphotoPreferMovieStream = false
                             break
                         }
@@ -887,11 +881,9 @@ public final class CameraEngine: NSObject {
                       self.connectGeneration == generation,
                       self.status.backend == backend else { break }
                 if self.isCapturingStill { continue }
-                let (detected, warning): (String?, String?) = await Self.runOnProcessQueue {
+                let detected: String? = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
-                    let model = Self.detectTetheredCameraCLI(runtime: runtime)
-                    let warn = model != nil ? Self.probeGPhotoCaptureWarning(runtime: runtime) : nil
-                    return (model, warn)
+                    return Self.detectTetheredCameraCLI(runtime: runtime)
                 }
                 guard !Task.isCancelled, self.connectGeneration == generation else { break }
                 if let detected {
@@ -899,8 +891,7 @@ public final class CameraEngine: NSObject {
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
-                        message: warning ?? "USB DSLR connected via gPhoto2.",
-                        captureWarning: warning
+                        message: "USB DSLR connected via gPhoto2."
                     )
                     self.startGPhotoPreviewLoop(runtime: runtime, generation: generation)
                     break
@@ -954,7 +945,7 @@ public final class CameraEngine: NSObject {
         return nil
     }
 
-    /// Runs an external process with a strict timeout using lock-protected readabilityHandlers (zero pipe-close races).
+    /// Runs an external process with a strict timeout and EOF-synchronized pipe drains (no stdout truncation race).
     public nonisolated static func runProcessWithTimeout(
         executablePath: String,
         arguments: [String],
@@ -976,31 +967,30 @@ public final class CameraEngine: NSObject {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
-        let outBox = LockedData()
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                outBox.append(chunk)
-            }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            }
-        }
-
         let sem = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in sem.signal() }
 
         do {
             try proc.run()
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return nil
+        }
+
+        let outBox = LockedData()
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        let ioGroup = DispatchGroup()
+        ioGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { ioGroup.leave() }
+            if let data = try? outHandle.readToEnd(), !data.isEmpty {
+                outBox.append(data)
+            }
+        }
+        ioGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            defer { ioGroup.leave() }
+            _ = try? errHandle.readToEnd()
         }
 
         let waitResult = sem.wait(timeout: .now() + max(0.05, timeoutSeconds))
@@ -1010,24 +1000,20 @@ public final class CameraEngine: NSObject {
                 kill(proc.processIdentifier, SIGKILL)
                 _ = sem.wait(timeout: .now() + 0.15)
             }
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return nil
         }
 
-        // Detach handlers and drain any buffered bytes remaining in the pipe safely after exit.
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        let remaining = outPipe.fileHandleForReading.availableData
-        if !remaining.isEmpty {
-            outBox.append(remaining)
-        }
+        _ = ioGroup.wait(timeout: .now() + 1.0)
         return (proc.terminationStatus, outBox.snapshot())
     }
 
     /// Releases macOS's `PTPCamera` background daemon if it grabbed the tethered USB DSLR.
     private nonisolated static func releaseMacOSPTPLock() {
-        _ = runProcessWithTimeout(executablePath: "/usr/bin/pkill", arguments: ["-9", "PTPCamera"], timeoutSeconds: 2.0)
+        let res = runProcessWithTimeout(executablePath: "/usr/bin/pkill", arguments: ["-9", "PTPCamera"], timeoutSeconds: 2.0)
+        if res?.status == 0 {
+            // Allow macOS USB stack to finish releasing the PTP interface after killing PTPCamera.
+            Thread.sleep(forTimeInterval: 0.25)
+        }
     }
 
     public nonisolated static func parseAutoDetectOutput(_ output: String) -> String? {
@@ -1070,48 +1056,14 @@ public final class CameraEngine: NSObject {
         return res.stdout
     }
 
-    /// Detects when a tethered camera's `capturetarget` is locked to SD card only (no USB SDRAM download).
-    public nonisolated static func isCaptureTargetCardOnly(_ configOutput: String) -> Bool {
-        var current: String?
-        var hasSDRAMChoice = false
-        for rawLine in configOutput.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("Current:") {
-                current = line.dropFirst("Current:".count).trimmingCharacters(in: .whitespaces).lowercased()
-            } else if line.hasPrefix("Choice:") && line.lowercased().contains("sdram") {
-                hasSDRAMChoice = true
-            }
+    /// Plain-English troubleshooting hint shown only when a live shutter trigger actually fails.
+    public nonisolated static func shutterFailureHint(for backend: CameraBackendMode) -> String {
+        switch backend {
+        case .webcam:
+            return "Check camera connection and macOS Camera privacy permission."
+        case .auto, .gphoto2:
+            return "Check USB cable, lens autofocus lock, and camera PC Remote -> Still Img. Save Dest. (PC+Camera or PC Only)."
         }
-        guard hasSDRAMChoice, let current else { return false }
-        return current == "card" || current == "memory card"
-    }
-
-    /// Probes `capturetarget` on connect; attempts USB switch to `card+sdram` and returns an actionable warning if camera body enforces card-only.
-    private nonisolated static func probeGPhotoCaptureWarning(runtime: GPhotoRuntime) -> String? {
-        guard let res = runProcessWithTimeout(
-            executablePath: runtime.executablePath,
-            arguments: ["--quiet", "--get-config", "capturetarget"],
-            timeoutSeconds: 4.0,
-            environment: runtime.environment
-        ), res.status == 0,
-              let out = String(data: res.stdout, encoding: .utf8),
-              isCaptureTargetCardOnly(out) else {
-            return nil
-        }
-
-        // Try switching over USB first (succeeds on Canon/Nikon; Sony bodies ignore USB override when set to Camera Only).
-        if let retry = runProcessWithTimeout(
-            executablePath: runtime.executablePath,
-            arguments: ["--quiet", "--set-config-value", "capturetarget=card+sdram", "--get-config", "capturetarget"],
-            timeoutSeconds: 4.0,
-            environment: runtime.environment
-        ), retry.status == 0,
-           let retryOut = String(data: retry.stdout, encoding: .utf8),
-           !isCaptureTargetCardOnly(retryOut) {
-            return nil
-        }
-
-        return "Camera save destination is 'Camera Only' (SD card). On your Sony camera, set Menu -> PC Remote Settings -> Still Img. Save Dest. to 'PC+Camera' or 'PC Only', then click Retry Connection."
     }
 
     private nonisolated static func resetGPhotoUSB(runtime: GPhotoRuntime) {
@@ -1131,7 +1083,7 @@ public final class CameraEngine: NSObject {
         let res = runProcessWithTimeout(
             executablePath: runtime.executablePath,
             arguments: ["--quiet", "--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path],
-            timeoutSeconds: 15.0,
+            timeoutSeconds: 20.0,
             environment: runtime.environment
         )
         guard let res else {

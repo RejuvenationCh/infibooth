@@ -1292,7 +1292,7 @@ public final class StudioAppState {
                   !Task.isCancelled,
                   self.dryRunGeneration == gen else {
                 if !Task.isCancelled && self.dryRunGeneration == gen {
-                    self.dryRunMetadataText = "Test shot failed. Check camera connection."
+                    self.dryRunMetadataText = "Test shot failed. \(CameraEngine.shutterFailureHint(for: self.camera.status.backend))"
                 }
                 return
             }
@@ -1872,9 +1872,10 @@ public final class StudioAppState {
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
 
                 if !didCaptureShot {
+                    let hint = CameraEngine.shutterFailureHint(for: self.camera.status.backend)
                     let errMsg = retakeSlot != nil
-                        ? "Retake failed. Check camera connection."
-                        : "Capture failed on Photo \(take + 1). Check camera connection."
+                        ? "Retake failed. \(hint)"
+                        : "Capture failed on Photo \(take + 1). \(hint)"
                     self.statusMessage = errMsg
                     self.pendingReviewError = errMsg
                     if retakeSlot != nil {

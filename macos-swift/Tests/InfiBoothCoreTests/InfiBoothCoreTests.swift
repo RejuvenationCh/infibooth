@@ -1305,38 +1305,173 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_reel.mp4" }))
     }
 
-    func testSonyCaptureTargetCardOnlyDetection() {
-        let a7cCardOnly = """
-        Label: Capture Target
-        Readonly: 0
-        Type: RADIO
-        Current: card
-        Choice: 0 sdram
-        Choice: 1 card+sdram
-        Choice: 2 card
-        END
-        """
-        XCTAssertTrue(CameraEngine.isCaptureTargetCardOnly(a7cCardOnly))
+    func testRunProcessWithTimeoutCapturesFastProcessStdoutReliably() throws {
+        // Fast processes exiting immediately after writing to stdout must never lose bytes to a pipe-read race.
+        for iteration in 0..<50 {
+            let expected = "Sony ILCE-7C (Control)         usb:000,001 #\(iteration)\n"
+            let res = try XCTUnwrap(
+                CameraEngine.runProcessWithTimeout(
+                    executablePath: "/bin/echo",
+                    arguments: ["-n", expected],
+                    timeoutSeconds: 3.0
+                ),
+                "Iteration \(iteration) returned nil"
+            )
+            XCTAssertEqual(res.status, 0)
+            let out = String(data: res.stdout, encoding: .utf8)
+            XCTAssertEqual(out, expected, "Lost stdout bytes on iteration \(iteration)")
+        }
+    }
 
-        let a7cReady = """
-        Label: Capture Target
-        Readonly: 0
-        Type: RADIO
-        Current: card+sdram
-        Choice: 0 sdram
-        Choice: 1 card+sdram
-        Choice: 2 card
-        END
-        """
-        XCTAssertFalse(CameraEngine.isCaptureTargetCardOnly(a7cReady))
+    func testShutterFailureHintAndRecoveryGuidance() {
+        let gphotoHint = CameraEngine.shutterFailureHint(for: .gphoto2)
+        XCTAssertTrue(gphotoHint.contains("PC Remote"))
+        XCTAssertTrue(gphotoHint.contains("Save Dest"))
+        XCTAssertTrue(gphotoHint.lowercased().contains("focus"))
 
-        let canonCardOnly = """
-        Label: Capture Target
-        Current: Internal RAM
-        Choice: 0 Internal RAM
-        Choice: 1 Memory card
-        END
-        """
-        XCTAssertFalse(CameraEngine.isCaptureTargetCardOnly(canonCardOnly))
+        let autoHint = CameraEngine.shutterFailureHint(for: .auto)
+        XCTAssertEqual(autoHint, gphotoHint)
+
+        let webcamHint = CameraEngine.shutterFailureHint(for: .webcam)
+        XCTAssertTrue(webcamHint.lowercased().contains("permission"))
+        XCTAssertFalse(webcamHint.contains("PC Remote"))
+    }
+
+    @MainActor
+    func testLiveUSBCameraEndToEndStreamShutterAndLiveMP4() async throws {
+        guard ProcessInfo.processInfo.environment["INFIBOOTH_HARDWARE_TEST"] == "1" else {
+            throw XCTSkip("Set INFIBOOTH_HARDWARE_TEST=1 with a tethered USB camera connected to run live hardware verification.")
+        }
+
+        // Verify bundled runtime resolves cleanly if InfiBooth.app is installed
+        let appResources = URL(fileURLWithPath: "/Applications/InfiBooth.app/Contents/Resources", isDirectory: true)
+        if FileManager.default.fileExists(atPath: appResources.appendingPathComponent("gphoto2/bin/gphoto2").path) {
+            let bundled = try XCTUnwrap(CameraEngine.resolveGPhotoRuntime(bundleResourceURL: appResources))
+            XCTAssertTrue(bundled.executablePath.contains("InfiBooth.app/Contents/Resources/gphoto2/bin/gphoto2"))
+            XCTAssertNotNil(bundled.environment["CAMLIBS"])
+            XCTAssertNotNil(bundled.environment["IOLIBS"])
+        }
+
+        let engine = CameraEngine()
+        defer { engine.stop() }
+        engine.connect(backend: .gphoto2)
+
+        let connectDeadline = CFAbsoluteTimeGetCurrent() + 10.0
+        while !engine.status.available && CFAbsoluteTimeGetCurrent() < connectDeadline {
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        XCTAssertTrue(engine.status.available, "Expected tethered USB camera to connect: \(engine.status.message)")
+        XCTAssertFalse(engine.status.model.isEmpty)
+        XCTAssertFalse(
+            engine.status.message.contains("Camera Only"),
+            "Must not emit a false-positive Camera Only warning on Sony bodies: \(engine.status.message)"
+        )
+
+        // Wait for cold-start live view first frame, then record a clean 2.0s steady-state burst
+        engine.setLiveMotionCaptureEnabled(true)
+        let firstFrameDeadline = CFAbsoluteTimeGetCurrent() + 5.0
+        while engine.previewImage == nil && CFAbsoluteTimeGetCurrent() < firstFrameDeadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertNotNil(engine.previewImage, "Expected live preview image from USB movie stream")
+        engine.clearLiveBurst()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let burst1 = engine.snapshotLiveBurst(windowSeconds: 2.2)
+        XCTAssertGreaterThanOrEqual(burst1.count, 10, "Expected high-FPS USB live burst frames, got \(burst1.count)")
+
+        // Shot 1: SIGINT stream -> full-res shutter download -> automatic live stream resume
+        let t1 = CFAbsoluteTimeGetCurrent()
+        let rawShot1 = await engine.captureStillJPEGAsync(bakeFilter: false)
+        let shot1 = try XCTUnwrap(rawShot1, "Shot 1 failed")
+        let d1 = CFAbsoluteTimeGetCurrent() - t1
+        let dims1 = PhotoProcessor.orientedPixelDimensions(of: shot1)
+        XCTAssertGreaterThanOrEqual(dims1.width, 1600)
+        XCTAssertGreaterThanOrEqual(dims1.height, 1000)
+
+        // Wait for live stream resume (matching real between-shot + countdown window) and capture burst 2
+        engine.clearLiveBurst()
+        let resumeDeadline = CFAbsoluteTimeGetCurrent() + 4.5
+        while engine.snapshotLiveBurst(windowSeconds: 2.2).isEmpty && CFAbsoluteTimeGetCurrent() < resumeDeadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        let burst2 = engine.snapshotLiveBurst(windowSeconds: 2.2)
+        XCTAssertGreaterThanOrEqual(burst2.count, 10, "Expected live stream to resume after Shot 1, got \(burst2.count) frames")
+
+        // Shot 2
+        let t2 = CFAbsoluteTimeGetCurrent()
+        let rawShot2 = await engine.captureStillJPEGAsync(bakeFilter: false)
+        let shot2 = try XCTUnwrap(rawShot2, "Shot 2 failed")
+        let d2 = CFAbsoluteTimeGetCurrent() - t2
+        let dims2 = PhotoProcessor.orientedPixelDimensions(of: shot2)
+        XCTAssertGreaterThanOrEqual(dims2.width, 1600)
+        XCTAssertGreaterThanOrEqual(dims2.height, 1000)
+
+        engine.stop()
+
+        // Render full collage + animated GIF + Moving Strip MP4 + Live Reel MP4 from real hardware frames
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-hw-e2e-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let doc = LayoutDocument(
+            name: "Hardware 2-Shot Strip",
+            page: LayoutPage(width: 600, height: 1200),
+            layers: [
+                LayoutLayer(type: .photo, name: "Slot 1", x: 30, y: 40, width: 540, height: 520, source: 0),
+                LayoutLayer(type: .photo, name: "Slot 2", x: 30, y: 600, width: 540, height: 520, source: 1),
+            ]
+        )
+
+        let collageCG = try XCTUnwrap(CollageRenderer.renderCGImage(
+            document: doc,
+            photoJPEGs: [shot1, shot2],
+            photoFilters: [.none, .warmFilm],
+            scale: 1.0
+        ))
+        let collageJPEG = try XCTUnwrap(CollageRenderer.jpegData(from: collageCG, quality: 0.92))
+        let gifData = try XCTUnwrap(PhotoProcessor.exportAnimatedGIF(from: [shot1, shot2], filters: [.none, .warmFilm], frameDelay: 0.45))
+
+        let stripURL = tmp.appendingPathComponent("live_strip.mp4")
+        let stripOK = await LiveVideoExporter.exportMovingStripMP4(
+            document: doc,
+            slotClips: [burst1, burst2],
+            finalStills: [shot1, shot2],
+            photoFilters: [.none, .warmFilm],
+            outputURL: stripURL
+        )
+        XCTAssertTrue(stripOK)
+        let stripAsset = AVURLAsset(url: stripURL)
+        let stripTracks = try await stripAsset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(stripTracks.count, 1)
+        let stripDur = try await stripAsset.load(.duration).seconds
+        let stripSize = (try? Data(contentsOf: stripURL).count) ?? 0
+        XCTAssertGreaterThan(stripDur, 2.0)
+
+        let reelURL = tmp.appendingPathComponent("live_reel.mp4")
+        let reelOK = await LiveVideoExporter.exportLiveReelMP4(
+            slotClips: [burst1, burst2],
+            finalStills: [shot1, shot2],
+            photoFilters: [.none, .warmFilm],
+            outputURL: reelURL
+        )
+        XCTAssertTrue(reelOK)
+        let reelAsset = AVURLAsset(url: reelURL)
+        let reelTracks = try await reelAsset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(reelTracks.count, 1)
+        let reelDur = try await reelAsset.load(.duration).seconds
+        let reelSize = (try? Data(contentsOf: reelURL).count) ?? 0
+        XCTAssertGreaterThan(reelDur, 3.0)
+
+        print("""
+        [HW_E2E_METRICS] model=\(engine.status.model)
+        [HW_E2E_METRICS] burst1=\(burst1.count)f burst2=\(burst2.count)f
+        [HW_E2E_METRICS] shot1=\(dims1.width)x\(dims1.height) \(shot1.count)B in \(String(format: "%.2f", d1))s
+        [HW_E2E_METRICS] shot2=\(dims2.width)x\(dims2.height) \(shot2.count)B in \(String(format: "%.2f", d2))s
+        [HW_E2E_METRICS] collage=\(collageJPEG.count)B gif=\(gifData.count)B
+        [HW_E2E_METRICS] live_strip.mp4=\(stripSize)B dur=\(String(format: "%.2f", stripDur))s
+        [HW_E2E_METRICS] live_reel.mp4=\(reelSize)B dur=\(String(format: "%.2f", reelDur))s
+        """)
     }
 }
