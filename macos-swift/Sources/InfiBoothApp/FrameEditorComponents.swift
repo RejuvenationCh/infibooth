@@ -51,7 +51,7 @@ private struct CommittedNumberFieldBody: View {
             draft = formatted(value)
             return
         }
-        if let parsed = Double(cleaned) {
+        if let parsed = Double(cleaned), parsed.isFinite, abs(parsed) <= 100_000 {
             onCommit(parsed)
             let settled = formatted(readBack?() ?? parsed)
             draft = settled
@@ -308,7 +308,10 @@ struct CustomFrameSheet: View {
         guard let w = Int(widthText.trimmingCharacters(in: .whitespacesAndNewlines)),
               let h = Int(heightText.trimmingCharacters(in: .whitespacesAndNewlines)),
               let d = Int(dpiText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              w >= 200, h >= 200, w <= 12000, h <= 12000, d >= 72, d <= 1200 else {
+              w >= 200, h >= 200,
+              w <= LayoutDocument.maxPageDimension, h <= LayoutDocument.maxPageDimension,
+              Int64(w) * Int64(h) <= Int64(LayoutDocument.maxPagePixelArea),
+              d >= 72, d <= 1200 else {
             return nil
         }
         return (w, h, d)

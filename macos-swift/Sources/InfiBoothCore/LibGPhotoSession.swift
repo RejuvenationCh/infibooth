@@ -122,6 +122,13 @@ public final class LibGPhotoSession: @unchecked Sendable {
         return model
     }
 
+    /// Only virtual RAM transfer slots (`/capt*.jpg`) are safe to clear after download; card-backed paths are always kept.
+    public static func shouldDeleteCameraFile(folder: String, name: String) -> Bool {
+        let cleanFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return cleanFolder == "/" && lowerName.hasPrefix("capt")
+    }
+
     /// Distinguishes fatal USB disconnect / port I/O errors from transient camera busy errors (`-1`).
     public static func isDisconnectError(_ code: Int32) -> Bool {
         // GP_ERROR_IO (-7), GP_ERROR_TIMEOUT (-10), GP_ERROR_IO_USB_FIND (-52), GP_ERROR_IO_USB_CLAIM (-53), GP_ERROR_MODEL_NOT_FOUND (-105)
@@ -133,8 +140,23 @@ public final class LibGPhotoSession: @unchecked Sendable {
         }
     }
 
+    /// True only for transient camera-busy error codes (`-1` generic / `-110` busy) worth a single retry.
+    public static func isTransientBusyError(_ code: Int32) -> Bool {
+        code == -1 || code == -110
+    }
+
+    /// True when macOS `PTPCamera` or another host process holds the USB interface claim (`-53`).
+    public static func isUSBClaimError(_ code: Int32) -> Bool {
+        code == -53
+    }
+
     /// Loads `libgphoto2`, initializes the tethered USB camera once, and returns its display model name.
     public func open(config: GPhotoLibraryConfig) -> String? {
+        openWithResult(config: config).model
+    }
+
+    /// Opens the camera and also returns the raw `gp_camera_init` error code (e.g. `-53` for USB claim lock).
+    public func openWithResult(config: GPhotoLibraryConfig) -> (model: String?, errorCode: Int32) {
         lock.lock()
         defer { lock.unlock() }
         closeLocked()
@@ -147,22 +169,23 @@ public final class LibGPhotoSession: @unchecked Sendable {
         }
 
         guard let handle = dlopen(config.libraryPath, RTLD_NOW | RTLD_LOCAL) else {
-            return nil
+            return (nil, -1)
         }
         guard let loaded = loadSymbols(from: handle) else {
             dlclose(handle)
-            return nil
+            return (nil, -1)
         }
 
         guard let ctx = loaded.gp_context_new() else {
             dlclose(handle)
-            return nil
+            return (nil, -1)
         }
         var cam: UnsafeMutableRawPointer?
-        guard loaded.gp_camera_new(&cam) == 0, let cam else {
+        let newRC = loaded.gp_camera_new(&cam)
+        guard newRC == 0, let cam else {
             loaded.gp_context_unref(ctx)
             dlclose(handle)
-            return nil
+            return (nil, newRC)
         }
 
         let initRC = loaded.gp_camera_init(cam, ctx)
@@ -170,7 +193,7 @@ public final class LibGPhotoSession: @unchecked Sendable {
             _ = loaded.gp_camera_unref(cam)
             loaded.gp_context_unref(ctx)
             dlclose(handle)
-            return nil
+            return (nil, initRC)
         }
 
         self.dylibHandle = handle
@@ -186,10 +209,10 @@ public final class LibGPhotoSession: @unchecked Sendable {
             let cstr = textBuf.assumingMemoryBound(to: CChar.self)
             let summary = String(cString: cstr)
             if let parsed = Self.parseSummaryModel(summary) {
-                return parsed
+                return (parsed, 0)
             }
         }
-        return "USB Tethered Camera"
+        return ("USB Tethered Camera", 0)
     }
 
     /// Grabs one live-view JPEG frame over the open USB session (~35ms steady on Sony A7C/ZV-E10).
@@ -252,17 +275,28 @@ public final class LibGPhotoSession: @unchecked Sendable {
                 let dataRC = sym.gp_file_get_data_and_size(file, &ptr, &size)
                 let jpegData: Data?
                 if dataRC == 0, let ptr, size > 1024 {
-                    jpegData = Data(bytes: ptr, count: Int(size))
+                    let candidate = Data(bytes: ptr, count: Int(size))
+                    if candidate.count >= 2 && candidate[0] == 0xFF && candidate[1] == 0xD8 {
+                        jpegData = candidate
+                    } else {
+                        jpegData = nil
+                    }
                 } else {
                     jpegData = nil
                 }
 
-                // Clear camera RAM transfer slot cleanly (keeps SD card copy intact under PC+Camera).
-                _ = sym.gp_camera_file_delete(cam, folderPtr, namePtr, ctx)
+                // Only clear virtual RAM transfer slot AFTER validating JPEG bytes; preserve card-backed copies.
+                if jpegData != nil {
+                    let folderStr = String(cString: folderPtr)
+                    let nameStr = String(cString: namePtr)
+                    if Self.shouldDeleteCameraFile(folder: folderStr, name: nameStr) {
+                        _ = sym.gp_camera_file_delete(cam, folderPtr, namePtr, ctx)
+                    }
+                }
                 return (jpegData, jpegData != nil ? 0 : -1)
             }
 
-            if Self.isDisconnectError(capRC) || attempt == 1 {
+            if !Self.isTransientBusyError(capRC) || attempt == 1 {
                 break
             }
             // Brief settle + event drain recovers transient Sony PTP busy errors cleanly.

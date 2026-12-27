@@ -6,6 +6,7 @@ DIST_DIR="$SCRIPT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/InfiBooth.app"
 
 SKIP_BUILD=0
+ALLOW_EMBEDDED_OAUTH=0
 BUILD_FLAGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -18,12 +19,17 @@ while [[ $# -gt 0 ]]; do
       BUILD_FLAGS+=("--no-bundle-gphoto2")
       shift
       ;;
+    --allow-embedded-oauth)
+      ALLOW_EMBEDDED_OAUTH=1
+      shift
+      ;;
     -h|--help)
       cat <<'HELP'
-Usage: bash macos-swift/build_dmg.sh [--skip-build] [--no-bundle-gphoto2]
+Usage: bash macos-swift/build_dmg.sh [--skip-build] [--no-bundle-gphoto2] [--allow-embedded-oauth]
 
 Builds macos-swift/dist/InfiBooth.app (unless --skip-build is set) and packages
 a compressed drag-to-Applications DMG, ZIP, and SHA256SUMS.txt in macos-swift/dist/.
+Refuses to package an app containing local .oauth.env keys unless --allow-embedded-oauth is passed.
 HELP
       exit 0
       ;;
@@ -49,8 +55,13 @@ fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"
 
-if grep -q "InfiBoothGoogleClientID" "$APP_BUNDLE/Contents/Info.plist"; then
-  echo "[WARN] Info.plist contains local .oauth.env credentials. Remove macos-swift/.oauth.env before sharing this DMG publicly." >&2
+if grep -Eq "InfiBoothGoogleClientID|InfiBoothGoogleClientSecret" "$APP_BUNDLE/Contents/Info.plist"; then
+  if [[ "$ALLOW_EMBEDDED_OAUTH" -ne 1 ]]; then
+    echo "[ERROR] Refusing to package DMG/ZIP with embedded .oauth.env credentials in Info.plist." >&2
+    echo "        Move macos-swift/.oauth.env aside and rebuild, or pass --allow-embedded-oauth for a personal archive." >&2
+    exit 1
+  fi
+  echo "[WARN] Packaging personal archive with embedded .oauth.env credentials (--allow-embedded-oauth)." >&2
 fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"

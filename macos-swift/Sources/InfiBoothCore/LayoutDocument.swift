@@ -6,9 +6,26 @@ public struct LayoutPage: Codable, Equatable, Sendable {
     public var dpi: Int
 
     public init(width: Int = 600, height: Int = 1800, dpi: Int = 300) {
-        self.width = max(100, width)
-        self.height = max(100, height)
-        self.dpi = max(72, dpi)
+        let clampedW = max(100, min(LayoutDocument.maxPageDimension, width))
+        let clampedH = max(100, min(LayoutDocument.maxPageDimension, height))
+        let area = Double(clampedW) * Double(clampedH)
+        if area > Double(LayoutDocument.maxPagePixelArea) {
+            let scale = sqrt(Double(LayoutDocument.maxPagePixelArea) / area)
+            self.width = max(100, Int(floor(Double(clampedW) * scale)))
+            self.height = max(100, Int(floor(Double(clampedH) * scale)))
+        } else {
+            self.width = clampedW
+            self.height = clampedH
+        }
+        self.dpi = max(72, min(1200, dpi))
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawW = try c.decodeIfPresent(Int.self, forKey: .width) ?? 600
+        let rawH = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1800
+        let rawDPI = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 300
+        self.init(width: rawW, height: rawH, dpi: rawDPI)
     }
 }
 
@@ -119,27 +136,57 @@ public struct LayoutLayer: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.type = type
         self.name = name
-        self.x = x
-        self.y = y
-        self.width = max(16, width)
-        self.height = max(16, height)
-        self.rotation = rotation
-        self.opacity = min(1.0, max(0.0, opacity))
+        self.x = x.isFinite ? min(Double(LayoutDocument.maxPageDimension * 2), max(-Double(LayoutDocument.maxPageDimension * 2), x)) : 0
+        self.y = y.isFinite ? min(Double(LayoutDocument.maxPageDimension * 2), max(-Double(LayoutDocument.maxPageDimension * 2), y)) : 0
+        self.width = width.isFinite ? min(Double(LayoutDocument.maxPageDimension * 2), max(16, width)) : 16
+        self.height = height.isFinite ? min(Double(LayoutDocument.maxPageDimension * 2), max(16, height)) : 16
+        self.rotation = rotation.isFinite ? rotation : 0
+        self.opacity = opacity.isFinite ? min(1.0, max(0.0, opacity)) : 1.0
         self.visible = visible
         self.locked = locked
         self.lockAspectRatio = lockAspectRatio
-        self.source = source
+        self.source = source.map { max(0, min(64, $0)) }
         self.crop = crop
         self.asset = asset
         self.fit = fit
         self.text = text
         self.font = font
-        self.fontSize = fontSize
+        self.fontSize = fontSize.map { $0.isFinite ? max(6, min(600, $0)) : 24 }
         self.color = color
         self.align = align
         self.bold = bold
         self.italic = italic
         self.lineSpacing = lineSpacing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            type: try c.decode(LayoutLayerType.self, forKey: .type),
+            name: try c.decodeIfPresent(String.self, forKey: .name) ?? "Layer",
+            x: try c.decodeIfPresent(Double.self, forKey: .x) ?? 0,
+            y: try c.decodeIfPresent(Double.self, forKey: .y) ?? 0,
+            width: try c.decodeIfPresent(Double.self, forKey: .width) ?? 100,
+            height: try c.decodeIfPresent(Double.self, forKey: .height) ?? 100,
+            rotation: try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0,
+            opacity: try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0,
+            visible: try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true,
+            locked: try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false,
+            lockAspectRatio: try c.decodeIfPresent(Bool.self, forKey: .lockAspectRatio),
+            source: try c.decodeIfPresent(Int.self, forKey: .source),
+            crop: try c.decodeIfPresent(LayoutCrop.self, forKey: .crop),
+            asset: try c.decodeIfPresent(String.self, forKey: .asset),
+            fit: try c.decodeIfPresent(String.self, forKey: .fit),
+            text: try c.decodeIfPresent(String.self, forKey: .text),
+            font: try c.decodeIfPresent(String.self, forKey: .font),
+            fontSize: try c.decodeIfPresent(Double.self, forKey: .fontSize),
+            color: try c.decodeIfPresent(String.self, forKey: .color),
+            align: try c.decodeIfPresent(String.self, forKey: .align),
+            bold: try c.decodeIfPresent(Bool.self, forKey: .bold),
+            italic: try c.decodeIfPresent(Bool.self, forKey: .italic),
+            lineSpacing: try c.decodeIfPresent(Double.self, forKey: .lineSpacing)
+        )
     }
 }
 
@@ -179,6 +226,9 @@ public struct LayoutDocument: Codable, Equatable, Identifiable, Sendable {
         self.layers = layers
     }
 
+    public static let maxPageDimension = 8192
+    public static let maxPagePixelArea = 36_000_000
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 3
@@ -188,11 +238,25 @@ public struct LayoutDocument: Codable, Equatable, Identifiable, Sendable {
         self.page = try c.decodeIfPresent(LayoutPage.self, forKey: .page) ?? LayoutPage()
         self.printOptions = try c.decodeIfPresent(LayoutPrintOptions.self, forKey: .printOptions) ?? LayoutPrintOptions()
         self.assets = try c.decodeIfPresent([String: LayoutAsset].self, forKey: .assets) ?? [:]
-        self.layers = try c.decodeIfPresent([LayoutLayer].self, forKey: .layers) ?? []
+        let decodedLayers = try c.decodeIfPresent([LayoutLayer].self, forKey: .layers) ?? []
+        let maxDim = Double(Self.maxPageDimension)
+        self.layers = decodedLayers.map { raw in
+            var l = raw
+            l.x = l.x.isFinite ? max(-maxDim, min(maxDim, l.x)) : 0
+            l.y = l.y.isFinite ? max(-maxDim, min(maxDim, l.y)) : 0
+            l.width = l.width.isFinite ? max(1, min(maxDim, l.width)) : 100
+            l.height = l.height.isFinite ? max(1, min(maxDim, l.height)) : 100
+            l.rotation = l.rotation.isFinite ? l.rotation : 0
+            l.opacity = l.opacity.isFinite ? max(0.0, min(1.0, l.opacity)) : 1.0
+            if l.type == .photo {
+                l.source = max(0, l.source ?? 0)
+            }
+            return l
+        }
     }
 
     public var captureCount: Int {
-        let sources = layers.compactMap { $0.type == .photo ? ($0.source ?? 0) : nil }
+        let sources = layers.compactMap { $0.type == .photo ? max(0, $0.source ?? 0) : nil }
         return sources.isEmpty ? 0 : (sources.max()! + 1)
     }
 
@@ -301,11 +365,20 @@ public struct LayoutEditorEngine: Sendable {
     public private(set) var undoStack: [LayoutDocument] = []
     public private(set) var redoStack: [LayoutDocument] = []
     public var isDirty: Bool = false
+    /// Snapshot of the last persisted document so undo/redo after a save updates `isDirty` accurately.
+    private var savedDocumentSnapshot: LayoutDocument?
     /// True only for freshly created untouched starter frames so importing artwork onto saved 1-slot frames never overwrites them.
     public var isUntouchedStarter: Bool = false
 
     public init(document: LayoutDocument = LayoutDocument()) {
         self.document = document
+        self.savedDocumentSnapshot = document
+    }
+
+    public mutating func markSaved(_ snapshot: LayoutDocument? = nil) {
+        let saved = snapshot ?? document
+        savedDocumentSnapshot = saved
+        isDirty = (document != saved)
     }
 
     /// Records a single undo checkpoint before a continuous gesture (drag, resize, slider).
@@ -327,6 +400,7 @@ public struct LayoutEditorEngine: Sendable {
         redoStack.append(document)
         document = prev
         selectedIDs = selectedIDs.filter { id in document.layers.contains(where: { $0.id == id }) }
+        isDirty = (savedDocumentSnapshot != document)
         return true
     }
 
@@ -335,6 +409,7 @@ public struct LayoutEditorEngine: Sendable {
         guard let next = redoStack.popLast() else { return false }
         undoStack.append(document)
         document = next
+        isDirty = (savedDocumentSnapshot != document)
         return true
     }
 

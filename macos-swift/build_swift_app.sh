@@ -312,17 +312,6 @@ if [[ -z "$APP_VERSION" ]]; then
   exit 1
 fi
 
-OAUTH_PLIST_KEYS=""
-if [[ -f "$SCRIPT_DIR/.oauth.env" ]]; then
-  # shellcheck disable=SC1091
-  source "$SCRIPT_DIR/.oauth.env"
-  if [[ -n "${INFIBOOTH_GOOGLE_CLIENT_ID:-}" ]]; then
-    OAUTH_PLIST_KEYS="  <key>InfiBoothGoogleClientID</key><string>${INFIBOOTH_GOOGLE_CLIENT_ID}</string>
-  <key>InfiBoothGoogleClientSecret</key><string>${INFIBOOTH_GOOGLE_CLIENT_SECRET:-}</string>"
-    echo "[INFO] Bundling Google OAuth client from .oauth.env"
-  fi
-fi
-
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -339,10 +328,23 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>InfiBooth uses the camera for live preview and photo capture.</string>
-${OAUTH_PLIST_KEYS}
 </dict>
 </plist>
 PLIST
+
+if [[ -f "$SCRIPT_DIR/.oauth.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$SCRIPT_DIR/.oauth.env"
+  if [[ -n "${INFIBOOTH_GOOGLE_CLIENT_ID:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :InfiBoothGoogleClientID string ${INFIBOOTH_GOOGLE_CLIENT_ID}" "$APP_BUNDLE/Contents/Info.plist"
+    if [[ -n "${INFIBOOTH_GOOGLE_CLIENT_SECRET:-}" ]]; then
+      /usr/libexec/PlistBuddy -c "Add :InfiBoothGoogleClientSecret string ${INFIBOOTH_GOOGLE_CLIENT_SECRET}" "$APP_BUNDLE/Contents/Info.plist"
+    fi
+    echo "[INFO] Bundling Google OAuth client from .oauth.env"
+  fi
+fi
+
+plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
 
 if ! SIGN_ERR="$(codesign --force --deep --sign - "$APP_BUNDLE" 2>&1)"; then
   printf '%s\n' "$SIGN_ERR" >&2

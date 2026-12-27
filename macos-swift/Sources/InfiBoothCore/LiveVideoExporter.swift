@@ -211,6 +211,7 @@ public enum LiveVideoExporter {
         beautyStrength: Double = 0.55,
         filterStrength: Double = 1.0,
         mirrorClips: Bool = false,
+        slotMirrors: [Bool]? = nil,
         maxFramesPerSlot: Int = 30,
         maxPixelSize: Int = 960
     ) -> [[CGImage]] {
@@ -220,6 +221,7 @@ public enum LiveVideoExporter {
             guard !rawClip.isEmpty else { return [] }
             let preset = slot < photoFilters.count ? photoFilters[slot] : .none
             let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
+            let slotMirror = (slotMirrors != nil && slot < slotMirrors!.count) ? slotMirrors![slot] : mirrorClips
             let faceCache = beauty ? BeautyFaceCache(detectEveryFrames: 6, maxAgeSeconds: 0) : nil
             let targetCount = min(rawClip.count, frameCap)
             var out: [CGImage] = []
@@ -229,7 +231,7 @@ public enum LiveVideoExporter {
                 if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: pxCap) {
                     let processed = PhotoProcessor.process(
                         cgImage: base,
-                        mirror: mirrorClips,
+                        mirror: slotMirror,
                         beautyEnabled: beauty,
                         beautyStrength: beautyStrength,
                         filter: preset,
@@ -317,8 +319,10 @@ public enum LiveVideoExporter {
             return []
         }
 
+        // H14: Require real motion (>= 2 frames in at least one slot); never fabricate a still-only LIVE clip.
         let hasAnyMotion = decodedClips.contains { $0.count >= 2 }
-        let actualMotionFrames = hasAnyMotion ? motionFrameCount : 0
+        guard hasAnyMotion else { return false }
+        let actualMotionFrames = motionFrameCount
         let totalFrames = actualMotionFrames + holdFrameCount
         guard totalFrames > 0 else { return false }
 
@@ -437,10 +441,14 @@ public enum LiveVideoExporter {
         )
 
         var timeline: [CGImage] = []
+        var hasAnyMotion = false
         let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         for (slot, stillCG) in decodedStills.enumerated() {
             let slotFrames = slot < prepared.count ? prepared[slot] : []
+            if slotFrames.count >= 2 {
+                hasAnyMotion = true
+            }
             if !slotFrames.isEmpty {
                 var fittedFrames: [CGImage] = []
                 fittedFrames.reserveCapacity(slotFrames.count)
@@ -465,7 +473,7 @@ public enum LiveVideoExporter {
             }
         }
 
-        guard !timeline.isEmpty else { return false }
+        guard hasAnyMotion, !timeline.isEmpty else { return false }
         let frames = timeline
         return await writeMP4(outputURL: outputURL, width: outW, height: outH, fps: clampedFPS, frameCount: frames.count) { idx in
             frames[idx]
@@ -597,8 +605,13 @@ public enum LiveVideoExporter {
                 input.markAsFinished()
                 let sem = DispatchSemaphore(value: 0)
                 writer.finishWriting { sem.signal() }
-                sem.wait()
-                let ok = wroteCount > 0 && writer.status == .completed
+                let finishedInTime = sem.wait(timeout: .now() + 25.0) == .success
+                if !finishedInTime {
+                    writer.cancelWriting()
+                    continuation.resume(returning: false)
+                    return
+                }
+                let ok = wroteCount >= max(2, frameCount / 2) && writer.status == .completed
                 continuation.resume(returning: ok)
             }
         }
@@ -615,20 +628,21 @@ public enum MotionPhotoPacker {
             .appendingPathComponent("infibooth-motion-preview", isDirectory: true)
     }
 
-    public static func previewTempURL(forSessionID sessionID: String) -> URL {
+    public static func previewTempURL(forSessionID sessionID: String, directory: URL? = nil) -> URL {
         let safe = sessionID
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "..", with: "_")
-        return previewTempDirectory.appendingPathComponent("\(safe).mp4")
+        return (directory ?? previewTempDirectory).appendingPathComponent("\(safe).mp4")
     }
 
     /// Removes one extracted preview clip or clears the entire temporary preview cache folder.
-    public static func cleanupPreviewTempFiles(sessionID: String? = nil) {
+    public static func cleanupPreviewTempFiles(sessionID: String? = nil, directory: URL? = nil) {
         let fm = FileManager.default
+        let dir = directory ?? previewTempDirectory
         if let sessionID {
-            try? fm.removeItem(at: previewTempURL(forSessionID: sessionID))
+            try? fm.removeItem(at: previewTempURL(forSessionID: sessionID, directory: dir))
         } else {
-            try? fm.removeItem(at: previewTempDirectory)
+            try? fm.removeItem(at: dir)
         }
     }
 
@@ -642,13 +656,13 @@ public enum MotionPhotoPacker {
         guard jpegData.count >= 4,
               jpegData[jpegData.startIndex] == 0xFF,
               jpegData[jpegData.startIndex + 1] == 0xD8,
-              mp4Data.count >= 16 else {
+              mp4Data.count >= 16,
+              mp4Data[(mp4Data.startIndex + 4)..<(mp4Data.startIndex + 8)] == ftypMagic else {
             return nil
         }
 
-        // Preserve everything from SOI through outer EOI, stripping only a prior XMP APP1 if present.
-        let cleanJPEG = stripExistingXMPAndTruncateAtEOI(jpegData)
-        guard cleanJPEG.count >= 4 else { return nil }
+        // Preserve everything from SOI through valid outer EOI, stripping only a prior XMP APP1 if present.
+        guard let cleanJPEG = stripExistingXMPAndTruncateAtEOI(jpegData), cleanJPEG.count >= 4 else { return nil }
 
         let mp4Len = mp4Data.count
         let ts = max(0, presentationTimestampUs)
@@ -695,21 +709,21 @@ public enum MotionPhotoPacker {
         return out
     }
 
-    /// Fast header-only probe (reads at most 64 KB) so 500+ session grids detect Motion Photos without loading full files.
+    /// Bounded header-only probe (up to 512 KiB) walking JPEG segments so large EXIF/ICC metadata never hides XMP.
     public static func hasMotionPhotoHeader(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 65_536), !header.isEmpty else { return false }
+        guard let header = try? handle.read(upToCount: 524_288), !header.isEmpty else { return false }
         return embeddedMP4Length(inHeader: header) != nil
     }
 
     public static func hasMotionPhotoHeader(in data: Data) -> Bool {
-        embeddedMP4Length(inHeader: data.prefix(65_536)) != nil
+        embeddedMP4Length(inHeader: data.prefix(524_288)) != nil
     }
 
     /// Extracts the appended MP4 video bytes from a Motion Photo `.jpg` in memory.
     public static func extractEmbeddedMP4(from data: Data) -> Data? {
-        guard let mp4Len = embeddedMP4Length(inHeader: data.prefix(65_536)),
+        guard let mp4Len = embeddedMP4Length(inHeader: data.prefix(524_288)),
               mp4Len >= 16,
               mp4Len < data.count else {
             return nil
@@ -776,9 +790,9 @@ public enum MotionPhotoPacker {
         return i
     }
 
-    private static func stripExistingXMPAndTruncateAtEOI(_ data: Data) -> Data {
+    private static func stripExistingXMPAndTruncateAtEOI(_ data: Data) -> Data? {
         var splitter = MJPEGStreamSplitter(maxBufferBytes: max(16 * 1024 * 1024, data.count + 1024))
-        let primaryJPEG = splitter.append(data).first ?? data
+        guard let primaryJPEG = splitter.append(data).first else { return nil }
 
         var out = Data(capacity: primaryJPEG.count)
         out.append(contentsOf: [0xFF, 0xD8])

@@ -377,4 +377,31 @@ final class CameraTests: XCTestCase {
         return (tracks.count, duration)
     }
 
+    func testCameraCardPreservationPolicyAndCLIKeepFlag() {
+        // C3: Only delete virtual RAM transfer files (/capt*.jpg); never delete SD card paths.
+        XCTAssertTrue(LibGPhotoSession.shouldDeleteCameraFile(folder: "/", name: "capt0000.jpg"))
+        XCTAssertTrue(LibGPhotoSession.shouldDeleteCameraFile(folder: "/", name: "CAPT0001.JPG"))
+        XCTAssertFalse(LibGPhotoSession.shouldDeleteCameraFile(folder: "/store_00010001/DCIM/100MSDCF", name: "DSC00001.JPG"))
+        XCTAssertFalse(LibGPhotoSession.shouldDeleteCameraFile(folder: "/DCIM/100CANON", name: "IMG_0001.JPG"))
+        XCTAssertFalse(LibGPhotoSession.shouldDeleteCameraFile(folder: "/", name: "DSC00001.JPG"))
+
+        let cliArgs = CameraEngine.cliStillCaptureArguments(filename: "/tmp/shot.jpg")
+        XCTAssertTrue(cliArgs.contains("--keep"))
+        XCTAssertTrue(cliArgs.contains("--capture-image-and-download"))
+    }
+
+    func testPreviewFreshnessAndTransientRetryClassification() {
+        // H1: Frames older than maxAge (e.g. disconnected HDMI capture card) must be rejected as stale.
+        XCTAssertTrue(CameraEngine.isPreviewFrameFresh(timestamp: 100.0, now: 101.2, maxAge: 3.0))
+        XCTAssertFalse(CameraEngine.isPreviewFrameFresh(timestamp: 100.0, now: 104.0, maxAge: 3.0))
+        XCTAssertFalse(CameraEngine.isPreviewFrameFresh(timestamp: 0, now: 100.0, maxAge: 3.0))
+
+        // M11 / H15: Only transient busy (-1, -110) retries capture; -53 identifies USB claim lock.
+        XCTAssertTrue(LibGPhotoSession.isTransientBusyError(-1))
+        XCTAssertTrue(LibGPhotoSession.isTransientBusyError(-110))
+        XCTAssertFalse(LibGPhotoSession.isTransientBusyError(-6)) // unsupported
+        XCTAssertFalse(LibGPhotoSession.isTransientBusyError(-53))
+        XCTAssertTrue(LibGPhotoSession.isUSBClaimError(-53))
+    }
+
 }

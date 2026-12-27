@@ -36,6 +36,7 @@ public final class BeautyFaceCache: @unchecked Sendable {
     private var lastDetectTime: Double = 0
     private var cachedFaces: [CGRect]?
     private var _visionRunCount: Int = 0
+    private var generation: UInt64 = 0
 
     public init(detectEveryFrames: Int = 6, maxAgeSeconds: Double = 0.35) {
         self.detectEveryFrames = max(1, detectEveryFrames)
@@ -53,20 +54,25 @@ public final class BeautyFaceCache: @unchecked Sendable {
             lock.unlock()
             return cached
         }
+        let gen = generation
         lock.unlock()
 
         let fresh = detect()
         lock.lock()
-        cachedFaces = fresh
-        framesSinceDetect = 1
-        lastDetectTime = now
-        _visionRunCount += 1
+        // M12: Do not repopulate cache if reset() ran while Vision was in flight.
+        if generation == gen {
+            cachedFaces = fresh
+            framesSinceDetect = 1
+            lastDetectTime = now
+            _visionRunCount += 1
+        }
         lock.unlock()
         return fresh
     }
 
     public func reset() {
         lock.lock()
+        generation &+= 1
         cachedFaces = nil
         framesSinceDetect = 0
         lastDetectTime = 0

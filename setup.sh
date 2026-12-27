@@ -101,25 +101,45 @@ if [[ "$INSTALL_DIR" == "/Applications" && ! -w "/Applications" ]]; then
 fi
 INSTALL_TARGET="${INSTALL_DIR}/${APP_NAME}.app"
 
-# Close any running InfiBooth instance before replacing the app bundle.
+# Close any running InfiBooth instance gracefully before replacing the app bundle.
 if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-  echo "[INFO] Closing running ${APP_NAME} instance..."
+  echo "[INFO] Requesting running ${APP_NAME} instance to quit..."
   osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
-  sleep 1
-  if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8; do
+    if ! pgrep -x "$APP_NAME" >/dev/null 2>&1; then break; fi
     sleep 0.5
+  done
+  if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+    echo "[ERROR] ${APP_NAME} is still running (it may be saving a session or waiting on review). Close it manually and re-run setup.sh." >&2
+    exit 1
   fi
 fi
 
-echo "[INFO] Installing to $INSTALL_TARGET (existing data in ~/Library/Application Support/PhotoBooth is preserved)..."
-rm -rf "$INSTALL_TARGET"
-cp -R "$APP_BUNDLE" "$INSTALL_TARGET"
+# H4: Stage and verify the replacement bundle before removing the existing install.
+STAGE_TARGET="${INSTALL_DIR}/.${APP_NAME}.app.staging"
+BACKUP_TARGET="${INSTALL_DIR}/.${APP_NAME}.app.previous"
+rm -rf "$STAGE_TARGET" "$BACKUP_TARGET"
+cp -R "$APP_BUNDLE" "$STAGE_TARGET"
+codesign --verify --deep --strict "$STAGE_TARGET"
 
-# Verify the relocated bundle inside /Applications executes its embedded gphoto2 cleanly.
-INSTALLED_GPHOTO="$INSTALL_TARGET/Contents/Resources/gphoto2"
+INSTALLED_GPHOTO="$STAGE_TARGET/Contents/Resources/gphoto2"
 CAMLIBS="$INSTALLED_GPHOTO/camlibs" IOLIBS="$INSTALLED_GPHOTO/iolibs" \
   "$INSTALLED_GPHOTO/bin/gphoto2" --quiet --auto-detect >/dev/null
+
+echo "[INFO] Installing to $INSTALL_TARGET (existing data in ~/Library/Application Support/PhotoBooth is preserved)..."
+if [[ -d "$INSTALL_TARGET" ]]; then
+  mv "$INSTALL_TARGET" "$BACKUP_TARGET"
+fi
+if mv "$STAGE_TARGET" "$INSTALL_TARGET"; then
+  rm -rf "$BACKUP_TARGET"
+else
+  if [[ -d "$BACKUP_TARGET" ]]; then
+    mv "$BACKUP_TARGET" "$INSTALL_TARGET" || true
+  fi
+  rm -rf "$STAGE_TARGET"
+  echo "[ERROR] Failed to move staged bundle into $INSTALL_TARGET" >&2
+  exit 1
+fi
 
 echo "[INFO] Ready! Installed: $INSTALL_TARGET"
 if [[ "$OPEN_APP" -eq 1 ]]; then

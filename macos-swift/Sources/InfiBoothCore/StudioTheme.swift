@@ -58,7 +58,7 @@ public struct StudioPalette: Sendable {
     public let error: String
 
     public static let accentSwatches: [(name: String, hex: String)] = [
-        ("Vermilion", "#D9462F"),
+        ("Vermilion", "#C93B25"),
         ("Forest", "#1F7A4C"),
         ("Ultramarine", "#1C2C5C"),
         ("Chartreuse", "#B8D84E"),
@@ -76,25 +76,25 @@ public struct StudioPalette: Sendable {
 
         switch id {
         case .studioStone:
-            let acc = validCustom ?? "#D9462F"
+            let acc = validCustom ?? "#C93B25"
             return StudioPalette(
                 id: id, isDark: false,
                 bgCanvas: "#D6D9DF", bgApp: "#DCE0E6", bgChrome: "#E4E6EB",
                 bgPanel: "#EEF0F3", bgRaised: "#DFE2E8",
                 border: "#CFD4DD", borderStrong: "#697282",
                 text: "#181B21", text2: "#4B5260", text3: "#656E7F",
-                accent: acc, accentHover: validCustom ?? "#C03923",
+                accent: acc, accentHover: validCustom ?? "#B0301C",
                 selected: "#D3D7E0", success: "#1F7A4C", warning: "#9A5A12", error: "#A8291F"
             )
         case .archivalPrint:
-            let acc = validCustom ?? "#D9433B"
+            let acc = validCustom ?? "#C8352E"
             return StudioPalette(
                 id: id, isDark: false,
                 bgCanvas: "#DFD9C8", bgApp: "#E5DFD0", bgChrome: "#E9E4D6",
                 bgPanel: "#F1EDE2", bgRaised: "#E3DECB",
                 border: "#D2CAB6", borderStrong: "#6D6553",
                 text: "#1C2C5C", text2: "#485478", text3: "#6C748F",
-                accent: acc, accentHover: validCustom ?? "#BF342D",
+                accent: acc, accentHover: validCustom ?? "#B02923",
                 selected: "#D7D0BA", success: "#1F7A4C", warning: "#9A5A12", error: "#A32620"
             )
         case .darkroomOlive:
@@ -103,7 +103,7 @@ public struct StudioPalette: Sendable {
                 id: id, isDark: true,
                 bgCanvas: "#141614", bgApp: "#171A17", bgChrome: "#1B1E1B",
                 bgPanel: "#222622", bgRaised: "#2B302B",
-                border: "#333A33", borderStrong: "#6B786B",
+                border: "#333A33", borderStrong: "#748274",
                 text: "#EBE7DD", text2: "#B2B3A8", text3: "#8A8D82",
                 accent: acc, accentHover: validCustom ?? "#C6E363",
                 selected: "#353B35", success: "#58C484", warning: "#D8B24E", error: "#F28B86"
@@ -114,7 +114,7 @@ public struct StudioPalette: Sendable {
                 id: id, isDark: true,
                 bgCanvas: "#161517", bgApp: "#1A191C", bgChrome: "#1E1D20",
                 bgPanel: "#262529", bgRaised: "#302F34",
-                border: "#38373E", borderStrong: "#72707D",
+                border: "#38373E", borderStrong: "#7E7C8B",
                 text: "#F0EDE8", text2: "#B5B0AA", text3: "#8F8A85",
                 accent: acc, accentHover: validCustom ?? "#EA7E5F",
                 selected: "#3B3A40", success: "#58C484", warning: "#E0B05C", error: "#F28B86"
@@ -122,10 +122,15 @@ public struct StudioPalette: Sendable {
         }
     }
 
+    /// Selects whichever of dark ink or warm white yields the highest actual WCAG contrast ratio against `backgroundHex`.
+    public static func bestForegroundHex(on backgroundHex: String) -> String {
+        let darkInk = "#141614"
+        let warmWhite = "#FAF9F7"
+        return contrastRatio(darkInk, backgroundHex) >= contrastRatio(warmWhite, backgroundHex) ? darkInk : warmWhite
+    }
+
     public var accentForegroundHex: String {
-        let rgb = Self.rgbComponents(accent)
-        let lum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b
-        return lum >= 0.56 ? "#141614" : "#FAF9F7"
+        Self.bestForegroundHex(on: accent)
     }
 
     public static func rgbComponents(_ hex: String) -> (r: Double, g: Double, b: Double) {

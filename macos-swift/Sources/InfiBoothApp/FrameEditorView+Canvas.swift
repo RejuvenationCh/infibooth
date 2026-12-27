@@ -259,7 +259,7 @@ extension FrameEditorView {
         ZStack {
             switch layer.type {
             case .photo:
-                let srcIndex = layer.source ?? 0
+                let srcIndex = max(0, layer.source ?? 0)
                 let previewImg: NSImage? = {
                     if srcIndex < state.capturedPhotos.count { return state.capturedPhotos[srcIndex] }
                     if samplePhotoPreview { return SamplePreviewPhoto.image(forSlot: srcIndex) }
@@ -413,11 +413,15 @@ extension FrameEditorView {
         scale: CGFloat,
         p: StudioPalette
     ) -> some View {
-        Rectangle()
-            .fill(Color.white)
-            .frame(width: handleSize, height: handleSize)
-            .overlay(Rectangle().stroke(Color(studioHex: p.accent), lineWidth: 1.5))
-            .position(pos)
+        ZStack {
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: handleSize, height: handleSize)
+                .overlay(Rectangle().stroke(Color(studioHex: p.accent), lineWidth: 1.5))
+        }
+        .frame(width: max(18, handleSize + 8), height: max(18, handleSize + 8))
+        .contentShape(Rectangle())
+        .position(pos)
             .gesture(
                 DragGesture()
                     .onChanged { value in

@@ -12,6 +12,12 @@ private struct AsyncSessionThumbnailView: View {
 
     @State private var loadedCG: CGImage?
 
+    private var taskKey: String {
+        guard let url else { return "none:\(Int(round(maxPixelSize)))" }
+        let mtime = SessionWatchlistScanner.fileModificationTime(at: url) ?? 0
+        return "\(url.path):\(Int(round(mtime * 100))):\(Int(round(maxPixelSize)))"
+    }
+
     var body: some View {
         let displayCG = loadedCG ?? url.flatMap { CollageRenderer.cachedThumbnailCGImage(at: $0, maxPixelSize: maxPixelSize) }
         Group {
@@ -25,7 +31,7 @@ private struct AsyncSessionThumbnailView: View {
                     .accessibilityHidden(true)
             }
         }
-        .task(id: "\(url?.path ?? ""):\(Int(round(maxPixelSize)))") {
+        .task(id: taskKey) {
             guard let url else {
                 loadedCG = nil
                 return
@@ -64,7 +70,7 @@ private struct AnimatedGIFView: View {
                     .controlSize(.small)
             }
         }
-        .task(id: url.path) {
+        .task(id: "\(url.path):\(Int(round((SessionWatchlistScanner.fileModificationTime(at: url) ?? 0) * 100)))") {
             loadedImage = nil
             loadFailed = false
             let targetURL = url
@@ -128,6 +134,8 @@ struct SessionsWorkspaceView: View {
     @State private var sessionPendingDelete: SessionSummary?
     @State private var playingMotionSessionID: String?
     @State private var extractedMotionURL: URL?
+    @State private var motionExtractTask: Task<Void, Never>?
+    @State private var motionExtractError: String?
 
     var body: some View {
         @Bindable var state = state
@@ -139,12 +147,14 @@ struct SessionsWorkspaceView: View {
                     .foregroundStyle(.secondary)
                 Menu {
                     Button("All Events") {
+                        state.sessionsDisplayLimit = 200
                         state.sessionsEventFilterID = nil
                         state.refreshSessions()
                     }
                     Divider()
                     ForEach(state.events) { ev in
                         Button(ev.name) {
+                            state.sessionsDisplayLimit = 200
                             state.sessionsEventFilterID = ev.id
                             state.refreshSessions()
                         }
@@ -165,7 +175,9 @@ struct SessionsWorkspaceView: View {
                 .studioMenuChrome(p)
                 .frame(maxWidth: 230, alignment: .leading)
 
-                Text("\(state.sessions.count) sessions")
+                Text(state.sessions.count < state.totalSessionsCount
+                     ? "Showing \(state.sessions.count) of \(state.totalSessionsCount) sessions"
+                     : "\(state.totalSessionsCount) sessions")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
@@ -207,47 +219,61 @@ struct SessionsWorkspaceView: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: round(145 * state.browserZoom)), spacing: 12)], spacing: 12) {
                             ForEach(state.sessions) { sess in
                                 let sel = state.selectedSessionID == sess.id
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ZStack(alignment: .topLeading) {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(Color(studioHex: p.bgRaised))
-                                        AsyncSessionThumbnailView(url: sess.previewImageURL, maxPixelSize: 360, contentMode: .fill)
-                                            .frame(height: 124)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        if sess.hasMotionPhoto {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: "livephoto")
-                                                    .font(.system(size: 9, weight: .semibold))
-                                                Text("LIVE")
-                                                    .font(.system(size: 9, weight: .bold))
+                                Button {
+                                    state.selectedSessionID = sess.id
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .topLeading) {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(Color(studioHex: p.bgRaised))
+                                            AsyncSessionThumbnailView(url: sess.previewImageURL, maxPixelSize: 360, contentMode: .fill)
+                                                .frame(height: 124)
+                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            if sess.hasMotionPhoto {
+                                                HStack(spacing: 3) {
+                                                    Image(systemName: "livephoto")
+                                                        .font(.system(size: 9, weight: .semibold))
+                                                    Text("LIVE")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color(red: 0.08, green: 0.08, blue: 0.09), in: Capsule())
+                                                .padding(5)
                                             }
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.black.opacity(0.68), in: Capsule())
-                                            .padding(5)
                                         }
-                                    }
-                                    .frame(height: 124)
+                                        .frame(height: 124)
 
-                                    Text("Session \(sess.id.prefix(8).uppercased())")
-                                        .font(.callout.weight(.semibold).monospacedDigit())
-                                    Text("\(sess.createdAt.prefix(10)) · \(sess.status.capitalized)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                                        Text("Session \(sess.id.prefix(8).uppercased())")
+                                            .font(.callout.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(Color(studioHex: p.text))
+                                        Text("\(sess.createdAt.prefix(10)) · \(sess.status.capitalized)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(8)
+                                    .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(sel ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: sel ? 1.5 : 1)
+                                    )
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(8)
-                                .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(sel ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: sel ? 1.5 : 1)
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture { state.selectedSessionID = sess.id }
+                                .buttonStyle(.plain)
                                 .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(sel ? .isSelected : [])
                             }
                         }
                         .padding(16)
+
+                        if state.sessions.count < state.totalSessionsCount {
+                            Button("Load More Sessions (\(state.totalSessionsCount - state.sessions.count) remaining)") {
+                                state.loadMoreSessions()
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
+                            .padding(.bottom, 16)
+                        }
                     }
                     .background(Color(studioHex: p.bgCanvas))
                     .frame(minWidth: 240, maxWidth: .infinity)
@@ -318,19 +344,30 @@ struct SessionsWorkspaceView: View {
                                         }
                                         if sess.hasMotionPhoto, let sourceURL = sess.fullImageURL {
                                             Button {
+                                                motionExtractTask?.cancel()
+                                                motionExtractError = nil
                                                 if isPlayingLive {
                                                     playingMotionSessionID = nil
                                                     extractedMotionURL = nil
                                                 } else {
                                                     let sid = sess.id
-                                                    let tempOut = MotionPhotoPacker.previewTempURL(forSessionID: sid)
-                                                    Task {
+                                                    let tempOut = MotionPhotoPacker.previewTempURL(forSessionID: "\(sid)-\(UUID().uuidString.prefix(6))")
+                                                    motionExtractTask = Task {
                                                         let ok = await Task.detached(priority: .userInitiated) {
                                                             MotionPhotoPacker.extractEmbeddedMP4(at: sourceURL, to: tempOut)
                                                         }.value
-                                                        if ok && state.selectedSessionID == sid {
+                                                        if Task.isCancelled || state.selectedSessionID != sid {
+                                                            try? FileManager.default.removeItem(at: tempOut)
+                                                            return
+                                                        }
+                                                        if ok {
+                                                            if let old = extractedMotionURL, old != tempOut {
+                                                                try? FileManager.default.removeItem(at: old)
+                                                            }
                                                             extractedMotionURL = tempOut
                                                             playingMotionSessionID = sid
+                                                        } else {
+                                                            motionExtractError = "Could not extract embedded Motion Photo video."
                                                         }
                                                     }
                                                 }
@@ -347,12 +384,24 @@ struct SessionsWorkspaceView: View {
                                                 .adaptiveGlassCapsule(
                                                     interactive: true,
                                                     clearOverMedia: true,
-                                                    fallbackColor: Color.black.opacity(0.72)
+                                                    fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                                                 )
                                             }
                                             .buttonStyle(.plain)
                                             .padding(14)
                                             .help(isPlayingLive ? "Return to still photo" : "Play embedded Motion Photo clip")
+                                        }
+                                        if let err = motionExtractError {
+                                            VStack {
+                                                Spacer()
+                                                Text(err)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(Color(studioHex: p.error), in: Capsule())
+                                                    .padding(10)
+                                            }
                                         }
                                     }
                                 case .gif:
@@ -453,7 +502,9 @@ struct SessionsWorkspaceView: View {
 
                 Divider()
                 HStack(spacing: 10) {
-                    Text("\(state.sessions.count) sessions")
+                    Text(state.sessions.count < state.totalSessionsCount
+                         ? "Showing \(state.sessions.count) of \(state.totalSessionsCount) sessions"
+                         : "\(state.totalSessionsCount) sessions")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -470,14 +521,23 @@ struct SessionsWorkspaceView: View {
             }
         }
         .onChange(of: state.selectedSessionID) { oldID, _ in
+            motionExtractTask?.cancel()
+            motionExtractTask = nil
+            motionExtractError = nil
             activeAssetTab = .collage
             playingMotionSessionID = nil
-            extractedMotionURL = nil
+            if let oldURL = extractedMotionURL {
+                try? FileManager.default.removeItem(at: oldURL)
+                extractedMotionURL = nil
+            }
             if let oldID {
                 MotionPhotoPacker.cleanupPreviewTempFiles(sessionID: oldID)
             }
         }
         .onDisappear {
+            motionExtractTask?.cancel()
+            motionExtractTask = nil
+            motionExtractError = nil
             playingMotionSessionID = nil
             extractedMotionURL = nil
             MotionPhotoPacker.cleanupPreviewTempFiles()
@@ -570,6 +630,10 @@ private struct LoopingVideoPlayerView: NSViewRepresentable {
     func updateNSView(_ nsView: AVPlayerView, context: Context) {
         if context.coordinator.currentURL != url {
             load(url: url, into: nsView, coordinator: context.coordinator)
+        } else if reduceMotion {
+            context.coordinator.queuePlayer?.pause()
+        } else if context.coordinator.queuePlayer?.rate == 0 {
+            context.coordinator.queuePlayer?.play()
         }
     }
 

@@ -133,6 +133,7 @@ private struct StudioButtonBody: View {
     let fullWidth: Bool
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
     private var hPad: CGFloat { compact ? 10 : 14 }
@@ -157,18 +158,19 @@ private struct StudioButtonBody: View {
         case .primary:
             return Color.black.opacity(palette.isDark ? 0.25 : 0.08)
         case .secondary:
-            return Color(studioHex: isHovering ? palette.borderStrong : palette.border)
+            return Color(studioHex: palette.borderStrong)
         case .destructive:
-            return Color(studioHex: palette.error).opacity(isHovering ? 0.55 : 0.28)
+            return Color(studioHex: palette.error).opacity(isHovering ? 0.65 : 0.40)
         case .subtle:
-            return isHovering ? Color(studioHex: palette.border) : .clear
+            return isHovering ? Color(studioHex: palette.borderStrong) : .clear
         }
     }
 
     private var foregroundColor: Color {
         switch variant {
         case .primary:
-            return Color(studioHex: palette.accentForegroundHex)
+            let activeFill = isHovering ? palette.accentHover : palette.accent
+            return Color(studioHex: StudioPalette.bestForegroundHex(on: activeFill))
         case .secondary, .subtle:
             return Color(studioHex: palette.text)
         case .destructive:
@@ -189,9 +191,9 @@ private struct StudioButtonBody: View {
                     .stroke(strokeColor, lineWidth: 1)
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1.0) : 0.45)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: isHovering)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .scaleEffect((!reduceMotion && configuration.isPressed) ? 0.985 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: configuration.isPressed)
             .onHover { hovering in isHovering = hovering }
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
@@ -210,7 +212,7 @@ extension View {
             .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(Color(studioHex: palette.border), lineWidth: 1)
+                    .stroke(Color(studioHex: palette.borderStrong), lineWidth: 1)
             )
     }
 }

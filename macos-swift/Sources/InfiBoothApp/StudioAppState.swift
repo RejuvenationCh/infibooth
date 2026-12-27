@@ -223,12 +223,17 @@ public final class StudioAppState {
                 capturedPhotos.removeAll()
                 capturedRawJPEGs.removeAll()
                 capturedLiveClips.removeAll()
+                capturedSlotMirrors.removeAll()
                 capturedPhotoFilters.removeAll()
                 capturedPhotoBeauties.removeAll()
                 filterSwatchesBySlot.removeAll()
                 selectedRetakeSlotIndex = nil
                 currentSessionID = nil
                 lastProofImage = nil
+                proofImage = nil
+                lastUploadedShareURL = nil
+                loadedTemplateEventID = nil
+                isLoadingActiveTemplate = hasEnteredEvent && !suppressSelectionReload && selectedEventID != nil
                 flushPendingEventDriveSave()
                 sessionsEventFilterID = selectedEventID
                 hydrateDriveFolderForSelectedEvent()
@@ -246,6 +251,12 @@ public final class StudioAppState {
     public var sharedTemplates: [(filename: String, url: URL, name: String)] = []
     public var activeTemplateURL: URL?
     public var templateThumbnailRevision: Int = 0
+    public var isLoadingActiveTemplate: Bool = false
+    public var loadedTemplateEventID: String? = nil
+
+    public var isTemplateReadyForActiveEvent: Bool {
+        !isLoadingActiveTemplate && (selectedEventID == nil || loadedTemplateEventID == selectedEventID)
+    }
 
     public var activeEvent: EventRecord? {
         events.first(where: { $0.id == selectedEventID })
@@ -258,13 +269,29 @@ public final class StudioAppState {
     public var editorToastSeq: Int = 0
     public var editorToastMessage: String = ""
     public var sessions: [SessionSummary] = []
+    public var totalSessionsCount: Int = 0
+    public var sessionsDisplayLimit: Int = 200
     public var selectedSessionID: String?
     public var sessionsEventFilterID: String?
     public var isExportingSessions: Bool = false
 
-    // Unsaved frame guard for navigation actions
+    // Unsaved frame and pending session guards
     public var showUnsavedFrameAlert: Bool = false
     @ObservationIgnored private var pendingNavigationAction: (() -> Void)?
+    public var showUnsavedSessionAlert: Bool = false
+    public var unsavedSessionAlertTitle: String = ""
+    public var unsavedSessionAlertMessage: String = ""
+    @ObservationIgnored private var pendingSessionAction: (() -> Void)?
+    public var activeErrorBanner: String? = nil
+
+    public func reportError(_ message: String) {
+        statusMessage = message
+        activeErrorBanner = message
+    }
+
+    public func dismissErrorBanner() {
+        activeErrorBanner = nil
+    }
 
     // Google Drive Multi-Account & Watchlist Sharing
     public var driveOAuthClient: DriveOAuthClientConfig = DriveOAuthClientConfig()
@@ -330,14 +357,7 @@ public final class StudioAppState {
 
     /// Extracts a clean Google Drive folder ID from either a full Drive URL or a raw ID.
     public var resolvedDriveFolderID: String {
-        let trimmed = driveFolderInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if let range = trimmed.range(of: "/folders/") {
-            let after = trimmed[range.upperBound...]
-            let idPart = after.split(whereSeparator: { $0 == "?" || $0 == "/" || $0 == "#" }).first
-            return idPart.map(String.init) ?? ""
-        }
-        return trimmed
+        GoogleDriveClient.extractFolderID(from: driveFolderInput)
     }
 
     public var resolvedDriveFolderURL: String? {
@@ -357,13 +377,19 @@ public final class StudioAppState {
     public var capturedPhotos: [NSImage] = []
     @ObservationIgnored public var capturedRawJPEGs: [Data] = []
     @ObservationIgnored public var capturedLiveClips: [[LiveMotionFrame]] = []
+    @ObservationIgnored public var capturedSlotMirrors: [Bool] = []
     public var capturedPhotoFilters: [PhotoFilterPreset] = []
     public var capturedPhotoBeauties: [Bool] = []
     public var filterSwatchesBySlot: [Int: [PhotoFilterPreset: NSImage]] = [:]
     public var isReviewingPendingSession: Bool = false
     public var showVisitorReviewSheet: Bool = false
     public var isSavingPendingSession: Bool = false
+    public var isPhysicalShutterInFlight: Bool = false
     public var pendingReviewError: String? = nil
+
+    public var hasUnsavedPendingCaptures: Bool {
+        !capturedPhotos.isEmpty && (isReviewingPendingSession || currentSessionID == nil)
+    }
     public var selectedRetakeSlotIndex: Int?
     public var currentSessionID: String?
     public var countdownValue: Int?
@@ -381,6 +407,9 @@ public final class StudioAppState {
 
     // Private async task bookkeeping
     @ObservationIgnored var watchlistTimerTask: Task<Void, Never>?
+    @ObservationIgnored var pendingWatchlistRescan: Bool = false
+    @ObservationIgnored var watchlistConsecutiveFailures: Int = 0
+    @ObservationIgnored var watchlistBackoffUntil: Date? = nil
     @ObservationIgnored private var pendingPrefWrites: [String: (section: String, key: String, value: String)] = [:]
     @ObservationIgnored private var prefFlushTask: Task<Void, Never>?
     @ObservationIgnored var eventDriveSaveTask: Task<Void, Never>?
@@ -391,6 +420,7 @@ public final class StudioAppState {
     @ObservationIgnored var dryRunTask: Task<Void, Never>?
     @ObservationIgnored let audioPlayer = StudioAudioPlayer()
     @ObservationIgnored var captureSequenceGeneration: UInt64 = 0
+    @ObservationIgnored var swatchSlotRevisions: [Int: UInt64] = [:]
     @ObservationIgnored var dryRunGeneration: UInt64 = 0
     @ObservationIgnored var savePendingGeneration: UInt64 = 0
     @ObservationIgnored var returnToReviewSheetAfterRetake: Bool = false
@@ -552,18 +582,23 @@ public final class StudioAppState {
         let normalized: String? = trimmed.isEmpty ? nil : trimmed
         guard events[idx].settings.driveFolderURL != normalized else { return }
         events[idx].settings.driveFolderURL = normalized
-        let updatedEvent = events[idx]
-        pendingEventDriveSave = updatedEvent
+        let targetEventID = events[idx].id
+        pendingEventDriveSave = events[idx]
         let storeCopy = store
         eventDriveSaveTask?.cancel()
         eventDriveSaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            await Task.detached(priority: .utility) {
-                try? storeCopy.saveEvent(updatedEvent)
+            guard let self, !Task.isCancelled else { return }
+            // Re-read the latest in-memory EventRecord so we never overwrite newer edits made during the debounce window.
+            guard let latest = self.events.first(where: { $0.id == targetEventID }) else { return }
+            let saveResult: Result<Void, Error> = await Task.detached(priority: .utility) {
+                Result { try storeCopy.saveEvent(latest) }
             }.value
-            if let self, self.pendingEventDriveSave?.id == updatedEvent.id {
+            if self.pendingEventDriveSave?.id == targetEventID {
                 self.pendingEventDriveSave = nil
+            }
+            if case .failure(let error) = saveResult {
+                self.reportError("Could not save Google Drive folder for \"\(latest.name)\": \(error.localizedDescription)")
             }
         }
     }
@@ -580,11 +615,16 @@ public final class StudioAppState {
     }
 
     public func confirmSaveAndContinueNavigation() {
-        saveCurrentTemplate(asCopy: false)
         let action = pendingNavigationAction
-        pendingNavigationAction = nil
         showUnsavedFrameAlert = false
-        action?()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let saved = await self.saveCurrentTemplateAsync(asCopy: false)
+            if saved {
+                self.pendingNavigationAction = nil
+                action?()
+            }
+        }
     }
 
     public func confirmDiscardAndContinueNavigation() {
@@ -598,6 +638,30 @@ public final class StudioAppState {
     public func cancelPendingNavigation() {
         pendingNavigationAction = nil
         showUnsavedFrameAlert = false
+    }
+
+    public func requestSessionProtectedAction(title: String, message: String, _ action: @escaping () -> Void) {
+        guard !isSavingPendingSession, !isCapturingSequence else { return }
+        if hasUnsavedPendingCaptures {
+            unsavedSessionAlertTitle = title
+            unsavedSessionAlertMessage = message
+            pendingSessionAction = action
+            showUnsavedSessionAlert = true
+        } else {
+            action()
+        }
+    }
+
+    public func confirmPendingSessionAction() {
+        let action = pendingSessionAction
+        pendingSessionAction = nil
+        showUnsavedSessionAlert = false
+        action?()
+    }
+
+    public func cancelPendingSessionAction() {
+        pendingSessionAction = nil
+        showUnsavedSessionAlert = false
     }
 
     // MARK: - Zoom Helpers

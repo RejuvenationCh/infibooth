@@ -689,19 +689,49 @@ final class PhotoAndVideoTests: XCTestCase {
         try paths.ensureDirectories()
 
         let srcFile = tmp.appendingPathComponent("my_beep.wav")
-        try Data("RIFF0000WAVE".utf8).write(to: srcFile)
+        let wav1 = makeMinimalValidWAV(sampleCount: 800, fillByte: 0x10)
+        try wav1.write(to: srcFile)
 
         let imported = try XCTUnwrap(AudioCueStorage.importCustomAudio(from: srcFile, for: .countdown, paths: paths))
         XCTAssertTrue(imported.path.hasPrefix(paths.audioDir.path))
         XCTAssertTrue(fm.fileExists(atPath: imported.path))
-        XCTAssertEqual(try Data(contentsOf: imported), Data("RIFF0000WAVE".utf8))
+        XCTAssertEqual(try Data(contentsOf: imported), wav1)
 
-        // Replacing the same cue removes the prior imported file cleanly
-        let srcFile2 = tmp.appendingPathComponent("voiceover.mp3")
-        try Data("ID3TEST".utf8).write(to: srcFile2)
+        // Replacing the same cue with another valid audio file removes the prior imported file cleanly
+        let srcFile2 = tmp.appendingPathComponent("voiceover.wav")
+        let wav2 = makeMinimalValidWAV(sampleCount: 1200, fillByte: 0x20)
+        try wav2.write(to: srcFile2)
         let imported2 = try XCTUnwrap(AudioCueStorage.importCustomAudio(from: srcFile2, for: .countdown, paths: paths))
         XCTAssertFalse(fm.fileExists(atPath: imported.path))
         XCTAssertTrue(fm.fileExists(atPath: imported2.path))
+    }
+
+    private func makeMinimalValidWAV(sampleCount: Int, fillByte: UInt8) -> Data {
+        let channels: UInt16 = 1
+        let sampleRate: UInt32 = 8000
+        let bitsPerSample: UInt16 = 16
+        let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = channels * (bitsPerSample / 8)
+        let dataSize: UInt32 = UInt32(sampleCount * Int(blockAlign))
+        let riffSize: UInt32 = 36 + dataSize
+
+        var d = Data()
+        func appendLE16(_ v: UInt16) { var le = v.littleEndian; d.append(Data(bytes: &le, count: 2)) }
+        func appendLE32(_ v: UInt32) { var le = v.littleEndian; d.append(Data(bytes: &le, count: 4)) }
+        d.append(Data("RIFF".utf8))
+        appendLE32(riffSize)
+        d.append(Data("WAVEfmt ".utf8))
+        appendLE32(16)
+        appendLE16(1) // PCM
+        appendLE16(channels)
+        appendLE32(sampleRate)
+        appendLE32(byteRate)
+        appendLE16(blockAlign)
+        appendLE16(bitsPerSample)
+        d.append(Data("data".utf8))
+        appendLE32(dataSize)
+        d.append(Data(repeating: fillByte, count: Int(dataSize)))
+        return d
     }
 
 
@@ -836,20 +866,23 @@ final class PhotoAndVideoTests: XCTestCase {
 
 
     func testMotionPhotoPreviewTempCleanup() throws {
+        let isolated = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-isolated-preview-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: isolated) }
         let sidA = "test-cleanup-\(UUID().uuidString.prefix(8))"
         let sidB = "test-cleanup-\(UUID().uuidString.prefix(8))"
-        let urlA = MotionPhotoPacker.previewTempURL(forSessionID: sidA)
-        let urlB = MotionPhotoPacker.previewTempURL(forSessionID: sidB)
+        let urlA = MotionPhotoPacker.previewTempURL(forSessionID: sidA, directory: isolated)
+        let urlB = MotionPhotoPacker.previewTempURL(forSessionID: sidB, directory: isolated)
         let fm = FileManager.default
-        try fm.createDirectory(at: MotionPhotoPacker.previewTempDirectory, withIntermediateDirectories: true)
+        try fm.createDirectory(at: isolated, withIntermediateDirectories: true)
         try Data("a".utf8).write(to: urlA)
         try Data("b".utf8).write(to: urlB)
 
-        MotionPhotoPacker.cleanupPreviewTempFiles(sessionID: sidA)
+        MotionPhotoPacker.cleanupPreviewTempFiles(sessionID: sidA, directory: isolated)
         XCTAssertFalse(fm.fileExists(atPath: urlA.path))
         XCTAssertTrue(fm.fileExists(atPath: urlB.path))
 
-        MotionPhotoPacker.cleanupPreviewTempFiles()
+        MotionPhotoPacker.cleanupPreviewTempFiles(directory: isolated)
         XCTAssertFalse(fm.fileExists(atPath: urlB.path))
     }
 
@@ -870,5 +903,86 @@ final class PhotoAndVideoTests: XCTestCase {
         if FileManager.default.fileExists(atPath: systemShutter) {
             XCTAssertTrue(player.preload(cue: .shutter, customPath: systemShutter))
         }
+    }
+
+    func testMovingStripRequiresRealMotionAndDoesNotFakeStillOnlyClip() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-nomotion-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let jpeg = try makeTestJPEG(width: 240, height: 180, r: 0.5, g: 0.4, b: 0.3)
+        let doc = LayoutDocument(
+            name: "No Motion",
+            page: LayoutPage(width: 300, height: 400, dpi: 300),
+            layers: [LayoutLayer(type: .photo, name: "Slot 1", x: 10, y: 10, width: 280, height: 380, source: 0)]
+        )
+        let outURL = tmp.appendingPathComponent("empty.mp4")
+        let ok = await LiveVideoExporter.exportMovingStripMP4(
+            document: doc,
+            slotClips: [[]],
+            finalStills: [jpeg],
+            outputURL: outURL,
+            maxDimension: 300,
+            fps: 10
+        )
+        XCTAssertFalse(ok)
+    }
+
+    func testWave3AudioSafeImportFaceCacheGenerationAndMotionPhotoValidation() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-wave3-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // M10: Corrupt audio replacement must fail validation AND preserve the existing valid custom cue.
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let goodFile = tmp.appendingPathComponent("good.wav")
+        try makeMinimalValidWAV(sampleCount: 1600, fillByte: 0x08).write(to: goodFile)
+        let validImported = try XCTUnwrap(AudioCueStorage.importCustomAudio(from: goodFile, for: .shutter, paths: paths))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: validImported.path))
+        let corruptFile = tmp.appendingPathComponent("bad.wav")
+        try Data("not-valid-audio-bytes".utf8).write(to: corruptFile)
+        XCTAssertNil(AudioCueStorage.importCustomAudio(from: corruptFile, for: .shutter, paths: paths))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: validImported.path))
+
+        // M12: BeautyFaceCache reset during detect() must not store stale boxes.
+        let cache = BeautyFaceCache(detectEveryFrames: 10, maxAgeSeconds: 10)
+        _ = cache.resolveFaces(now: 100) {
+            cache.reset()
+            return [CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)]
+        }
+        var ranSecondDetect = false
+        let fresh = cache.resolveFaces(now: 100.1) {
+            ranSecondDetect = true
+            return [CGRect(x: 0.5, y: 0.5, width: 0.3, height: 0.3)]
+        }
+        XCTAssertTrue(ranSecondDetect)
+        XCTAssertEqual(fresh.first?.origin.x ?? -1, 0.5, accuracy: 0.001)
+
+        // M13: Reject truncated JPEG (no EOI) and non-MP4 payload; detect XMP even after >64 KiB leading APP2/EXIF segments.
+        let truncatedJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00])
+        let validMP4 = Data([0x00, 0x00, 0x00, 0x18]) + Data("ftypisom".utf8) + Data(repeating: 0x11, count: 64)
+        let bogusMP4 = Data(repeating: 0x99, count: 64)
+        let validJPEG = try makeTestJPEG(width: 80, height: 80, r: 0.4, g: 0.5, b: 0.6)
+
+        XCTAssertNil(MotionPhotoPacker.pack(jpegData: truncatedJPEG, mp4Data: validMP4))
+        XCTAssertNil(MotionPhotoPacker.pack(jpegData: validJPEG, mp4Data: bogusMP4))
+
+        // Build a JPEG with two 40 KiB leading APP1 segments (~80 KiB total) so XMP lands past the old 64 KiB window.
+        var bigExifJPEG = Data([0xFF, 0xD8])
+        let dummySegPayload = Data(repeating: 0x42, count: 40_000)
+        let segLen = dummySegPayload.count + 2
+        for _ in 0..<2 {
+            bigExifJPEG.append(contentsOf: [0xFF, 0xE1, UInt8((segLen >> 8) & 0xFF), UInt8(segLen & 0xFF)])
+            bigExifJPEG.append(dummySegPayload)
+        }
+        bigExifJPEG.append(validJPEG.dropFirst(2))
+
+        let packedBig = try XCTUnwrap(MotionPhotoPacker.pack(jpegData: bigExifJPEG, mp4Data: validMP4))
+        XCTAssertTrue(MotionPhotoPacker.hasMotionPhotoHeader(in: packedBig))
+        let extracted = try XCTUnwrap(MotionPhotoPacker.extractEmbeddedMP4(from: packedBig))
+        XCTAssertEqual(extracted, validMP4)
     }
 }

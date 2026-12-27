@@ -28,7 +28,6 @@ public struct AppPaths: Sendable {
     public var eventsDir: URL { dcimDir.appendingPathComponent("events", isDirectory: true) }
     public var exportsDir: URL { dataRoot.appendingPathComponent("PhotoExports", isDirectory: true) }
     public var audioDir: URL { dataRoot.appendingPathComponent("audio", isDirectory: true) }
-    public var workspaceLayoutsFile: URL { dataRoot.appendingPathComponent("workspace_layouts.json") }
     public var driveTokensFile: URL { dataRoot.appendingPathComponent("gdrive_tokens.json") }
 
     public func ensureDirectories() throws {

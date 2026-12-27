@@ -78,30 +78,84 @@ extension StudioAppState {
         }
     }
 
-    public func runWatchlistScanOnce() async {
-        guard !isUploadingToDrive else { return }
+    public func enableSharingForActiveEvent() {
+        guard let idx = events.firstIndex(where: { $0.id == selectedEventID }) else { return }
+        events[idx].settings.shareEnabled = true
+        let updated = events[idx]
+        let storeCopy = store
+        Task { [weak self] in
+            let res: Result<Void, Error> = await Task.detached(priority: .utility) {
+                Result { try storeCopy.saveEvent(updated) }
+            }.value
+            if case .failure(let err) = res {
+                self?.reportError("Could not enable guest sharing: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    public func runWatchlistScanOnce(isManual: Bool = false) async {
+        // H5: Claim the single upload gate BEFORE scanning so concurrent timer/manual/finish calls never overlap.
+        if isUploadingToDrive {
+            pendingWatchlistRescan = true
+            return
+        }
+        if isManual {
+            watchlistConsecutiveFailures = 0
+            watchlistBackoffUntil = nil
+        } else if let until = watchlistBackoffUntil, Date() < until {
+            return
+        }
         guard let eventID = selectedEventID else { return }
-        let customURL: URL? = customWatchFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? nil
-            : URL(fileURLWithPath: customWatchFolderPath)
+        let trimmedCustom = customWatchFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customURL: URL? = trimmedCustom.isEmpty ? nil : URL(fileURLWithPath: trimmedCustom)
+        if let customURL, !FileManager.default.fileExists(atPath: customURL.path) {
+            let msg = "Watched folder not found: \(customURL.path). Reconnect the drive or reset to Event Sessions."
+            driveUploadStatus = msg
+            if isManual { reportError(msg) }
+            return
+        }
+
+        isUploadingToDrive = true
+        defer {
+            isUploadingToDrive = false
+            if pendingWatchlistRescan {
+                pendingWatchlistRescan = false
+                Task { [weak self] in
+                    await self?.runWatchlistScanOnce(isManual: false)
+                }
+            }
+        }
+
         let includeRaw = uploadOriginalsToRaw
         let folderLayout = driveFolderLayout
+        let fid = resolvedDriveFolderID
         let scanner = watchlistScanner
 
-        let scanResult: ([WatchlistCandidate], [String: WatchlistLedgerEntry]) = await Task.detached(priority: .utility) {
+        let scanResult: (Result<[String: WatchlistLedgerEntry], Error>, [WatchlistCandidate]) = await Task.detached(priority: .utility) {
+            let ledgerRes = scanner.loadLedgerResult(forEventID: eventID)
             let pending = scanner.pendingCandidates(
                 eventID: eventID,
                 customFolderURL: customURL,
                 includeRawOriginals: includeRaw,
-                folderLayout: folderLayout
+                folderLayout: folderLayout,
+                destinationFolderID: fid.isEmpty ? nil : fid
             )
-            let ledger = scanner.loadLedger(forEventID: eventID)
-            return (pending, ledger)
+            return (ledgerRes, pending)
         }.value
 
         guard selectedEventID == eventID else { return }
-        let pending = scanResult.0
-        var ledger = scanResult.1
+        var ledger: [String: WatchlistLedgerEntry]
+        switch scanResult.0 {
+        case .success(let loaded):
+            ledger = loaded
+        case .failure(let error):
+            let msg = "Upload ledger is unreadable (\(error.localizedDescription)). Auto-upload paused to prevent duplicate uploads."
+            driveUploadStatus = msg
+            reportError(msg)
+            return
+        }
+
+        let pending = scanResult.1
         watchlistUploadedCount = ledger.count
         watchlistPendingCount = pending.count
 
@@ -111,9 +165,6 @@ extension StudioAppState {
             return
         }
 
-        isUploadingToDrive = true
-        defer { isUploadingToDrive = false }
-        let fid = resolvedDriveFolderID
         let accID = activeDriveAccount?.id
         let makePub = driveMakePublic
         let driveClient = drive
@@ -145,32 +196,40 @@ extension StudioAppState {
                     targetFolderID = currentParent
                 }
                 let fileURL = item.fileURL
-                let data = try await Task.detached(priority: .utility) {
-                    try Data(contentsOf: fileURL)
+                let fileSnapshot: (Data, Double?) = try await Task.detached(priority: .utility) {
+                    let bytes = try Data(contentsOf: fileURL)
+                    let mtime = SessionWatchlistScanner.fileModificationTime(at: fileURL)
+                    return (bytes, mtime)
                 }.value
                 if selectedEventID == eventID {
                     driveUploadStatus = "Uploading \(item.uploadFilename)…"
                 }
                 let res = try await driveClient.uploadJPEG(
-                    data: data,
+                    data: fileSnapshot.0,
                     filename: item.uploadFilename,
                     folderID: targetFolderID.isEmpty ? nil : targetFolderID,
                     makePublic: makePub,
                     accountID: accID
                 )
-                let size = Int64(data.count)
+                let size = Int64(fileSnapshot.0.count)
                 ledger[item.ledgerKey] = WatchlistLedgerEntry(
                     key: item.ledgerKey,
                     fileSize: size,
                     driveFileID: res.fileID,
-                    shareURL: res.shareURL
+                    shareURL: res.shareURL,
+                    fileModTime: fileSnapshot.1,
+                    destinationFolderID: fid.isEmpty ? nil : fid
                 )
                 let ledgerSnapshot = ledger
                 await Task.detached(priority: .utility) {
                     try? scanner.saveLedger(ledgerSnapshot, forEventID: eventID)
                 }.value
+                watchlistConsecutiveFailures = 0
+                watchlistBackoffUntil = nil
                 guard selectedEventID == eventID else { break }
-                if !item.isRawOriginal {
+                // H7: Only advertise final collages (not GIFs, MP4s, or raws) as the Latest Photo QR.
+                let ext = item.fileURL.pathExtension.lowercased()
+                if !item.isRawOriginal && (ext == "jpg" || ext == "jpeg" || ext == "png") {
                     lastUploadedShareURL = res.shareURL
                 }
                 watchlistUploadedCount = ledger.count
@@ -179,9 +238,20 @@ extension StudioAppState {
                 watchlistLogs.insert("\(prefix)Uploaded \(item.uploadFilename)", at: 0)
                 if watchlistLogs.count > 25 { watchlistLogs.removeLast() }
             } catch {
+                let nsErr = error as NSError
+                if nsErr.code == 404 {
+                    // H6: Evict stale cached Drive subfolder IDs so the next scan recreates/rediscovers them.
+                    driveSubfolderIDCache.removeAll()
+                }
+                watchlistConsecutiveFailures += 1
+                let delay = min(60.0, 10.0 * Double(1 << min(3, watchlistConsecutiveFailures - 1)))
+                watchlistBackoffUntil = Date().addingTimeInterval(delay)
                 if selectedEventID == eventID {
                     driveUploadStatus = "Upload error: \(error.localizedDescription)"
                     watchlistLogs.insert("Failed \(item.uploadFilename): \(error.localizedDescription)", at: 0)
+                    if isManual {
+                        reportError("Drive sync failed: \(error.localizedDescription)")
+                    }
                 }
                 break
             }
@@ -201,33 +271,70 @@ extension StudioAppState {
             driveUploadStatus = "No session image found to upload."
             return
         }
+        // C1: Always resolve the target Drive folder from the session's own event, never the active booth event.
+        let targetEvent = events.first(where: { $0.id == session.eventID })
+        let targetFolderID: String
+        if session.eventID == selectedEventID {
+            targetFolderID = resolvedDriveFolderID
+        } else {
+            let rawEventFolder = targetEvent?.settings.driveFolderURL ?? ""
+            let parsed = GoogleDriveClient.extractFolderID(from: rawEventFolder)
+            guard !parsed.isEmpty else {
+                let msg = "Set a Google Drive folder for \"\(session.eventName)\" before uploading its archived sessions."
+                driveUploadStatus = msg
+                reportError(msg)
+                return
+            }
+            targetFolderID = parsed
+        }
         isUploadingToDrive = true
         driveUploadStatus = "Uploading \(session.id.prefix(8).uppercased())…"
-        let fid = resolvedDriveFolderID
         let accID = activeDriveAccount?.id
         let makePub = driveMakePublic
         let driveClient = drive
+        let scanner = watchlistScanner
         let prefix = session.hasMotionPhoto ? "MVIMG_" : ""
         let filename = "\(prefix)\(session.eventName)-\(session.id.prefix(8)).jpg"
         Task {
+            defer { isUploadingToDrive = false }
             do {
-                let data = try await Task.detached(priority: .utility) {
-                    try Data(contentsOf: imgURL)
+                let fileSnapshot: (Data, Double?) = try await Task.detached(priority: .utility) {
+                    let bytes = try Data(contentsOf: imgURL)
+                    let mtime = SessionWatchlistScanner.fileModificationTime(at: imgURL)
+                    return (bytes, mtime)
                 }.value
                 let result = try await driveClient.uploadJPEG(
-                    data: data,
+                    data: fileSnapshot.0,
                     filename: filename,
-                    folderID: fid.isEmpty ? nil : fid,
+                    folderID: targetFolderID.isEmpty ? nil : targetFolderID,
                     makePublic: makePub,
                     accountID: accID
                 )
-                lastUploadedShareURL = result.shareURL
+                // H5: Record manual upload into the session's event ledger so auto-sync won't upload a duplicate.
+                let ledgerKey = "\(session.id)/outputs/\(imgURL.lastPathComponent)"
+                let entry = WatchlistLedgerEntry(
+                    key: ledgerKey,
+                    fileSize: Int64(fileSnapshot.0.count),
+                    driveFileID: result.fileID,
+                    shareURL: result.shareURL,
+                    fileModTime: fileSnapshot.1,
+                    destinationFolderID: targetFolderID.isEmpty ? nil : targetFolderID
+                )
+                let sessionEventID = session.eventID
+                await Task.detached(priority: .utility) {
+                    var ledger = scanner.loadLedger(forEventID: sessionEventID)
+                    ledger[ledgerKey] = entry
+                    try? scanner.saveLedger(ledger, forEventID: sessionEventID)
+                }.value
+                if session.eventID == selectedEventID {
+                    lastUploadedShareURL = result.shareURL
+                }
                 driveUploadStatus = "Uploaded \(session.id.prefix(8).uppercased()) to Google Drive."
                 statusMessage = "Uploaded session to Google Drive"
             } catch {
                 driveUploadStatus = error.localizedDescription
+                reportError("Upload failed: \(error.localizedDescription)")
             }
-            isUploadingToDrive = false
         }
     }
 }

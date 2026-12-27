@@ -502,20 +502,24 @@ struct EventsWorkspaceView: View {
                 .background(Color(studioHex: p.bgApp))
             }
         }
-        .alert("Delete Event?", isPresented: Binding(
+        .alert("Move Event to Trash?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
         )) {
             Button("Cancel", role: .cancel) { pendingDeleteEvent = nil }
-            Button("Delete", role: .destructive) {
+            Button("Move to Trash", role: .destructive) {
                 if let ev = pendingDeleteEvent {
-                    try? state.store.deleteEvent(id: ev.id)
-                    state.reloadLibraryAsync()
+                    state.deleteEvent(ev)
                 }
                 pendingDeleteEvent = nil
             }
         } message: {
-            Text("This removes \"\(pendingDeleteEvent?.name ?? "")\" and its event configuration from disk.")
+            if let ev = pendingDeleteEvent {
+                let stats = state.eventStats[ev.id]
+                let sessions = stats?.sessions ?? 0
+                let frames = stats?.frames ?? 0
+                Text("Moves \"\(ev.name)\" to macOS Trash, including \(sessions) saved session\(sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(frames) event frame\(frames == 1 ? "" : "s").")
+            }
         }
         .confirmationDialog(
             "Delete Frame \"\(pendingDeleteFrame?.name ?? "")\"?",
@@ -541,14 +545,20 @@ struct EventsWorkspaceView: View {
 
     private func saveEventAsync(_ ev: EventRecord) {
         let storeCopy = state.store
-        state.statusMessage = "Saved event \(ev.name)"
-        savedBannerVisible = true
         Task {
-            await Task.detached(priority: .utility) {
-                try? storeCopy.saveEvent(ev)
+            let result: Result<Void, Error> = await Task.detached(priority: .utility) {
+                Result { try storeCopy.saveEvent(ev) }
             }.value
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            savedBannerVisible = false
+            switch result {
+            case .success:
+                state.statusMessage = "Saved event \(ev.name)"
+                savedBannerVisible = true
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                savedBannerVisible = false
+            case .failure(let error):
+                savedBannerVisible = false
+                state.reportError("Could not save event \"\(ev.name)\": \(error.localizedDescription)")
+            }
         }
     }
 }

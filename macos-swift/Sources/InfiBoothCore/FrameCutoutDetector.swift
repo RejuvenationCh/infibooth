@@ -213,16 +213,25 @@ public enum FrameCutoutDetector {
         )
     }
 
-    /// Row-major reading order with vertical-band tolerance so staggered cutouts still sort top-to-bottom.
+    /// Row-major reading order using explicit row-band grouping so ordering is strictly transitive.
     private static func sortCutoutsVisualOrder(_ items: [DetectedCutout]) -> [DetectedCutout] {
-        items.sorted { a, b in
-            let midAY = a.y + a.height * 0.5
-            let midBY = b.y + b.height * 0.5
-            let bandTol = min(a.height, b.height) * 0.45
-            if abs(midAY - midBY) <= bandTol {
-                return a.x < b.x
+        let byY = items.sorted { ($0.y + $0.height * 0.5) < ($1.y + $1.height * 0.5) }
+        var rows: [[DetectedCutout]] = []
+        for item in byY {
+            let itemMidY = item.y + item.height * 0.5
+            if var lastRow = rows.last, let anchor = lastRow.first {
+                let anchorMidY = anchor.y + anchor.height * 0.5
+                let bandTol = min(anchor.height, item.height) * 0.45
+                if abs(itemMidY - anchorMidY) <= bandTol {
+                    lastRow.append(item)
+                    rows[rows.count - 1] = lastRow
+                    continue
+                }
             }
-            return midAY < midBY
+            rows.append([item])
+        }
+        return rows.flatMap { row in
+            row.sorted { $0.x < $1.x }
         }
     }
 }

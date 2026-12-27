@@ -29,7 +29,7 @@ extension StudioAppState {
 
     public func importCustomAudio(from sourceURL: URL, for cue: StudioAudioCue) {
         guard let imported = AudioCueStorage.importCustomAudio(from: sourceURL, for: cue, paths: paths) else {
-            statusMessage = "Could not import audio file"
+            reportError("Could not import audio file. Choose a valid WAV, MP3, M4A, or AIFF file.")
             return
         }
         switch cue {
@@ -46,7 +46,7 @@ extension StudioAppState {
             customSkippedAudioPath = imported.path
             skippedSoundEnabled = true
         }
-        audioPlayer.preload(cue: cue, customPath: imported.path)
+        audioPlayer.preload(cue: cue, customPath: imported.path, forceReload: true)
         statusMessage = "Loaded custom \(cue.title.lowercased()) audio"
     }
 

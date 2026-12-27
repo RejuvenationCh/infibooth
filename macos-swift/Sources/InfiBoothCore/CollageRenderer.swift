@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreImage
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -130,8 +131,11 @@ public enum CollageRenderer {
         photoCGImages: [CGImage?],
         scale: CGFloat = 1.0
     ) -> CGImage? {
-        let width = max(1, Int(round(CGFloat(document.page.width) * scale)))
-        let height = max(1, Int(round(CGFloat(document.page.height) * scale)))
+        let safePage = LayoutPage(width: document.page.width, height: document.page.height, dpi: document.page.dpi)
+        let safeScale = max(0.05, min(2.0, scale.isFinite ? scale : 1.0))
+        let width = max(1, min(LayoutDocument.maxPageDimension, Int(round(CGFloat(safePage.width) * safeScale))))
+        let height = max(1, min(LayoutDocument.maxPageDimension, Int(round(CGFloat(safePage.height) * safeScale))))
+        guard Int64(width) * Int64(height) <= Int64(LayoutDocument.maxPagePixelArea) else { return nil }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
                 data: nil, width: width, height: height,
@@ -140,12 +144,14 @@ public enum CollageRenderer {
               ) else { return nil }
 
         // Flip to top-left origin matching v3 LayoutDocument coordinates.
+        let scaleX = CGFloat(width) / CGFloat(safePage.width)
+        let scaleY = CGFloat(height) / CGFloat(safePage.height)
         ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: scale, y: -scale)
+        ctx.scaleBy(x: scaleX, y: -scaleY)
 
         // Clean paper base.
         ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.98, blue: 0.97, alpha: 1.0).cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: document.page.width, height: document.page.height))
+        ctx.fill(CGRect(x: 0, y: 0, width: safePage.width, height: safePage.height))
 
         for layer in document.layers where layer.visible {
             ctx.saveGState()
@@ -209,6 +215,7 @@ public enum CollageRenderer {
     private nonisolated(unsafe) static let decodedCGImageCache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 48
+        cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
 
@@ -231,21 +238,8 @@ public enum CollageRenderer {
     }()
 
     private static func fastCacheKey(for uri: String) -> String {
-        let utf8 = uri.utf8
-        let n = utf8.count
-        func sample(offset: Int, length: Int) -> String {
-            guard n > 0 else { return "" }
-            let clampedOffset = max(0, min(n, offset))
-            let start = utf8.index(utf8.startIndex, offsetBy: clampedOffset)
-            let end = utf8.index(start, offsetBy: min(length, n - clampedOffset))
-            return String(decoding: utf8[start..<end], as: UTF8.self)
-        }
-        let head = sample(offset: 0, length: 48)
-        let q1 = sample(offset: n / 4, length: 24)
-        let mid = sample(offset: n / 2, length: 24)
-        let q3 = sample(offset: (n * 3) / 4, length: 24)
-        let tail = sample(offset: max(0, n - 32), length: 32)
-        return "\(n):\(head):\(q1):\(mid):\(q3):\(tail)"
+        let digest = SHA256.hash(data: Data(uri.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     internal static func cacheKeyForTesting(_ uri: String) -> String {
@@ -271,7 +265,8 @@ public enum CollageRenderer {
         guard let cg = CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary) else {
             return nil
         }
-        decodedCGImageCache.setObject(cg, forKey: cacheKey)
+        let byteCost = max(1, cg.bytesPerRow * cg.height)
+        decodedCGImageCache.setObject(cg, forKey: cacheKey, cost: byteCost)
         return cg
     }
 

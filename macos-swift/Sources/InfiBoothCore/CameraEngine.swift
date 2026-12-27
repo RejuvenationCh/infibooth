@@ -128,6 +128,7 @@ private final class PreviewGate: @unchecked Sendable {
     private var filterStrength: Double = 1.0
     private var generation: Int = 0
     private var latestRawCG: CGImage?
+    private var latestRawTimestamp: CFAbsoluteTime = 0
 
     func setPaused(_ value: Bool) {
         lock.lock()
@@ -189,11 +190,13 @@ private final class PreviewGate: @unchecked Sendable {
     func setLatestRawCG(_ cg: CGImage?) {
         lock.lock()
         latestRawCG = cg
+        latestRawTimestamp = cg != nil ? CFAbsoluteTimeGetCurrent() : 0
         lock.unlock()
     }
 
     func snapshotRawCGAndConfig() -> (
         cg: CGImage?,
+        timestamp: CFAbsoluteTime,
         mirror: Bool,
         beautyEnabled: Bool,
         beautyStrength: Double,
@@ -202,7 +205,7 @@ private final class PreviewGate: @unchecked Sendable {
     ) {
         lock.lock()
         defer { lock.unlock() }
-        return (latestRawCG, mirror, beautyEnabled, beautyStrength, filter, filterStrength)
+        return (latestRawCG, latestRawTimestamp, mirror, beautyEnabled, beautyStrength, filter, filterStrength)
     }
 
     func setRenderConfig(
@@ -417,6 +420,7 @@ public final class CameraEngine: NSObject {
 
     @ObservationIgnored private var captureSession: AVCaptureSession?
     @ObservationIgnored private var videoOutput: AVCaptureVideoDataOutput?
+    @ObservationIgnored private var avSessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
     @ObservationIgnored private nonisolated static let processQueue = DispatchQueue(label: "infibooth.camera.process", qos: .userInitiated)
     @ObservationIgnored private nonisolated static let streamDecodeQueue = DispatchQueue(label: "infibooth.camera.streamDecode", qos: .userInitiated)
@@ -559,6 +563,52 @@ public final class CameraEngine: NSObject {
         }
     }
 
+    /// Rejects stale cached webcam/capture-card frames after unplug or session interruption (H1).
+    public nonisolated static func isPreviewFrameFresh(
+        timestamp: CFAbsoluteTime,
+        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent(),
+        maxAge: CFAbsoluteTime = 3.0
+    ) -> Bool {
+        timestamp > 0 && (now - timestamp) <= max(0.2, maxAge)
+    }
+
+    /// Probes persistent libgphoto2 first; releases macOS PTPCamera only when USB claim (`-53`) blocks a present camera (H15).
+    private nonisolated static func openLibGPhotoProbingFirst(
+        libConfig: GPhotoLibraryConfig?,
+        runtime: GPhotoRuntime?
+    ) -> (session: LibGPhotoSession?, model: String?) {
+        if let libConfig {
+            let session = LibGPhotoSession()
+            let first = session.openWithResult(config: libConfig)
+            if let model = first.model {
+                return (session, model)
+            }
+            session.close()
+            if LibGPhotoSession.isUSBClaimError(first.errorCode) {
+                releaseMacOSPTPLock()
+                let retrySession = LibGPhotoSession()
+                let retry = retrySession.openWithResult(config: libConfig)
+                if let model = retry.model {
+                    return (retrySession, model)
+                }
+                retrySession.close()
+            }
+        }
+        if let runtime, let detected = detectTetheredCameraCLI(runtime: runtime) {
+            // Camera is physically attached over USB: retry persistent libgphoto2 once after releasing PTPCamera.
+            if let libConfig {
+                releaseMacOSPTPLock()
+                let retrySession = LibGPhotoSession()
+                if let model = retrySession.open(config: libConfig) {
+                    return (retrySession, model)
+                }
+                retrySession.close()
+            }
+            return (nil, detected)
+        }
+        return (nil, nil)
+    }
+
     public func connect(backend: CameraBackendMode) {
         stop()
         connectGeneration += 1
@@ -575,19 +625,10 @@ public final class CameraEngine: NSObject {
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
                 let result: (libConfig: GPhotoLibraryConfig?, session: LibGPhotoSession?, runtime: GPhotoRuntime?, model: String?) = await Self.runOnProcessQueue {
-                    Self.releaseMacOSPTPLock()
-                    // Prefer persistent in-process libgphoto2 (~26 FPS live view, ~1.3s shutter, zero USB re-init lag).
                     let libCfg = LibGPhotoSession.resolveLibrary()
-                    if let libCfg {
-                        let session = LibGPhotoSession()
-                        if let model = session.open(config: libCfg) {
-                            return (libCfg, session, Self.resolveGPhotoRuntime(), model)
-                        }
-                        session.close()
-                    }
                     let resolved = Self.resolveGPhotoRuntime()
-                    let model = resolved.flatMap { Self.detectTetheredCameraCLI(runtime: $0) }
-                    return (libCfg, nil, resolved, model)
+                    let opened = Self.openLibGPhotoProbingFirst(libConfig: libCfg, runtime: resolved)
+                    return (libCfg, opened.session, resolved, opened.model)
                 }
                 guard let self, self.connectGeneration == gen else {
                     if let staleSession = result.session {
@@ -662,6 +703,10 @@ public final class CameraEngine: NSObject {
                 session.stopRunning()
             }
         }
+        for obs in avSessionObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        avSessionObservers.removeAll()
         captureSession = nil
         videoOutput = nil
         previewImage = nil
@@ -695,7 +740,7 @@ public final class CameraEngine: NSObject {
     /// Synchronous fallback capture (for AVFoundation / tests).
     public func captureStillJPEG(bakeFilter: Bool = true) -> Data? {
         let snap = previewGate.snapshotRawCGAndConfig()
-        if let rawCG = snap.cg {
+        if let rawCG = snap.cg, Self.isPreviewFrameFresh(timestamp: snap.timestamp) {
             let effectiveBeauty = bakeFilter && snap.beautyEnabled
             let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
             let processed = PhotoProcessor.process(
@@ -708,10 +753,6 @@ public final class CameraEngine: NSObject {
             )
             return CollageRenderer.jpegData(from: processed, quality: 0.94)
         }
-        guard bakeFilter else { return nil }
-        if let frame = previewImage {
-            return CollageRenderer.jpegData(from: frame, quality: 0.94)
-        }
         return nil
     }
 
@@ -720,23 +761,24 @@ public final class CameraEngine: NSObject {
     /// Pass `bakeFilter: false` to keep clean mirrored color for non-destructive post-capture per-photo beauty + filter review.
     public func captureStillJPEGAsync(bakeFilter: Bool = true) async -> Data? {
         if status.backend == .webcam {
+            guard status.available else { return nil }
             let snap = previewGate.snapshotRawCGAndConfig()
-            if let rawCG = snap.cg {
-                let effectiveBeauty = bakeFilter && snap.beautyEnabled
-                let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
-                return await Self.runOnProcessQueue {
-                    let processed = PhotoProcessor.process(
-                        cgImage: rawCG,
-                        mirror: snap.mirror,
-                        beautyEnabled: effectiveBeauty,
-                        beautyStrength: snap.beautyStrength,
-                        filter: effectiveFilter,
-                        filterStrength: snap.filterStrength
-                    )
-                    return CollageRenderer.jpegData(from: processed, quality: 0.94)
-                }
+            guard let rawCG = snap.cg, Self.isPreviewFrameFresh(timestamp: snap.timestamp) else {
+                return nil
             }
-            return bakeFilter ? captureStillJPEG(bakeFilter: true) : nil
+            let effectiveBeauty = bakeFilter && snap.beautyEnabled
+            let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
+            return await Self.runOnProcessQueue {
+                let processed = PhotoProcessor.process(
+                    cgImage: rawCG,
+                    mirror: snap.mirror,
+                    beautyEnabled: effectiveBeauty,
+                    beautyStrength: snap.beautyStrength,
+                    filter: effectiveFilter,
+                    filterStrength: snap.filterStrength
+                )
+                return CollageRenderer.jpegData(from: processed, quality: 0.94)
+            }
         }
         // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
         if let session = libGPhotoSession {
@@ -1195,18 +1237,7 @@ public final class CameraEngine: NSObject {
                       self.status.backend == backend else { break }
                 if self.isCapturingStill { continue }
                 let attempt: (session: LibGPhotoSession?, model: String?) = await Self.runOnProcessQueue {
-                    Self.releaseMacOSPTPLock()
-                    if let libConfig {
-                        let session = LibGPhotoSession()
-                        if let model = session.open(config: libConfig) {
-                            return (session, model)
-                        }
-                        session.close()
-                    }
-                    if let runtime, let model = Self.detectTetheredCameraCLI(runtime: runtime) {
-                        return (nil, model)
-                    }
-                    return (nil, nil)
+                    Self.openLibGPhotoProbingFirst(libConfig: libConfig, runtime: runtime)
                 }
                 guard !Task.isCancelled, self.connectGeneration == generation else {
                     if let stale = attempt.session {
@@ -1341,7 +1372,9 @@ public final class CameraEngine: NSObject {
             return nil
         }
 
-        _ = ioGroup.wait(timeout: .now() + 1.0)
+        guard ioGroup.wait(timeout: .now() + 2.0) == .success else {
+            return nil
+        }
         return (proc.terminationStatus, outBox.snapshot())
     }
 
@@ -1413,6 +1446,10 @@ public final class CameraEngine: NSObject {
         )
     }
 
+    public nonisolated static func cliStillCaptureArguments(filename: String) -> [String] {
+        ["--quiet", "--keep", "--capture-image-and-download", "--force-overwrite", "--filename", filename]
+    }
+
     private nonisolated static func captureGPhotoStill(runtime: GPhotoRuntime) -> Data? {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("infibooth-capture-\(UUID().uuidString).jpg")
@@ -1420,7 +1457,7 @@ public final class CameraEngine: NSObject {
 
         let res = runProcessWithTimeout(
             executablePath: runtime.executablePath,
-            arguments: ["--quiet", "--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path],
+            arguments: cliStillCaptureArguments(filename: tempURL.path),
             timeoutSeconds: 20.0,
             environment: runtime.environment
         )
@@ -1438,6 +1475,17 @@ public final class CameraEngine: NSObject {
 
     // MARK: - AVFoundation Webcam / Capture Card
     private func startAVFoundation() {
+        let auth = AVCaptureDevice.authorizationStatus(for: .video)
+        if auth == .denied || auth == .restricted {
+            previewGate.setLatestRawCG(nil)
+            previewImage = nil
+            status = CameraStatusSnapshot(
+                available: false, connecting: false, model: "",
+                backend: .webcam,
+                message: "Camera permission denied. Enable InfiBooth in System Settings -> Privacy & Security -> Camera."
+            )
+            return
+        }
         let discovered = refreshVideoDevices()
         let session = AVCaptureSession()
         let desiredPreset = resolutionPreset.avSessionPreset
@@ -1452,6 +1500,8 @@ public final class CameraEngine: NSObject {
         guard let device,
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
+            previewGate.setLatestRawCG(nil)
+            previewImage = nil
             status = CameraStatusSnapshot(
                 available: false, connecting: false, model: "",
                 backend: .webcam,
@@ -1467,19 +1517,69 @@ public final class CameraEngine: NSObject {
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: videoQueue)
-        if session.canAddOutput(output) {
-            session.addOutput(output)
+        guard session.canAddOutput(output) else {
+            previewGate.setLatestRawCG(nil)
+            previewImage = nil
+            status = CameraStatusSnapshot(
+                available: false, connecting: false, model: "",
+                backend: .webcam,
+                message: "Could not attach video output for \(device.localizedName)."
+            )
+            return
         }
+        session.addOutput(output)
         self.captureSession = session
         self.videoOutput = output
         let modelName = device.localizedName
+        let deviceUID = device.uniqueID
+        let gen = connectGeneration
+
+        // H1: Invalidate cached frame immediately if capture card unplugs or AVFoundation interrupts.
+        let nc = NotificationCenter.default
+        let disconnectObs = nc.addObserver(
+            forName: AVCaptureDevice.wasDisconnectedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let lostID = (note.object as? AVCaptureDevice)?.uniqueID
+            Task { @MainActor [weak self] in
+                guard let self, self.connectGeneration == gen, self.status.backend == .webcam else { return }
+                if lostID == nil || lostID == deviceUID {
+                    self.previewGate.setLatestRawCG(nil)
+                    self.previewImage = nil
+                    self.status = CameraStatusSnapshot(
+                        available: false, connecting: false, model: "",
+                        backend: .webcam,
+                        message: "\(modelName) disconnected. Reconnect the device and click Retry Connection."
+                    )
+                }
+            }
+        }
+        let interruptObs = nc.addObserver(
+            forName: AVCaptureSession.wasInterruptedNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.connectGeneration == gen, self.status.backend == .webcam else { return }
+                self.previewGate.setLatestRawCG(nil)
+                self.previewImage = nil
+                self.status = CameraStatusSnapshot(
+                    available: false, connecting: false, model: modelName,
+                    backend: .webcam,
+                    message: "Video stream interrupted for \(modelName)."
+                )
+            }
+        }
+        avSessionObservers = [disconnectObs, interruptObs]
+
         videoQueue.async {
             session.startRunning()
         }
         status = CameraStatusSnapshot(
-            available: true, connecting: false, model: modelName,
+            available: false, connecting: true, model: modelName,
             backend: .webcam,
-            message: "Live preview active via native AVFoundation."
+            message: "Starting video stream from \(modelName)..."
         )
     }
 }
@@ -1520,6 +1620,13 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
                   self.status.backend == .webcam,
                   !self.isPreviewPaused else { return }
             self.previewImage = NSImage(cgImage: cg, size: size)
+            if !self.status.available {
+                self.status = CameraStatusSnapshot(
+                    available: true, connecting: false, model: self.status.model,
+                    backend: .webcam,
+                    message: "Live preview active via native AVFoundation."
+                )
+            }
             if self.detectedSensorSize != size {
                 self.detectedSensorSize = size
             }

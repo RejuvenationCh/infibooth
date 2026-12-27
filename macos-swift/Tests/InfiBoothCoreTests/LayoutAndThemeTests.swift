@@ -9,10 +9,22 @@ final class LayoutAndThemeTests: XCTestCase {
     func testAllStudioThemesPassWCAGContrast() {
         for id in StudioThemeID.allCases {
             let p = StudioPalette.palette(for: id)
-            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.text, p.bgPanel), 10.0, "\(id)")
-            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.error, p.bgRaised), 4.5, "\(id)")
-            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.borderStrong, p.bgApp), 3.0, "\(id)")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.text, p.bgPanel), 10.0, "\(id) text/panel")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.error, p.bgRaised), 4.5, "\(id) error/raised")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.borderStrong, p.bgApp), 3.0, "\(id) borderStrong/bgApp")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.borderStrong, p.bgRaised), 3.0, "\(id) borderStrong/bgRaised")
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(p.accentForegroundHex, p.accent), 4.5, "\(id) accent fg")
+            let hoverFG = StudioPalette.bestForegroundHex(on: p.accentHover)
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(hoverFG, p.accentHover), 4.5, "\(id) accentHover fg")
         }
+        for swatch in StudioPalette.accentSwatches {
+            let fg = StudioPalette.bestForegroundHex(on: swatch.hex)
+            XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(fg, swatch.hex), 4.5, "swatch \(swatch.name)")
+        }
+        // M6: Midtone #808080 must select dark foreground (#141614 -> 4.58:1) instead of white (3.75:1).
+        let midFG = StudioPalette.bestForegroundHex(on: "#808080")
+        XCTAssertGreaterThanOrEqual(StudioPalette.contrastRatio(midFG, "#808080"), 4.5)
+
         let custom = StudioPalette.palette(for: .studioStone, customAccent: "#1F7A4C")
         XCTAssertEqual(custom.accent, "#1F7A4C")
     }
@@ -291,6 +303,29 @@ final class LayoutAndThemeTests: XCTestCase {
         let midA = "data:image/png;base64," + String(repeating: "A", count: 80) + "BBBB" + String(repeating: "A", count: 80)
         let midB = "data:image/png;base64," + String(repeating: "A", count: 80) + "CCCC" + String(repeating: "A", count: 80)
         XCTAssertNotEqual(CollageRenderer.cacheKeyForTesting(midA), CollageRenderer.cacheKeyForTesting(midB))
+    }
+
+    func testLayoutDocumentSanitizesOversizedDimensionsAndNegativeSources() throws {
+        let hostileJSON = """
+        {
+          "schema_version": 3,
+          "id": "hostile",
+          "name": "Hostile Canvas",
+          "page": { "width": 50000, "height": 50000, "dpi": 9999 },
+          "layers": [
+            { "id": "l1", "type": "photo", "name": "Bad Slot", "x": 10, "y": 10, "width": 99999, "height": -50, "source": -3, "opacity": 5.0 }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let doc = try JSONDecoder().decode(LayoutDocument.self, from: hostileJSON)
+        XCTAssertLessThanOrEqual(doc.page.width, LayoutDocument.maxPageDimension)
+        XCTAssertLessThanOrEqual(doc.page.height, LayoutDocument.maxPageDimension)
+        XCTAssertLessThanOrEqual(doc.page.width * doc.page.height, LayoutDocument.maxPagePixelArea)
+        XCTAssertGreaterThanOrEqual(doc.layers[0].source ?? -1, 0)
+        XCTAssertGreaterThanOrEqual(doc.layers[0].height, 1)
+        XCTAssertLessThanOrEqual(doc.layers[0].opacity, 1.0)
+        XCTAssertGreaterThanOrEqual(doc.captureCount, 1)
     }
 
 }

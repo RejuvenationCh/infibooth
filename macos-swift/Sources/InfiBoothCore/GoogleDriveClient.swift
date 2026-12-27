@@ -97,6 +97,17 @@ public struct GoogleDriveClient: Sendable {
         !loadAccounts().isEmpty || FileManager.default.fileExists(atPath: tokensURL.path)
     }
 
+    public static func extractFolderID(from input: String) -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let range = trimmed.range(of: "/folders/") {
+            let after = trimmed[range.upperBound...]
+            let idPart = after.split(whereSeparator: { $0 == "?" || $0 == "/" || $0 == "#" }).first
+            return idPart.map(String.init) ?? ""
+        }
+        return trimmed
+    }
+
     // MARK: - Persistence (Per-App Isolated + Optional Bundled Build-Time Client)
     public func loadOAuthClient() -> DriveOAuthClientConfig {
         if let data = try? Data(contentsOf: oauthClientURL),
@@ -129,7 +140,15 @@ public struct GoogleDriveClient: Sendable {
         try writeSecretData(data, to: oauthClientURL)
     }
 
+    private static let accountsLock = NSLock()
+
     public func loadAccounts() -> [DriveAccount] {
+        Self.accountsLock.lock()
+        defer { Self.accountsLock.unlock() }
+        return loadAccountsUnlocked()
+    }
+
+    private func loadAccountsUnlocked() -> [DriveAccount] {
         guard let data = try? Data(contentsOf: accountsURL) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -137,6 +156,12 @@ public struct GoogleDriveClient: Sendable {
     }
 
     public func saveAccounts(_ accounts: [DriveAccount]) throws {
+        Self.accountsLock.lock()
+        defer { Self.accountsLock.unlock() }
+        try saveAccountsUnlocked(accounts)
+    }
+
+    private func saveAccountsUnlocked(_ accounts: [DriveAccount]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -145,20 +170,34 @@ public struct GoogleDriveClient: Sendable {
     }
 
     public func upsertAccount(_ account: DriveAccount) throws -> [DriveAccount] {
-        var all = loadAccounts()
+        Self.accountsLock.lock()
+        defer { Self.accountsLock.unlock() }
+        var all = loadAccountsUnlocked()
         if let idx = all.firstIndex(where: { $0.email.caseInsensitiveCompare(account.email) == .orderedSame }) {
             all[idx] = account
         } else {
             all.append(account)
         }
-        try saveAccounts(all)
+        try saveAccountsUnlocked(all)
         return all
     }
 
+    /// Updates a refreshed token only if that account is still present (prevents resurrecting a signed-out account).
+    private func updateExistingAccount(_ account: DriveAccount) {
+        Self.accountsLock.lock()
+        defer { Self.accountsLock.unlock() }
+        var all = loadAccountsUnlocked()
+        guard let idx = all.firstIndex(where: { $0.id == account.id }) else { return }
+        all[idx] = account
+        try? saveAccountsUnlocked(all)
+    }
+
     public func removeAccount(id: String) throws -> [DriveAccount] {
-        var all = loadAccounts()
+        Self.accountsLock.lock()
+        defer { Self.accountsLock.unlock() }
+        var all = loadAccountsUnlocked()
         all.removeAll { $0.id == id }
-        try saveAccounts(all)
+        try saveAccountsUnlocked(all)
         return all
     }
 
@@ -263,7 +302,23 @@ public struct GoogleDriveClient: Sendable {
     // MARK: - Token Resolution & Automatic Refresh
     public func validAccessToken(for accountID: String?) async throws -> String {
         let accounts = loadAccounts()
-        if let target = (accountID.flatMap { id in accounts.first(where: { $0.id == id }) } ?? accounts.first) {
+        let explicitID = accountID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: DriveAccount?
+        if let explicitID, !explicitID.isEmpty {
+            // H8: Never silently fall back to another account or legacy token when an explicit account was requested.
+            guard let matched = accounts.first(where: { $0.id == explicitID }) else {
+                throw NSError(
+                    domain: "InfiBooth.Drive",
+                    code: 401,
+                    userInfo: [NSLocalizedDescriptionKey: "Selected Google Drive account is signed out. Sign in again in Sharing."]
+                )
+            }
+            target = matched
+        } else {
+            target = accounts.first
+        }
+
+        if let target {
             if !target.needsRefresh {
                 return target.accessToken
             }
@@ -271,10 +326,17 @@ public struct GoogleDriveClient: Sendable {
                 let refreshed = try await refreshAccessToken(for: target)
                 return refreshed.accessToken
             }
+            if Date() >= target.expiresAt {
+                throw NSError(
+                    domain: "InfiBooth.Drive",
+                    code: 401,
+                    userInfo: [NSLocalizedDescriptionKey: "Session expired for \(target.email). Please sign in again in Sharing."]
+                )
+            }
             return target.accessToken
         }
 
-        // Legacy fallback: single `gdrive_tokens.json`
+        // Legacy fallback: single `gdrive_tokens.json` (only when no explicit multi-account ID was passed)
         if let tokenData = try? Data(contentsOf: tokensURL),
            let json = try? JSONSerialization.jsonObject(with: tokenData) as? [String: Any],
            let accessToken = json["access_token"] as? String, !accessToken.isEmpty {
@@ -286,7 +348,10 @@ public struct GoogleDriveClient: Sendable {
 
     private func refreshAccessToken(for account: DriveAccount) async throws -> DriveAccount {
         let client = loadOAuthClient()
-        guard client.isValid else { return account }
+        guard client.isValid else {
+            throw NSError(domain: "InfiBooth.Drive", code: 401,
+                          userInfo: [NSLocalizedDescriptionKey: "OAuth client configuration missing; sign in again for \(account.email)."])
+        }
         var req = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -313,7 +378,7 @@ public struct GoogleDriveClient: Sendable {
         var updated = account
         updated.accessToken = newToken
         updated.expiresAt = Date().addingTimeInterval(expiresIn)
-        _ = try? upsertAccount(updated)
+        updateExistingAccount(updated)
         return updated
     }
 
@@ -322,26 +387,60 @@ public struct GoogleDriveClient: Sendable {
         let token = try await validAccessToken(for: accountID)
         let safeParent = parentID.isEmpty ? "root" : parentID
         let q = "'\(safeParent)' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-        var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
-        comps.queryItems = [
-            URLQueryItem(name: "q", value: q),
-            URLQueryItem(name: "fields", value: "files(id,name)"),
-            URLQueryItem(name: "orderBy", value: "name"),
-            URLQueryItem(name: "pageSize", value: "100"),
-            URLQueryItem(name: "supportsAllDrives", value: "true"),
-            URLQueryItem(name: "includeItemsFromAllDrives", value: "true"),
-        ]
-        var req = URLRequest(url: comps.url!)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let files = json["files"] as? [[String: Any]] else {
-            throw NSError(domain: "InfiBooth.Drive", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not list Drive folders."])
+        var allItems: [DriveFolderItem] = []
+        var nextPageToken: String? = nil
+
+        for _ in 0..<20 {
+            var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            var queryItems = [
+                URLQueryItem(name: "q", value: q),
+                URLQueryItem(name: "fields", value: "nextPageToken,files(id,name)"),
+                URLQueryItem(name: "orderBy", value: "name"),
+                URLQueryItem(name: "pageSize", value: "100"),
+                URLQueryItem(name: "supportsAllDrives", value: "true"),
+                URLQueryItem(name: "includeItemsFromAllDrives", value: "true"),
+            ]
+            if let pageToken = nextPageToken, !pageToken.isEmpty {
+                queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
+            }
+            comps.queryItems = queryItems
+            var req = URLRequest(url: comps.url!)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+            guard (200...299).contains(code),
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let files = json["files"] as? [[String: Any]] else {
+                throw NSError(domain: "InfiBooth.Drive", code: code, userInfo: [NSLocalizedDescriptionKey: "Could not list Drive folders (HTTP \(code))."])
+            }
+            allItems.append(contentsOf: files.compactMap { item in
+                guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+                return DriveFolderItem(id: id, name: name)
+            })
+            let next = json["nextPageToken"] as? String
+            if let next, !next.isEmpty {
+                nextPageToken = next
+            } else {
+                break
+            }
         }
-        return files.compactMap { item in
-            guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-            return DriveFolderItem(id: id, name: name)
+        return allItems
+    }
+
+    private func grantPublicReadPermission(fileID: String, accessToken: String) async throws {
+        var permReq = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID)/permissions?supportsAllDrives=true")!)
+        permReq.httpMethod = "POST"
+        permReq.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        permReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        permReq.httpBody = try JSONSerialization.data(withJSONObject: ["role": "reader", "type": "anyone"])
+        let (_, resp) = try await URLSession.shared.data(for: permReq)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        guard (200...299).contains(code) else {
+            throw NSError(
+                domain: "InfiBooth.Drive",
+                code: code,
+                userInfo: [NSLocalizedDescriptionKey: "Uploaded to Google Drive, but public guest link permission failed (HTTP \(code)). Check Drive sharing policy."]
+            )
         }
     }
 
@@ -364,10 +463,11 @@ public struct GoogleDriveClient: Sendable {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        guard (200...299).contains(code),
               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = json["id"] as? String else {
-            throw NSError(domain: "InfiBooth.Drive", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not create folder \"\(name)\"."])
+            throw NSError(domain: "InfiBooth.Drive", code: code, userInfo: [NSLocalizedDescriptionKey: "Could not create folder \"\(name)\" (HTTP \(code))."])
         }
         return DriveFolderItem(id: id, name: (json["name"] as? String) ?? name)
     }
@@ -378,12 +478,7 @@ public struct GoogleDriveClient: Sendable {
         let folder = try await ensureSubfolder(named: eventName.isEmpty ? "Event" : eventName, inParentID: root.id, accountID: accountID)
         if makePublic {
             let token = try await validAccessToken(for: accountID)
-            var permReq = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(folder.id)/permissions?supportsAllDrives=true")!)
-            permReq.httpMethod = "POST"
-            permReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            permReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            permReq.httpBody = try JSONSerialization.data(withJSONObject: ["role": "reader", "type": "anyone"])
-            _ = try? await URLSession.shared.data(for: permReq)
+            try await grantPublicReadPermission(fileID: folder.id, accessToken: token)
         }
         return folder
     }
@@ -428,20 +523,16 @@ public struct GoogleDriveClient: Sendable {
         req.httpBody = body
 
         let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+        guard (200...299).contains(code),
               let respJSON = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
               let fileID = respJSON["id"] as? String else {
-            throw NSError(domain: "InfiBooth.Drive", code: 500,
-                          userInfo: [NSLocalizedDescriptionKey: "Google Drive upload failed."])
+            throw NSError(domain: "InfiBooth.Drive", code: code,
+                          userInfo: [NSLocalizedDescriptionKey: "Google Drive upload failed (HTTP \(code))."])
         }
 
         if makePublic {
-            var permReq = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/\(fileID)/permissions?supportsAllDrives=true")!)
-            permReq.httpMethod = "POST"
-            permReq.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-            permReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            permReq.httpBody = try JSONSerialization.data(withJSONObject: ["role": "reader", "type": "anyone"])
-            _ = try? await URLSession.shared.data(for: permReq)
+            try await grantPublicReadPermission(fileID: fileID, accessToken: accessToken)
         }
 
         let shareURL = (respJSON["webViewLink"] as? String) ?? "https://drive.google.com/file/d/\(fileID)/view"
@@ -496,36 +587,58 @@ public struct GoogleDriveClient: Sendable {
         }
         defer { Darwin.close(clientFD) }
 
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let n = Darwin.read(clientFD, &buffer, buffer.count)
-        let requestText = n > 0 ? String(bytes: buffer.prefix(n), encoding: .utf8) ?? "" : ""
+        // M14: Bound socket read timeout and accumulate split segments up to 16 KiB.
+        var rcvTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        var accumulated = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let headerEnd = Data("\r\n\r\n".utf8)
+        while accumulated.count < 16_384 {
+            let n = Darwin.read(clientFD, &chunk, min(chunk.count, 16_384 - accumulated.count))
+            if n <= 0 { break }
+            accumulated.append(chunk, count: n)
+            if accumulated.range(of: headerEnd) != nil { break }
+        }
+
+        func sendHTML(status: String, title: String, detail: String) {
+            let html = """
+            HTTP/1.1 \(status)\r
+            Content-Type: text/html; charset=utf-8\r
+            Connection: close\r
+            \r
+            <html><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px;">
+            <h2>\(title)</h2>
+            <p>\(detail)</p>
+            </body></html>
+            """
+            _ = html.withCString { Darwin.write(clientFD, $0, strlen($0)) }
+        }
+
+        let requestText = String(data: accumulated, encoding: .utf8) ?? ""
         let firstLine = requestText.components(separatedBy: "\r\n").first ?? ""
-        let pathPart = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        let parts = firstLine.split(separator: " ")
+        let method = parts.first.map(String.init) ?? ""
+        let pathPart = parts.dropFirst().first.map(String.init) ?? ""
 
-        let html = """
-        HTTP/1.1 200 OK\r
-        Content-Type: text/html; charset=utf-8\r
-        Connection: close\r
-        \r
-        <html><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px;">
-        <h2>Signed in to InfiBooth</h2>
-        <p>You can close this tab and return to InfiBooth.</p>
-        </body></html>
-        """
-        _ = html.withCString { Darwin.write(clientFD, $0, strlen($0)) }
-
-        guard let comps = URLComponents(string: "http://127.0.0.1\(pathPart)"),
+        guard method == "GET",
+              let comps = URLComponents(string: "http://127.0.0.1\(pathPart)"),
+              comps.path == "/callback",
               let items = comps.queryItems else {
+            sendHTML(status: "400 Bad Request", title: "Sign-in Failed", detail: "Invalid OAuth callback request.")
             throw NSError(domain: "InfiBooth.Drive", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid OAuth callback."])
         }
         if let err = items.first(where: { $0.name == "error" })?.value {
+            sendHTML(status: "400 Bad Request", title: "Sign-in Cancelled", detail: "You can close this tab and try again in InfiBooth.")
             throw NSError(domain: "InfiBooth.Drive", code: 401, userInfo: [NSLocalizedDescriptionKey: "Google sign-in cancelled (\(err))."])
         }
         let state = items.first(where: { $0.name == "state" })?.value
         guard state == expectedState,
               let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            sendHTML(status: "400 Bad Request", title: "Sign-in Verification Failed", detail: "Security state mismatch. Please restart sign-in from InfiBooth.")
             throw NSError(domain: "InfiBooth.Drive", code: 400, userInfo: [NSLocalizedDescriptionKey: "OAuth state mismatch or missing code."])
         }
+        sendHTML(status: "200 OK", title: "Signed in to InfiBooth", detail: "You can close this tab and return to InfiBooth.")
         return code
     }
 

@@ -74,15 +74,22 @@ public enum AudioCueStorage: Sendable {
         guard fm.fileExists(atPath: sourceURL.path) else { return nil }
         do {
             try fm.createDirectory(at: paths.audioDir, withIntermediateDirectories: true)
-            removeCustomAudio(for: cue, paths: paths)
             let ext = sourceURL.pathExtension.isEmpty ? "wav" : sourceURL.pathExtension.lowercased()
             let stem = sourceURL.deletingPathExtension().lastPathComponent
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: "..", with: "-")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let safeStem = stem.isEmpty ? "custom" : String(stem.prefix(48))
+            // M10: Stage and validate with AVAudioPlayer BEFORE removing the existing managed cue.
+            let staged = paths.audioDir.appendingPathComponent(".staging-\(cue.rawValue)-\(UUID().uuidString).\(ext)")
+            defer { if fm.fileExists(atPath: staged.path) { try? fm.removeItem(at: staged) } }
+            try fm.copyItem(at: sourceURL, to: staged)
+            let probe = try AVAudioPlayer(contentsOf: staged)
+            guard probe.duration > 0 else { return nil }
+
+            removeCustomAudio(for: cue, paths: paths)
             let dest = paths.audioDir.appendingPathComponent("\(cue.rawValue)_\(safeStem).\(ext)")
-            try fm.copyItem(at: sourceURL, to: dest)
+            try fm.moveItem(at: staged, to: dest)
             return dest
         } catch {
             return nil
@@ -120,7 +127,7 @@ public final class StudioAudioPlayer {
 
     /// Decodes and prepares a custom audio file ahead of time so the first live cue plays without disk latency.
     @discardableResult
-    public func preload(cue: StudioAudioCue, customPath: String) -> Bool {
+    public func preload(cue: StudioAudioCue, customPath: String, forceReload: Bool = false) -> Bool {
         let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else {
             players[cue]?.stop()
@@ -128,7 +135,7 @@ public final class StudioAudioPlayer {
             loadedPaths.removeValue(forKey: cue)
             return false
         }
-        if loadedPaths[cue] == trimmed, players[cue] != nil {
+        if !forceReload, loadedPaths[cue] == trimmed, players[cue] != nil {
             return true
         }
         players[cue]?.stop()
@@ -144,11 +151,16 @@ public final class StudioAudioPlayer {
     }
 
     public func play(cue: StudioAudioCue, customPath: String, isFinalTick: Bool = false) {
-        if preload(cue: cue, customPath: customPath), let player = players[cue] {
+        let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Fast path: reuse already-loaded player without per-tick disk stat.
+        if !trimmed.isEmpty, loadedPaths[cue] == trimmed, let player = players[cue] {
             player.stop()
             player.currentTime = 0
-            player.play()
-            return
+            if player.play() { return }
+        } else if !trimmed.isEmpty, preload(cue: cue, customPath: trimmed), let player = players[cue] {
+            player.stop()
+            player.currentTime = 0
+            if player.play() { return }
         }
 
         // Fallback to native macOS system sound for each cue.

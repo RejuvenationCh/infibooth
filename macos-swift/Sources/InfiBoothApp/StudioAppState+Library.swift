@@ -10,6 +10,10 @@ extension StudioAppState {
         sessionsEventFilterID = event.id
         hasEnteredEvent = true
         activeTab = openTab
+        isLoadingActiveTemplate = true
+        loadedTemplateEventID = nil
+        proofImage = nil
+        lastProofImage = nil
         suppressSelectionReload = false
         hydrateDriveFolderForSelectedEvent()
         reloadTemplatesForActiveEventAsync()
@@ -30,6 +34,7 @@ extension StudioAppState {
         let storeCopy = store
         libraryLoadTask = Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
+                storeCopy.cleanupInterruptedStaging()
                 let evs = storeCopy.listEvents()
                 var stats: [String: (frames: Int, sessions: Int)] = [:]
                 for ev in evs {
@@ -91,6 +96,8 @@ extension StudioAppState {
             templateLoadGeneration &+= 1
             templates = []
             activeTemplateURL = nil
+            loadedTemplateEventID = nil
+            isLoadingActiveTemplate = false
             var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
             _ = eng.addPhotoLayer()
             eng.isDirty = false
@@ -99,6 +106,7 @@ extension StudioAppState {
             refreshProofImageAsync()
             return
         }
+        isLoadingActiveTemplate = true
         let storeCopy = store
         let currentActive = activeTemplateURL
         templateLoadTask = Task { [weak self] in
@@ -108,6 +116,11 @@ extension StudioAppState {
             guard let self, !Task.isCancelled, self.selectedEventID == eventID else { return }
             self.templates = list
             if let active = currentActive, list.contains(where: { $0.url == active }) {
+                if self.loadedTemplateEventID == eventID {
+                    self.isLoadingActiveTemplate = false
+                    return
+                }
+                self.loadTemplate(url: active)
                 return
             }
             if let first = list.first {
@@ -116,6 +129,8 @@ extension StudioAppState {
                 self.activeTemplateLoadTask?.cancel()
                 self.templateLoadGeneration &+= 1
                 self.activeTemplateURL = nil
+                self.loadedTemplateEventID = eventID
+                self.isLoadingActiveTemplate = false
                 self.selectedRetakeSlotIndex = nil
                 self.currentSessionID = nil
                 var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
@@ -136,6 +151,12 @@ extension StudioAppState {
         }
         if capturedRawJPEGs.count > cap {
             capturedRawJPEGs = Array(capturedRawJPEGs.prefix(cap))
+        }
+        if capturedLiveClips.count > cap {
+            capturedLiveClips = Array(capturedLiveClips.prefix(cap))
+        }
+        if capturedSlotMirrors.count > cap {
+            capturedSlotMirrors = Array(capturedSlotMirrors.prefix(cap))
         }
         if capturedPhotoFilters.count > cap {
             capturedPhotoFilters = Array(capturedPhotoFilters.prefix(cap))
@@ -167,24 +188,41 @@ extension StudioAppState {
         let gen = templateLoadGeneration
         let expectedEventID = selectedEventID
         let targetURL = url
+        isLoadingActiveTemplate = true
+        loadedTemplateEventID = nil
+        proofImage = nil
+        lastProofImage = nil
         activeTemplateLoadTask = Task { [weak self] in
-            let doc = await Task.detached(priority: .userInitiated) {
-                guard let loaded = try? LayoutDocument.load(from: targetURL) else { return nil as LayoutDocument? }
-                CollageRenderer.prewarmDocumentAssets(loaded)
-                return loaded
+            let loadResult: Result<LayoutDocument, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let loaded = try LayoutDocument.load(from: targetURL)
+                    CollageRenderer.prewarmDocumentAssets(loaded)
+                    return .success(loaded)
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard let self, !Task.isCancelled,
                   self.templateLoadGeneration == gen,
-                  self.selectedEventID == expectedEventID,
-                  let doc else { return }
-            self.editor = LayoutEditorEngine(document: doc)
-            self.activeTemplateURL = targetURL
-            self.selectedRetakeSlotIndex = nil
-            self.currentSessionID = nil
-            self.lastProofImage = nil
-            self.trimCapturesToActiveTemplate()
-            self.statusMessage = "Loaded \(doc.name)"
-            self.refreshProofImageAsync()
+                  self.selectedEventID == expectedEventID else { return }
+            switch loadResult {
+            case .success(let doc):
+                self.editor = LayoutEditorEngine(document: doc)
+                self.activeTemplateURL = targetURL
+                self.loadedTemplateEventID = expectedEventID
+                self.isLoadingActiveTemplate = false
+                self.selectedRetakeSlotIndex = nil
+                self.currentSessionID = nil
+                self.lastProofImage = nil
+                self.trimCapturesToActiveTemplate()
+                self.statusMessage = "Loaded \(doc.name)"
+                self.refreshProofImageAsync()
+            case .failure(let error):
+                self.isLoadingActiveTemplate = false
+                self.loadedTemplateEventID = nil
+                self.activeTemplateURL = nil
+                self.reportError("Could not load frame \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)")
+            }
         }
     }
 
@@ -197,6 +235,8 @@ extension StudioAppState {
         engine.isUntouchedStarter = true
         editor = engine
         activeTemplateURL = nil
+        loadedTemplateEventID = selectedEventID
+        isLoadingActiveTemplate = false
         saveCurrentTemplate(asCopy: true)
         refreshProofImageAsync()
         return activeTemplateURL
@@ -215,25 +255,28 @@ extension StudioAppState {
 
     /// Commits any focused inspector input field before saving so Cmd+S never drops a pending edit.
     public func commitAndSaveCurrentTemplate(asCopy: Bool = false, switchToCapture: Bool = false) {
-        if NSApp.keyWindow?.firstResponder is NSTextView {
+        let needsBlur = NSApp.keyWindow?.firstResponder is NSTextView
+        if needsBlur {
             NSApp.keyWindow?.makeFirstResponder(nil)
-            Task { @MainActor [weak self] in
-                await Task.yield()
-                guard let self else { return }
-                self.saveCurrentTemplate(asCopy: asCopy)
-                if switchToCapture {
-                    self.activeTab = .capture
-                }
-            }
-        } else {
-            saveCurrentTemplate(asCopy: asCopy)
-            if switchToCapture {
-                activeTab = .capture
+        }
+        Task { @MainActor [weak self] in
+            if needsBlur { await Task.yield() }
+            guard let self else { return }
+            let saved = await self.saveCurrentTemplateAsync(asCopy: asCopy)
+            if saved && switchToCapture {
+                self.activeTab = .capture
             }
         }
     }
 
     public func saveCurrentTemplate(asCopy: Bool = false) {
+        Task { @MainActor [weak self] in
+            _ = await self?.saveCurrentTemplateAsync(asCopy: asCopy)
+        }
+    }
+
+    @discardableResult
+    public func saveCurrentTemplateAsync(asCopy: Bool = false) async -> Bool {
         let baseDir: URL
         let eventID = selectedEventID
         if let eventID {
@@ -246,50 +289,49 @@ extension StudioAppState {
             let safe = editor.document.name
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: "..", with: "-")
-            filename = "\(safe)-\(Int(Date().timeIntervalSince1970)).json"
+            let suffix = UUID().uuidString.prefix(6).lowercased()
+            filename = "\(safe)-\(Int(Date().timeIntervalSince1970))-\(suffix).json"
         } else {
             filename = activeTemplateURL!.lastPathComponent
         }
         let target = baseDir.appendingPathComponent(filename)
         let docSnapshot = editor.document
         let storeCopy = store
-        editor.isDirty = false
-        activeTemplateURL = target
         statusMessage = "Saving \(docSnapshot.name)…"
 
-        Task { [weak self] in
-            let result: Result<[(filename: String, url: URL, name: String)], Error> = await Task.detached(priority: .userInitiated) {
-                do {
-                    try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-                    try docSnapshot.save(to: target)
-                    let updatedList = eventID != nil ? storeCopy.listTemplates(forEventID: eventID!) : storeCopy.listTemplates()
-                    return .success(updatedList)
-                } catch {
-                    return .failure(error)
-                }
-            }.value
-            guard let self else { return }
-            switch result {
-            case .success(let updatedList):
-                if self.selectedEventID == eventID {
-                    self.templates = updatedList
-                }
-                self.templateThumbnailRevision &+= 1
-                if eventID != nil { self.refreshEventStats() }
-                let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
-                self.statusMessage = msg
-                self.postEditorToast(msg)
-                if self.activeTemplateURL == target {
-                    self.refreshProofImageAsync()
-                }
-            case .failure(let error):
-                if self.activeTemplateURL == target {
-                    self.editor.isDirty = true
-                }
-                let msg = "Save failed: \(error.localizedDescription)"
-                self.statusMessage = msg
-                self.postEditorToast(msg)
+        let result: Result<[(filename: String, url: URL, name: String)], Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                try docSnapshot.save(to: target)
+                let updatedList = eventID != nil ? storeCopy.listTemplates(forEventID: eventID!) : storeCopy.listTemplates()
+                return .success(updatedList)
+            } catch {
+                return .failure(error)
             }
+        }.value
+
+        switch result {
+        case .success(let updatedList):
+            if self.selectedEventID == eventID {
+                self.templates = updatedList
+                self.activeTemplateURL = target
+                self.loadedTemplateEventID = eventID
+                self.editor.markSaved(docSnapshot)
+            }
+            self.templateThumbnailRevision &+= 1
+            if eventID != nil { self.refreshEventStats() }
+            let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
+            self.statusMessage = msg
+            self.postEditorToast(msg)
+            if self.activeTemplateURL == target {
+                self.refreshProofImageAsync()
+            }
+            return true
+        case .failure(let error):
+            let msg = "Save failed: \(error.localizedDescription)"
+            self.reportError(msg)
+            self.postEditorToast(msg)
+            return false
         }
     }
 
@@ -297,17 +339,23 @@ extension StudioAppState {
         guard let eventID = selectedEventID else { return }
         let storeCopy = store
         Task { [weak self] in
-            let imported = await Task.detached(priority: .userInitiated) {
-                try? storeCopy.importSharedTemplate(url: url, toEventID: eventID)
+            let imported: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try storeCopy.importSharedTemplate(url: url, toEventID: eventID) }
             }.value
-            guard let self, let imported else { return }
-            let updatedList = await Task.detached(priority: .userInitiated) {
-                storeCopy.listTemplates(forEventID: eventID)
-            }.value
-            self.templates = updatedList
-            self.loadTemplate(url: imported)
-            self.refreshEventStats()
-            self.statusMessage = "Imported frame into event"
+            guard let self else { return }
+            switch imported {
+            case .success(let importedURL):
+                let updatedList = await Task.detached(priority: .userInitiated) {
+                    storeCopy.listTemplates(forEventID: eventID)
+                }.value
+                self.refreshEventStats()
+                guard self.selectedEventID == eventID else { return }
+                self.templates = updatedList
+                self.loadTemplate(url: importedURL)
+                self.statusMessage = "Imported frame into event"
+            case .failure(let error):
+                self.reportError("Could not import frame: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -315,13 +363,19 @@ extension StudioAppState {
         let eventID = selectedEventID
         let storeCopy = store
         Task { [weak self] in
-            let copyURL = await Task.detached(priority: .userInitiated) {
-                try? storeCopy.duplicateTemplate(url: url, forEventID: eventID)
+            let copyResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try storeCopy.duplicateTemplate(url: url, forEventID: eventID) }
             }.value
-            guard let self, let copyURL else { return }
-            self.reloadTemplatesForActiveEventAsync()
-            self.loadTemplate(url: copyURL)
-            self.refreshEventStats()
+            guard let self else { return }
+            switch copyResult {
+            case .success(let copyURL):
+                self.refreshEventStats()
+                guard self.selectedEventID == eventID else { return }
+                self.reloadTemplatesForActiveEventAsync()
+                self.loadTemplate(url: copyURL)
+            case .failure(let error):
+                self.reportError("Could not duplicate frame: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -329,13 +383,18 @@ extension StudioAppState {
         let storeCopy = store
         if activeTemplateURL == url { activeTemplateURL = nil }
         Task { [weak self] in
-            await Task.detached(priority: .userInitiated) {
-                try? storeCopy.deleteTemplate(url: url)
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try storeCopy.deleteTemplate(url: url) }
             }.value
             guard let self else { return }
-            self.reloadTemplatesForActiveEventAsync()
-            self.refreshEventStats()
-            self.statusMessage = "Deleted frame"
+            switch result {
+            case .success:
+                self.reloadTemplatesForActiveEventAsync()
+                self.refreshEventStats()
+                self.statusMessage = "Deleted frame"
+            case .failure(let error):
+                self.reportError("Could not delete frame: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -414,7 +473,7 @@ extension StudioAppState {
             }
         }
         if !isReviewEnabledForActiveEvent && isReviewingPendingSession {
-            resetPendingReviewState()
+            showVisitorReviewSheet = false
         }
         if !capturedRawJPEGs.isEmpty {
             refreshProofImageAsync()
@@ -465,23 +524,27 @@ extension StudioAppState {
     }
 
     public func runCameraDryRunTestShot() {
-        guard !isRunningDryRun, !isCapturingSequence, camera.status.available else { return }
+        guard !isRunningDryRun, !isCapturingSequence, !isPhysicalShutterInFlight, camera.status.available else { return }
         dryRunGeneration &+= 1
         let gen = dryRunGeneration
+        let startedBackend = camera.status.backend
         dryRunTask?.cancel()
         dryRunPreviewImage = nil
         isRunningDryRun = true
+        isPhysicalShutterInFlight = true
         dryRunMetadataText = "Capturing test shot…"
         dryRunTask = Task { [weak self] in
             guard let self else { return }
             defer {
+                self.isPhysicalShutterInFlight = false
                 if self.dryRunGeneration == gen {
                     self.isRunningDryRun = false
                 }
             }
             guard let shot = await self.camera.captureDryRunTestShot(),
                   !Task.isCancelled,
-                  self.dryRunGeneration == gen else {
+                  self.dryRunGeneration == gen,
+                  self.camera.status.backend == startedBackend else {
                 if !Task.isCancelled && self.dryRunGeneration == gen {
                     self.dryRunMetadataText = "Test shot failed. \(CameraEngine.shutterFailureHint(for: self.camera.status.backend))"
                 }
@@ -505,20 +568,51 @@ extension StudioAppState {
         refreshSessionsAsync()
     }
 
+    public func loadMoreSessions() {
+        sessionsDisplayLimit += 200
+        refreshSessionsAsync()
+    }
+
     public func refreshSessionsAsync() {
         sessionsLoadGeneration &+= 1
         let gen = sessionsLoadGeneration
         let filterID = sessionsEventFilterID
+        let limit = max(200, sessionsDisplayLimit)
         let storeCopy = store
         Task.detached(priority: .userInitiated) {
-            let loaded = storeCopy.listSessions(eventID: filterID)
+            let loaded = storeCopy.listSessions(eventID: filterID, limit: limit)
+            let total = max(loaded.count, storeCopy.totalSessionCount(eventID: filterID))
             await MainActor.run { [weak self] in
                 guard let self,
                       self.sessionsLoadGeneration == gen,
                       self.sessionsEventFilterID == filterID else { return }
                 self.sessions = loaded
+                self.totalSessionsCount = total
                 if self.selectedSessionID == nil || !loaded.contains(where: { $0.id == self.selectedSessionID }) {
                     self.selectedSessionID = loaded.first?.id
+                }
+            }
+        }
+    }
+
+    public func deleteEvent(_ event: EventRecord) {
+        let storeCopy = store
+        Task.detached(priority: .userInitiated) {
+            do {
+                try storeCopy.deleteEvent(id: event.id)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if self.selectedEventID == event.id {
+                        self.hasEnteredEvent = false
+                        self.selectedEventID = nil
+                    }
+                    self.statusMessage = "Moved \"\(event.name)\" to Trash"
+                    self.reloadLibraryAsync()
+                }
+            } catch {
+                let msg = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    self?.reportError("Could not delete \"\(event.name)\": \(msg)")
                 }
             }
         }
@@ -533,6 +627,7 @@ extension StudioAppState {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.sessions.removeAll { $0.id == session.id }
+                    self.totalSessionsCount = max(self.sessions.count, self.totalSessionsCount - 1)
                     if self.selectedSessionID == session.id {
                         self.selectedSessionID = self.sessions.first?.id
                     }
@@ -542,7 +637,7 @@ extension StudioAppState {
             } catch {
                 let msg = error.localizedDescription
                 await MainActor.run { [weak self] in
-                    self?.statusMessage = "Delete failed: \(msg)"
+                    self?.reportError("Delete failed: \(msg)")
                 }
             }
         }
@@ -588,7 +683,7 @@ extension StudioAppState {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isExportingSessions = false
-                    self.statusMessage = "Export failed: \(msg)"
+                    self.reportError("Export failed: \(msg)")
                 }
             }
         }

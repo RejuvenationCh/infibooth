@@ -409,4 +409,182 @@ final class StoreAndDriveTests: XCTestCase {
         let accountsMode = (accountsAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         XCTAssertEqual(accountsMode & 0o777, 0o600)
     }
+
+    func testDuplicateEventClearsDriveFolderAtomicCommitAndWatchlistManifestGate() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-wave1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let clientA = EventRecord(
+            name: "Client A Wedding",
+            settings: EventSettings(driveFolderURL: "https://drive.google.com/drive/folders/CLIENT_A_SECRET")
+        )
+        try store.saveEvent(clientA)
+
+        // C1: duplicating an event must never carry over Client A's Drive folder URL.
+        let clientB = try store.duplicateEvent(clientA)
+        XCTAssertNil(clientB.settings.driveFolderURL)
+        XCTAssertEqual(clientA.settings.driveFolderURL, "https://drive.google.com/drive/folders/CLIENT_A_SECRET")
+
+        // C4: uncommitted session folder without session.json and hidden .staging-* folders must be ignored by Watchlist.
+        let sessionsDir = paths.eventsDir
+            .appendingPathComponent(clientA.id, isDirectory: true)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let partialDir = sessionsDir.appendingPathComponent("partial123/outputs", isDirectory: true)
+        let stagedDir = sessionsDir.appendingPathComponent(".staging-abc-123/outputs", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+        let jpg = try makeTestJPEG(width: 80, height: 80, r: 0.4, g: 0.5, b: 0.6)
+        try jpg.write(to: partialDir.appendingPathComponent("collage.jpg"))
+        try jpg.write(to: stagedDir.appendingPathComponent("collage.jpg"))
+
+        let scanner = SessionWatchlistScanner(paths: paths)
+        XCTAssertTrue(scanner.pendingCandidates(eventID: clientA.id, includeRawOriginals: true).isEmpty)
+
+        // Interrupted staging directories are cleaned up cleanly without touching committed sessions.
+        let committed = try store.saveCompletedSession(event: clientA, captureImages: [jpg], collageJPEG: jpg)
+        XCTAssertEqual(scanner.pendingCandidates(eventID: clientA.id, includeRawOriginals: false).count, 1)
+        store.cleanupInterruptedStaging(eventID: clientA.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sessionsDir.appendingPathComponent(".staging-abc-123").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: committed.directory.appendingPathComponent("session.json").path))
+
+        // Atomic retake replacement updates existing session in place and leaves no leftover staging dirs.
+        let jpg2 = try makeTestJPEG(width: 80, height: 80, r: 0.8, g: 0.2, b: 0.2)
+        let updated = try store.saveCompletedSession(
+            event: clientA,
+            captureImages: [jpg2],
+            collageJPEG: jpg2,
+            existingSessionID: committed.id
+        )
+        XCTAssertEqual(updated.id, committed.id)
+        let dirNames = try FileManager.default.contentsOfDirectory(atPath: sessionsDir.path)
+        XCTAssertFalse(dirNames.contains(where: { $0.hasPrefix(".staging-") }))
+
+        // H11: reject invalid traversal event IDs and symlinked session delete targets.
+        XCTAssertThrowsError(try store.deleteEvent(id: "../outside"))
+        let outsideDir = tmp.appendingPathComponent("victim-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let symlinkSession = sessionsDir.appendingPathComponent("evil-link")
+        try FileManager.default.createSymbolicLink(at: symlinkSession, withDestinationURL: outsideDir)
+        let fakeSummary = SessionSummary(
+            id: "evil-link",
+            eventID: clientA.id,
+            eventName: clientA.name,
+            createdAt: "",
+            status: "completed",
+            captureCount: 1,
+            directory: symlinkSession,
+            previewImageURL: nil
+        )
+        XCTAssertThrowsError(try store.deleteSession(fakeSummary))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideDir.path))
+    }
+
+    func testWave2BWatchlistLedgerOAuthValidationUniqueCopiesAndConfigBackup() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-wave2b-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "Wave 2B Event")
+        try store.saveEvent(ev)
+
+        // H5: Equal-size retake with newer mtime and changed destination folder must re-trigger Watchlist upload.
+        let jpgA = Data(repeating: 0xAA, count: 2048)
+        let saved = try store.saveCompletedSession(event: ev, captureImages: [jpgA], collageJPEG: jpgA)
+        let collageURL = try XCTUnwrap(saved.fullImageURL)
+        let scanner = SessionWatchlistScanner(paths: paths)
+        let initial = scanner.pendingCandidates(eventID: ev.id, destinationFolderID: "folder-1")
+        XCTAssertEqual(initial.count, 1)
+        let mtime1 = (try? collageURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+        try scanner.saveLedger([
+            initial[0].ledgerKey: WatchlistLedgerEntry(
+                key: initial[0].ledgerKey,
+                fileSize: Int64(jpgA.count),
+                driveFileID: "drv-1",
+                shareURL: "https://example.com/1",
+                fileModTime: mtime1,
+                destinationFolderID: "folder-1"
+            )
+        ], forEventID: ev.id)
+        XCTAssertTrue(scanner.pendingCandidates(eventID: ev.id, destinationFolderID: "folder-1").isEmpty)
+
+        // Changing destination folder must re-enqueue the file.
+        XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, destinationFolderID: "folder-2").count, 1)
+
+        // Same-size overwrite with newer modification date must also re-enqueue for the same folder.
+        let jpgB = Data(repeating: 0xBB, count: 2048)
+        try jpgB.write(to: collageURL, options: .atomic)
+        let futureDate = Date().addingTimeInterval(15)
+        try FileManager.default.setAttributes([.modificationDate: futureDate], ofItemAtPath: collageURL.path)
+        XCTAssertEqual(scanner.pendingCandidates(eventID: ev.id, destinationFolderID: "folder-1").count, 1)
+
+        // H5: Corrupt upload_ledger.json must report a load failure instead of silently returning empty.
+        try Data("{corrupt-json".utf8).write(to: scanner.ledgerURL(forEventID: ev.id), options: .atomic)
+        switch scanner.loadLedgerResult(forEventID: ev.id) {
+        case .success:
+            XCTFail("Expected corrupt ledger to return failure")
+        case .failure:
+            break
+        }
+
+        // H6: Missing custom watch folder must return empty instead of silently falling back to event sessions.
+        let missingCustomDir = tmp.appendingPathComponent("unmounted-usb-drive", isDirectory: true)
+        XCTAssertTrue(scanner.pendingCandidates(eventID: ev.id, customFolderURL: missingCustomDir, destinationFolderID: "folder-1").isEmpty)
+
+        // H8: Missing explicit accountID must fail (no fallback to another account), and expired token without refreshToken must fail.
+        let drive = GoogleDriveClient(paths: paths)
+        let validAccount = DriveAccount(
+            id: "acc-valid",
+            email: "valid@example.com",
+            displayName: "Valid",
+            accessToken: "tok-valid",
+            refreshToken: "ref-valid",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        let expiredNoRefresh = DriveAccount(
+            id: "acc-expired",
+            email: "expired@example.com",
+            displayName: "Expired",
+            accessToken: "tok-old",
+            refreshToken: "",
+            expiresAt: Date().addingTimeInterval(-3600)
+        )
+        try drive.saveAccounts([validAccount, expiredNoRefresh])
+        do {
+            _ = try await drive.validAccessToken(for: "acc-removed")
+            XCTFail("Expected missing explicit accountID to throw")
+        } catch {
+            // Expected
+        }
+        do {
+            _ = try await drive.validAccessToken(for: "acc-expired")
+            XCTFail("Expected expired token without refresh token to throw")
+        } catch {
+            // Expected
+        }
+
+        // H9: Rapid same-second template copies must never collide on filename.
+        let doc = LayoutDocument(name: "Rapid Frame")
+        let srcTpl = store.templatesDir(forEventID: ev.id).appendingPathComponent("rapid.json")
+        try FileManager.default.createDirectory(at: srcTpl.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try doc.save(to: srcTpl)
+        let copy1 = try store.duplicateTemplate(url: srcTpl, forEventID: ev.id)
+        let copy2 = try store.duplicateTemplate(url: srcTpl, forEventID: ev.id)
+        XCTAssertNotEqual(copy1, copy2)
+
+        // H10: Corrupt (non-UTF8) config.ini is backed up before writing defaults/updates.
+        try Data([0xFF, 0xFE, 0x00, 0x01]).write(to: paths.configFile)
+        let prefs = StudioPreferencesStore(paths: paths)
+        prefs.writeValue(section: "Operator", key: "THEME", value: "studio_stone")
+        let filesInRoot = try FileManager.default.contentsOfDirectory(atPath: paths.dataRoot.path)
+        XCTAssertTrue(filesInRoot.contains(where: { $0.hasPrefix("config.ini.corrupt-") }))
+    }
 }

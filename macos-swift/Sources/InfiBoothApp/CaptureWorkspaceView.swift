@@ -85,23 +85,27 @@ struct CaptureWorkspaceView: View {
             guard event.window == NSApp.mainWindow,
                   !(NSApp.keyWindow is NSPanel),
                   NSApp.keyWindow?.attachedSheet == nil,
-                  !(NSApp.keyWindow?.firstResponder is NSTextView) else {
+                  !(NSApp.keyWindow?.firstResponder is NSTextView),
+                  !event.isARepeat else {
                 return event
             }
             let mods = event.modifierFlags.intersection([.command, .option, .control])
             guard mods.isEmpty else { return event }
+            let controlHasFocus = NSApp.keyWindow?.firstResponder is NSControl
 
             switch event.keyCode {
             case 36, 76: // Return / Enter saves pending review session when sheet is not open and not retaking
-                if appState.isReviewingPendingSession && !appState.showVisitorReviewSheet
+                if !controlHasFocus && appState.isReviewingPendingSession && !appState.showVisitorReviewSheet
                     && appState.selectedRetakeSlotIndex == nil
-                    && !appState.isCapturingSequence && !appState.isSavingPendingSession {
+                    && !appState.isCapturingSequence && !appState.isSavingPendingSession
+                    && appState.isTemplateReadyForActiveEvent {
                     appState.savePendingSession()
                     return nil
                 }
             case 49: // Space
-                if appState.camera.status.available && !appState.isCapturingSequence
-                    && !appState.isRunningDryRun && !appState.isSavingPendingSession {
+                if !controlHasFocus && appState.camera.status.available && !appState.isCapturingSequence
+                    && !appState.isRunningDryRun && !appState.isSavingPendingSession
+                    && !appState.isPhysicalShutterInFlight && appState.isTemplateReadyForActiveEvent {
                     // Guard against accidentally wiping an unsaved review session on stray Space press.
                     if appState.isReviewingPendingSession && appState.selectedRetakeSlotIndex == nil {
                         return nil
@@ -111,7 +115,8 @@ struct CaptureWorkspaceView: View {
                 }
             case 15: // R
                 if !appState.capturedPhotos.isEmpty && !appState.isCapturingSequence
-                    && !appState.isRunningDryRun && !appState.isSavingPendingSession {
+                    && !appState.isRunningDryRun && !appState.isSavingPendingSession
+                    && !appState.isPhysicalShutterInFlight {
                     if appState.selectedRetakeSlotIndex != nil {
                         appState.startCaptureSequence()
                     } else {
@@ -152,7 +157,15 @@ struct CaptureWorkspaceView: View {
                 .foregroundStyle(.secondary)
             Menu {
                 ForEach(state.events) { ev in
-                    Button(ev.name) { state.selectedEventID = ev.id }
+                    Button(ev.name) {
+                        guard ev.id != state.selectedEventID else { return }
+                        state.requestSessionProtectedAction(
+                            title: "Switch Event?",
+                            message: "You have \(state.capturedPhotos.count) unsaved photos in Capture. Switching to \"\(ev.name)\" will discard them."
+                        ) {
+                            state.selectedEventID = ev.id
+                        }
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -168,7 +181,7 @@ struct CaptureWorkspaceView: View {
             .menuStyle(.borderlessButton)
             .studioMenuChrome(p)
             .frame(maxWidth: 200, alignment: .leading)
-            .disabled(state.isSavingPendingSession)
+            .disabled(state.isSavingPendingSession || state.isCapturingSequence)
         }
 
         HStack(spacing: 6) {
@@ -191,7 +204,7 @@ struct CaptureWorkspaceView: View {
             }
             .buttonStyle(.plain)
             .frame(maxWidth: 200, alignment: .leading)
-            .disabled(state.isSavingPendingSession)
+            .disabled(state.isSavingPendingSession || state.isCapturingSequence)
             .help("Choose a frame visually for this event")
             .popover(isPresented: $showFramePickerPopover, arrowEdge: .bottom) {
                 CaptureFramePickerPopover(
@@ -200,8 +213,14 @@ struct CaptureWorkspaceView: View {
                     revision: state.templateThumbnailRevision,
                     palette: p,
                     onPick: { url in
-                        state.loadTemplate(url: url)
                         showFramePickerPopover = false
+                        guard url != state.activeTemplateURL else { return }
+                        state.requestSessionProtectedAction(
+                            title: "Change Frame?",
+                            message: "You have \(state.capturedPhotos.count) unsaved photos. Switching frames may trim or clear them."
+                        ) {
+                            state.loadTemplate(url: url)
+                        }
                     },
                     onOpenFramesTab: {
                         showFramePickerPopover = false
@@ -360,7 +379,7 @@ struct CaptureWorkspaceView: View {
                         .adaptiveGlassCapsule(
                             interactive: false,
                             clearOverMedia: true,
-                            fallbackColor: Color.black.opacity(0.72)
+                            fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                         )
 
                         if state.camera.activeBeautyEnabled {
@@ -372,7 +391,7 @@ struct CaptureWorkspaceView: View {
                                 .adaptiveGlassCapsule(
                                     interactive: false,
                                     clearOverMedia: true,
-                                    fallbackColor: Color.black.opacity(0.68)
+                                    fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                                 )
                         }
 
@@ -385,7 +404,7 @@ struct CaptureWorkspaceView: View {
                                 .adaptiveGlassCapsule(
                                     interactive: false,
                                     clearOverMedia: true,
-                                    fallbackColor: Color.black.opacity(0.68)
+                                    fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                                 )
                         }
 
@@ -398,7 +417,7 @@ struct CaptureWorkspaceView: View {
                                 .adaptiveGlassCapsule(
                                     interactive: false,
                                     clearOverMedia: true,
-                                    fallbackColor: Color.black.opacity(0.68)
+                                    fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                                 )
                         }
                         Spacer()
@@ -550,7 +569,11 @@ struct CaptureWorkspaceView: View {
                         .accessibilityLabel(
                             isRetakeTarget
                             ? "Photo \(idx + 1), selected for retake"
-                            : (isCaptured ? "Photo \(idx + 1), captured. Activate to retake." : "Photo \(idx + 1), empty slot")
+                            : (isCaptured
+                               ? (state.isReviewingPendingSession && !state.showVisitorReviewSheet
+                                  ? "Photo \(idx + 1), captured. Activate to pick filters or use action to retake."
+                                  : "Photo \(idx + 1), captured. Activate to retake.")
+                               : "Photo \(idx + 1), empty slot")
                         )
                         .accessibilityAction(named: isRetakeTarget ? "Cancel Retake" : "Select for Retake") {
                             if isCaptured { state.toggleRetakeSlot(idx) }
@@ -612,7 +635,7 @@ struct CaptureWorkspaceView: View {
                     )
                 }
                 .studioButton(p, variant: .primary, compact: false, fullWidth: true)
-                .disabled(state.isSavingPendingSession || state.isCapturingSequence)
+                .disabled(state.isSavingPendingSession || state.isCapturingSequence || !state.isTemplateReadyForActiveEvent)
 
                 Button {
                     state.showVisitorReviewSheet = true
@@ -623,7 +646,12 @@ struct CaptureWorkspaceView: View {
                 .disabled(state.isSavingPendingSession || state.isCapturingSequence)
 
                 Button(role: .destructive) {
-                    state.discardPendingSession()
+                    state.requestSessionProtectedAction(
+                        title: "Discard Unsaved Session?",
+                        message: "This discards the current guest's \(state.capturedPhotos.count) unsaved photos from memory."
+                    ) {
+                        state.discardPendingSession()
+                    }
                 } label: {
                     Text("Discard Session")
                         .frame(maxWidth: .infinity)
@@ -638,12 +666,14 @@ struct CaptureWorkspaceView: View {
                     Label(
                         state.isCapturingSequence
                             ? "Capturing..."
-                            : (targetedSlot.map { "Retake Photo \($0 + 1)" } ?? "Start Sequence"),
+                            : (!state.isTemplateReadyForActiveEvent
+                               ? "Loading Frame..."
+                               : (targetedSlot.map { "Retake Photo \($0 + 1)" } ?? "Start Sequence")),
                         systemImage: targetedSlot != nil ? "arrow.counterclockwise.circle.fill" : "camera.shutter.button.fill"
                     )
                 }
                 .studioButton(p, variant: .primary, compact: false, fullWidth: true)
-                .disabled(!state.camera.status.available || state.isCapturingSequence || state.isRunningDryRun || state.isSavingPendingSession)
+                .disabled(!state.camera.status.available || state.isCapturingSequence || state.isRunningDryRun || state.isSavingPendingSession || state.isPhysicalShutterInFlight || !state.isTemplateReadyForActiveEvent)
 
                 if targetedSlot != nil {
                     Button {
@@ -660,11 +690,20 @@ struct CaptureWorkspaceView: View {
                         Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
                     }
                     .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                    .disabled(state.capturedPhotos.isEmpty || state.isCapturingSequence || state.isSavingPendingSession)
+                    .disabled(state.capturedPhotos.isEmpty || state.isCapturingSequence || state.isSavingPendingSession || state.isPhysicalShutterInFlight)
                 }
 
                 Button(role: .destructive) {
-                    state.clearCaptureSession()
+                    if state.hasUnsavedPendingCaptures {
+                        state.requestSessionProtectedAction(
+                            title: "Clear Unsaved Session?",
+                            message: "This clears the current guest's \(state.capturedPhotos.count) unsaved photos from memory."
+                        ) {
+                            state.clearCaptureSession()
+                        }
+                    } else {
+                        state.clearCaptureSession()
+                    }
                 } label: {
                     Text("Clear Session")
                         .frame(maxWidth: .infinity)
@@ -813,6 +852,7 @@ private struct VisitorFilterReviewSheet: View {
 
     /// `nil` = Apply filter to all photos; `0..<count` = Apply filter to that single photo.
     @State private var selectedTargetSlot: Int? = nil
+    @State private var showDiscardConfirm: Bool = false
     @FocusState private var focusedControl: ReviewFocusTarget?
 
     private var previewSourceSlot: Int {
@@ -896,8 +936,8 @@ private struct VisitorFilterReviewSheet: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                .padding(16)
-                .frame(minWidth: 280, maxWidth: .infinity)
+                .padding(14)
+                .frame(minWidth: 210, maxWidth: .infinity)
                 .background(Color(studioHex: p.bgApp))
 
                 Divider()
@@ -1118,7 +1158,7 @@ private struct VisitorFilterReviewSheet: View {
                     }
                     .padding(16)
                 }
-                .frame(width: 440)
+                .frame(minWidth: 320, idealWidth: 420, maxWidth: 460)
                 .background(Color(studioHex: p.bgPanel))
             }
 
@@ -1126,7 +1166,7 @@ private struct VisitorFilterReviewSheet: View {
 
             HStack(spacing: 10) {
                 Button(role: .destructive) {
-                    state.discardPendingSession()
+                    showDiscardConfirm = true
                 } label: {
                     Label("Discard", systemImage: "trash")
                 }
@@ -1150,14 +1190,22 @@ private struct VisitorFilterReviewSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .studioButton(p, variant: .primary, compact: false)
-                .disabled(state.isSavingPendingSession || state.isCapturingSequence)
+                .disabled(state.isSavingPendingSession || state.isCapturingSequence || !state.isTemplateReadyForActiveEvent)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
             .background(Color(studioHex: p.bgChrome))
         }
-        .frame(minWidth: 800, idealWidth: 880, minHeight: 540, idealHeight: 600)
+        .frame(minWidth: 560, idealWidth: 840, minHeight: 420, idealHeight: 580)
         .background(Color(studioHex: p.bgPanel))
+        .alert("Discard Unsaved Session?", isPresented: $showDiscardConfirm) {
+            Button("Discard Photos", role: .destructive) {
+                state.discardPendingSession()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the current guest's \(state.capturedPhotos.count) unsaved photos from memory.")
+        }
         .onChange(of: state.capturedPhotos.count) { _, newCount in
             if let sel = selectedTargetSlot, sel >= newCount {
                 selectedTargetSlot = nil

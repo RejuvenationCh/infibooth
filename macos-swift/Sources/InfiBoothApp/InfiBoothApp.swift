@@ -2,8 +2,54 @@ import AppKit
 import InfiBoothCore
 import SwiftUI
 
+@MainActor
+final class InfiBoothAppDelegate: NSObject, NSApplicationDelegate {
+    weak var state: StudioAppState?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let state else { return .terminateNow }
+
+        if state.isSavingPendingSession {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Session Save in Progress"
+            alert.informativeText = "InfiBooth is still writing the current guest session to disk. Wait a moment for the save to finish before quitting."
+            alert.addButton(withTitle: "Keep Running")
+            alert.runModal()
+            return .terminateCancel
+        }
+
+        if state.hasUnsavedPendingCaptures {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Unsaved Guest Photos"
+            alert.informativeText = "You have \(state.capturedPhotos.count) unsaved photos in Capture. Quitting now will discard them."
+            alert.addButton(withTitle: "Cancel")
+            let quitBtn = alert.addButton(withTitle: "Quit and Discard")
+            quitBtn.hasDestructiveAction = true
+            let response = alert.runModal()
+            return response == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
+
+        if state.hasEnteredEvent && state.activeTab == .frames && state.editor.isDirty {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Unsaved Frame Changes"
+            alert.informativeText = "Your edits to \"\(state.editor.document.name)\" have not been saved. Quit without saving?"
+            alert.addButton(withTitle: "Cancel")
+            let quitBtn = alert.addButton(withTitle: "Quit Without Saving")
+            quitBtn.hasDestructiveAction = true
+            let response = alert.runModal()
+            return response == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
+
+        return .terminateNow
+    }
+}
+
 @main
 struct InfiBoothMainApp: App {
+    @NSApplicationDelegateAdaptor(InfiBoothAppDelegate.self) private var appDelegate
     @State private var state = StudioAppState()
 
     private var isEditingText: Bool {
@@ -19,6 +65,9 @@ struct InfiBoothMainApp: App {
                 .dynamicTypeSize(state.effectiveDynamicTypeSize)
                 .controlSize(state.effectiveControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
+                .onAppear {
+                    appDelegate.state = state
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     state.prepareForTermination()
                 }
@@ -35,7 +84,7 @@ struct InfiBoothMainApp: App {
                 Button("Undo") {
                     if isEditingText {
                         NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
-                    } else {
+                    } else if state.hasEnteredEvent && state.activeTab == .frames {
                         _ = state.editor.undo()
                     }
                 }
@@ -44,7 +93,7 @@ struct InfiBoothMainApp: App {
                 Button("Redo") {
                     if isEditingText {
                         NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
-                    } else {
+                    } else if state.hasEnteredEvent && state.activeTab == .frames {
                         _ = state.editor.redo()
                     }
                 }
@@ -61,23 +110,24 @@ struct InfiBoothMainApp: App {
                 .disabled(!state.hasEnteredEvent)
             }
             CommandGroup(replacing: .saveItem) {
+                let inFrames = state.hasEnteredEvent && state.activeTab == .frames
                 Button("Save Frame") {
                     state.commitAndSaveCurrentTemplate(asCopy: false)
                 }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(!state.hasEnteredEvent)
+                .disabled(!inFrames)
 
                 Button("Save Frame Copy") {
                     state.commitAndSaveCurrentTemplate(asCopy: true)
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(!state.hasEnteredEvent)
+                .disabled(!inFrames)
 
                 Button("Save & Use in Capture") {
                     state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
                 }
                 .keyboardShortcut("s", modifiers: [.command, .option])
-                .disabled(!state.hasEnteredEvent)
+                .disabled(!inFrames)
             }
             CommandGroup(after: .pasteboard) {
                 Divider()
@@ -230,6 +280,33 @@ struct StudioRootView: View {
             unifiedTopNavbar(p)
             Divider()
 
+            if let errorBanner = state.activeErrorBanner {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(studioHex: p.error))
+                        .accessibilityHidden(true)
+                    Text(errorBanner)
+                        .font(.callout)
+                        .foregroundStyle(Color(studioHex: p.text))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button {
+                        state.dismissErrorBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .studioButton(p, variant: .subtle, compact: true)
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color(studioHex: p.error).opacity(0.12))
+                .accessibilityElement(children: .contain)
+                Divider()
+            }
+
             Group {
                 if state.activeTab == .settings {
                     SettingsWorkspaceView()
@@ -264,6 +341,16 @@ struct StudioRootView: View {
             }
         } message: {
             Text("Save changes to \"\(state.editor.document.name)\" before leaving the Frame Editor?")
+        }
+        .alert(state.unsavedSessionAlertTitle, isPresented: $state.showUnsavedSessionAlert) {
+            Button("Discard & Continue", role: .destructive) {
+                state.confirmPendingSessionAction()
+            }
+            Button("Cancel", role: .cancel) {
+                state.cancelPendingSessionAction()
+            }
+        } message: {
+            Text(state.unsavedSessionAlertMessage)
         }
     }
 

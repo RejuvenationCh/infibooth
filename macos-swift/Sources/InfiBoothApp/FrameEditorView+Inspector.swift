@@ -509,8 +509,10 @@ extension FrameEditorView {
                     palette: p,
                     readBack: { Double(state.editor.document.page.width) }
                 ) { v in
+                    guard v.isFinite else { return }
                     state.editor.beginUndoTransaction()
-                    state.editor.document.page.width = max(200, Int(round(v)))
+                    let current = state.editor.document.page
+                    state.editor.document.page = LayoutPage(width: max(200, Int(round(v))), height: current.height, dpi: current.dpi)
                 }
                 CommittedNumberField(
                     targetID: docID,
@@ -519,8 +521,10 @@ extension FrameEditorView {
                     palette: p,
                     readBack: { Double(state.editor.document.page.height) }
                 ) { v in
+                    guard v.isFinite else { return }
                     state.editor.beginUndoTransaction()
-                    state.editor.document.page.height = max(200, Int(round(v)))
+                    let current = state.editor.document.page
+                    state.editor.document.page = LayoutPage(width: current.width, height: max(200, Int(round(v))), dpi: current.dpi)
                 }
                 CommittedNumberField(
                     targetID: docID,
@@ -529,8 +533,9 @@ extension FrameEditorView {
                     palette: p,
                     readBack: { Double(state.editor.document.page.dpi) }
                 ) { v in
+                    guard v.isFinite else { return }
                     state.editor.beginUndoTransaction()
-                    state.editor.document.page.dpi = max(72, Int(round(v)))
+                    state.editor.document.page.dpi = max(72, min(1200, Int(round(v))))
                 }
             }
 
@@ -591,7 +596,10 @@ extension FrameEditorView {
             let analysis = await Task.detached(priority: .userInitiated) {
                 LayoutEditorEngine.analyzeOverlayAssetDataURI(dataURI, bleedPixels: bleed)
             }.value
-            guard state.editor.document.id == expectedDocID else { return }
+            // M8: Reject late Auto-Place results if the document or overlay artwork changed in flight.
+            guard state.editor.document.id == expectedDocID,
+                  state.editor.document.layers.first(where: { $0.id == layerID })?.asset == assetKey,
+                  state.editor.document.assets[assetKey]?.data == dataURI else { return }
             let placed = analysis.map {
                 state.editor.applyAutoPlacedCutouts($0, forOverlayLayerID: layerID, replaceExisting: true)
             } ?? 0

@@ -120,20 +120,24 @@ struct EventLauncherView: View {
             CreateEventSheet()
                 .environment(state)
         }
-        .alert("Delete Event?", isPresented: Binding(
+        .alert("Move Event to Trash?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
         )) {
             Button("Cancel", role: .cancel) { pendingDeleteEvent = nil }
-            Button("Delete", role: .destructive) {
+            Button("Move to Trash", role: .destructive) {
                 if let ev = pendingDeleteEvent {
-                    try? state.store.deleteEvent(id: ev.id)
-                    state.reloadLibraryAsync()
+                    state.deleteEvent(ev)
                 }
                 pendingDeleteEvent = nil
             }
         } message: {
-            Text("This permanently deletes \"\(pendingDeleteEvent?.name ?? "")\" and its event-specific frames.")
+            if let ev = pendingDeleteEvent {
+                let stats = state.eventStats[ev.id]
+                let sessions = stats?.sessions ?? 0
+                let frames = stats?.frames ?? 0
+                Text("Moves \"\(ev.name)\" to macOS Trash, including \(sessions) saved session\(sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(frames) event frame\(frames == 1 ? "" : "s").")
+            }
         }
     }
 
@@ -448,7 +452,12 @@ private struct CreateEventSheet: View {
                                 accentColor: hex
                             )
                         )
-                        try? state.store.saveEvent(ev)
+                        do {
+                            try state.store.saveEvent(ev)
+                        } catch {
+                            state.reportError("Could not create event \"\(eventName)\": \(error.localizedDescription)")
+                            return
+                        }
                         state.events.insert(ev, at: 0)
                         state.enterEvent(ev, openTab: openDestination)
 

@@ -107,6 +107,7 @@ struct SharingWorkspaceView: View {
 
                     HStack(spacing: 8) {
                         Button {
+                            let startedEventID = state.selectedEventID
                             let evName = state.activeEvent?.name ?? "InfiBooth Event"
                             let accID = state.activeDriveAccount?.id
                             let makePub = state.driveMakePublic
@@ -119,10 +120,24 @@ struct SharingWorkspaceView: View {
                                         makePublic: makePub,
                                         accountID: accID
                                     )
-                                    state.driveFolderInput = "https://drive.google.com/drive/folders/\(folder.id)"
-                                    state.driveUploadStatus = "Ready: InfiBooth/\(folder.name)"
+                                    let folderURL = "https://drive.google.com/drive/folders/\(folder.id)"
+                                    // H7: Guard against an event switch mid-request so Client A's folder never overwrites Client B.
+                                    if state.selectedEventID == startedEventID {
+                                        state.driveFolderInput = folderURL
+                                        state.driveUploadStatus = "Ready: InfiBooth/\(folder.name)"
+                                    } else if let startedEventID,
+                                              let idx = state.events.firstIndex(where: { $0.id == startedEventID }) {
+                                        state.events[idx].settings.driveFolderURL = folderURL
+                                        let savedEv = state.events[idx]
+                                        let storeCopy = state.store
+                                        await Task.detached(priority: .utility) {
+                                            try? storeCopy.saveEvent(savedEv)
+                                        }.value
+                                        state.driveUploadStatus = "Created Drive folder for \"\(savedEv.name)\"."
+                                    }
                                 } catch {
                                     state.driveUploadStatus = error.localizedDescription
+                                    state.reportError("Could not create Drive folder: \(error.localizedDescription)")
                                 }
                             }
                         } label: {
@@ -243,7 +258,7 @@ struct SharingWorkspaceView: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            Task { await state.runWatchlistScanOnce() }
+                            Task { await state.runWatchlistScanOnce(isManual: true) }
                         } label: {
                             Label(
                                 state.isUploadingToDrive ? "Syncing…" : "Scan & Sync Now",
@@ -356,7 +371,19 @@ struct SharingWorkspaceView: View {
 
             ScrollView {
                 VStack(spacing: 16) {
-                    if let urlStr = activeShareURL, let qr = CollageRenderer.qrCodeImage(for: urlStr, size: 420) {
+                    if let ev = state.activeEvent, !ev.settings.shareEnabled {
+                        ContentUnavailableView {
+                            Label("Guest QR Sharing Disabled", systemImage: "qrcode")
+                        } description: {
+                            Text("Guest QR sharing is turned off in Event Settings for \"\(ev.name)\".")
+                        } actions: {
+                            Button("Enable Guest Sharing") {
+                                state.enableSharingForActiveEvent()
+                            }
+                            .studioButton(p, variant: .primary, compact: true)
+                        }
+                        .padding(.top, 36)
+                    } else if let urlStr = activeShareURL, let qr = CollageRenderer.qrCodeImage(for: urlStr, size: 420) {
                         VStack(spacing: 12) {
                             Text(state.activeEvent?.branding.title.isEmpty == false
                                  ? state.activeEvent!.branding.title
@@ -587,20 +614,23 @@ private struct DriveFolderBrowserSheet: View {
                     ContentUnavailableView("No Subfolders Here", systemImage: "folder", description: Text("You can select this folder or create a new subfolder below."))
                 } else {
                     List(folders) { folder in
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder.fill")
-                                .foregroundStyle(.secondary)
-                            Text(folder.name)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        Button {
                             breadcrumb.append(folder)
                             loadCurrent()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(.secondary)
+                                Text(folder.name)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -645,11 +675,16 @@ private struct DriveFolderBrowserSheet: View {
         let driveClient = state.drive
         Task {
             do {
-                folders = try await driveClient.listFolders(parentID: parent, accountID: accID)
+                let loaded = try await driveClient.listFolders(parentID: parent, accountID: accID)
+                guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
+                folders = loaded
             } catch {
+                guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
                 errorMsg = error.localizedDescription
             }
-            loading = false
+            if currentFolder.id == parent {
+                loading = false
+            }
         }
     }
 
@@ -663,10 +698,12 @@ private struct DriveFolderBrowserSheet: View {
         Task {
             do {
                 let created = try await driveClient.ensureSubfolder(named: name, inParentID: parent, accountID: accID)
+                guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
                 newFolderName = ""
                 breadcrumb.append(created)
                 folders = try await driveClient.listFolders(parentID: created.id, accountID: accID)
             } catch {
+                guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
                 errorMsg = error.localizedDescription
             }
             loading = false

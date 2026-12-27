@@ -281,13 +281,37 @@ public struct EventAndSessionStore: Sendable {
         return results.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    /// Validates an identifier is a single safe path component (no slashes, traversal, or hidden prefix).
+    public static func isValidSinglePathComponent(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed == value,
+              !trimmed.hasPrefix("."),
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("..") else {
+            return false
+        }
+        return true
+    }
+
+    private static func isSymbolicLink(at url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+    }
+
     private static let eventIOQueue = DispatchQueue(label: "infibooth.events.io")
 
     public func saveEvent(_ event: EventRecord) throws {
+        guard Self.isValidSinglePathComponent(event.id) else {
+            throw NSError(domain: "InfiBooth.EventStore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid event ID."])
+        }
         try Self.eventIOQueue.sync {
             var updated = event
             updated.updatedAt = Date().ISO8601Format()
             let dir = paths.eventsDir.appendingPathComponent(updated.id, isDirectory: true)
+            if Self.isSymbolicLink(at: dir) {
+                throw NSError(domain: "InfiBooth.EventStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to write through a symbolic link."])
+            }
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -301,6 +325,8 @@ public struct EventAndSessionStore: Sendable {
         var copy = event
         copy.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         copy.name = "\(event.name) Copy"
+        // Never inherit the source event's Google Drive folder so duplicated events cannot leak photos across clients.
+        copy.settings.driveFolderURL = nil
         let now = Date().ISO8601Format()
         copy.createdAt = now
         copy.updatedAt = now
@@ -322,9 +348,25 @@ public struct EventAndSessionStore: Sendable {
     }
 
     public func deleteEvent(id: String) throws {
+        guard Self.isValidSinglePathComponent(id) else {
+            throw NSError(domain: "InfiBooth.EventStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete an invalid event ID."])
+        }
+        let fm = FileManager.default
         let dir = paths.eventsDir.appendingPathComponent(id, isDirectory: true)
-        if FileManager.default.fileExists(atPath: dir.path) {
-            try FileManager.default.removeItem(at: dir)
+        guard !Self.isSymbolicLink(at: dir) else {
+            throw NSError(domain: "InfiBooth.EventStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a symlinked event directory."])
+        }
+        let expectedParent = paths.eventsDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let actualParent = dir.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        guard actualParent == expectedParent else {
+            throw NSError(domain: "InfiBooth.EventStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete outside the events directory."])
+        }
+        guard fm.fileExists(atPath: dir.path) else { return }
+        // Prefer macOS Trash so accidental deletion remains recoverable; fall back to direct removal on volumes without Trash.
+        do {
+            try fm.trashItem(at: dir, resultingItemURL: nil)
+        } catch {
+            try fm.removeItem(at: dir)
         }
     }
 
@@ -352,6 +394,13 @@ public struct EventAndSessionStore: Sendable {
             return 0
         }
         return dirs.filter { !$0.lastPathComponent.hasPrefix(".") }.count
+    }
+
+    public func totalSessionCount(eventID: String?) -> Int {
+        if let eventID {
+            return countSessions(eventID: eventID)
+        }
+        return listEvents().reduce(0) { $0 + countSessions(eventID: $1.id) }
     }
 
     /// Lists shared/global templates in `templates/` (used for one-click import into an event).
@@ -391,10 +440,13 @@ public struct EventAndSessionStore: Sendable {
         var doc = try LayoutDocument.load(from: url)
         doc.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         doc.name = "\(doc.name) Copy"
-        let safe = doc.name.replacingOccurrences(of: "/", with: "-")
+        let safe = doc.name
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "..", with: "-")
         let baseDir = eventID.map { templatesDir(forEventID: $0) } ?? url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-        let target = baseDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
+        let suffix = UUID().uuidString.prefix(6).lowercased()
+        let target = baseDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970))-\(suffix).json")
         try doc.save(to: target)
         return target
     }
@@ -413,8 +465,39 @@ public struct EventAndSessionStore: Sendable {
     }
 
     public func deleteTemplate(url: URL) throws {
+        guard !Self.isSymbolicLink(at: url), url.pathExtension.lowercased() == "json" else {
+            throw NSError(domain: "InfiBooth.TemplateStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete an invalid template path."])
+        }
+        let parentPath = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let sharedRoot = paths.templatesDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let eventsRoot = paths.eventsDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let inShared = parentPath == sharedRoot
+        let inEventTemplates = parentPath.hasPrefix(eventsRoot + "/") && url.deletingLastPathComponent().lastPathComponent == "templates"
+        guard inShared || inEventTemplates else {
+            throw NSError(domain: "InfiBooth.TemplateStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a template outside the templates archive."])
+        }
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Removes orphaned `.staging-*` directories left behind by a crash or power loss during session commit.
+    public func cleanupInterruptedStaging(eventID: String? = nil) {
+        let fm = FileManager.default
+        let targetEvents: [String]
+        if let eventID {
+            targetEvents = Self.isValidSinglePathComponent(eventID) ? [eventID] : []
+        } else {
+            targetEvents = listEvents().map(\.id)
+        }
+        for evID in targetEvents {
+            let sessionsDir = paths.eventsDir
+                .appendingPathComponent(evID, isDirectory: true)
+                .appendingPathComponent("sessions", isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else { continue }
+            for item in items where item.lastPathComponent.hasPrefix(".staging-") {
+                try? fm.removeItem(at: item)
+            }
         }
     }
 
@@ -479,8 +562,8 @@ public struct EventAndSessionStore: Sendable {
         return Array(summaries.sorted { $0.createdAt > $1.createdAt }.prefix(limit))
     }
 
-    /// Saves a completed capture session (originals + rendered collage + optional animated GIF) atomically.
-    /// Pass `existingSessionID` when retaking a single slot so the existing session is updated in place.
+    /// Saves a completed capture session atomically by staging all files + `session.json` into a hidden sibling
+    /// directory and swapping it into `sessions/<sid>/` so Watchlist scans and crashes never observe partial revisions.
     public func saveCompletedSession(
         event: EventRecord,
         captureImages: [Data],
@@ -491,23 +574,34 @@ public struct EventAndSessionStore: Sendable {
         shareURL: String? = nil,
         existingSessionID: String? = nil
     ) throws -> SessionSummary {
+        guard Self.isValidSinglePathComponent(event.id) else {
+            throw NSError(domain: "InfiBooth.SessionStore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid event ID."])
+        }
         let sanitizedExisting: String? = existingSessionID.flatMap { raw in
             let cleaned = raw
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "/", with: "")
                 .replacingOccurrences(of: "..", with: "")
-            return cleaned.isEmpty ? nil : cleaned
+            return Self.isValidSinglePathComponent(cleaned) ? cleaned : nil
         }
         let sid = sanitizedExisting ?? String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
-        let sessionDir = paths.eventsDir
+        let sessionsRoot = paths.eventsDir
             .appendingPathComponent(event.id, isDirectory: true)
             .appendingPathComponent("sessions", isDirectory: true)
-            .appendingPathComponent(sid, isDirectory: true)
-        let originalsDir = sessionDir.appendingPathComponent("originals", isDirectory: true)
-        let outputsDir = sessionDir.appendingPathComponent("outputs", isDirectory: true)
+        let sessionDir = sessionsRoot.appendingPathComponent(sid, isDirectory: true)
+        let stagingDir = sessionsRoot.appendingPathComponent(".staging-\(sid)-\(UUID().uuidString.prefix(8).lowercased())", isDirectory: true)
+        let originalsDir = stagingDir.appendingPathComponent("originals", isDirectory: true)
+        let outputsDir = stagingDir.appendingPathComponent("outputs", isDirectory: true)
         let fm = FileManager.default
         try fm.createDirectory(at: originalsDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: outputsDir, withIntermediateDirectories: true)
+
+        var committed = false
+        defer {
+            if !committed {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
 
         var captureNames: [String] = []
         for (idx, imgData) in captureImages.enumerated() {
@@ -515,47 +609,31 @@ public struct EventAndSessionStore: Sendable {
             try imgData.write(to: originalsDir.appendingPathComponent(name), options: .atomic)
             captureNames.append("originals/\(name)")
         }
-        let collageURL = outputsDir.appendingPathComponent("collage.jpg")
-        try collageJPEG.write(to: collageURL, options: .atomic)
-        var previewURL = collageURL
+        try collageJPEG.write(to: outputsDir.appendingPathComponent("collage.jpg"), options: .atomic)
+        var hasSmallPreview = false
         if let smallJPEG = CollageRenderer.thumbnailJPEGData(from: collageJPEG, maxPixelSize: 360) {
-            let smallURL = outputsDir.appendingPathComponent("collage_small.jpg")
-            if (try? smallJPEG.write(to: smallURL, options: .atomic)) != nil {
-                previewURL = smallURL
+            if (try? smallJPEG.write(to: outputsDir.appendingPathComponent("collage_small.jpg"), options: .atomic)) != nil {
+                hasSmallPreview = true
             }
         }
         var outputs: [[String: String]] = [["path": "outputs/collage.jpg", "kind": "collage"]]
-        let targetGIF = outputsDir.appendingPathComponent("animated.gif")
-        var gifURL: URL?
+        var hasGIF = false
         if let gifData = animatedGIF, !gifData.isEmpty {
-            if (try? gifData.write(to: targetGIF, options: .atomic)) != nil {
-                gifURL = targetGIF
-                outputs.append(["path": "outputs/animated.gif", "kind": "gif"])
-            }
-        } else if fm.fileExists(atPath: targetGIF.path) {
-            try? fm.removeItem(at: targetGIF)
+            try gifData.write(to: outputsDir.appendingPathComponent("animated.gif"), options: .atomic)
+            hasGIF = true
+            outputs.append(["path": "outputs/animated.gif", "kind": "gif"])
         }
-
-        let targetStrip = outputsDir.appendingPathComponent("live_strip.mp4")
-        var liveStripURL: URL?
+        var hasLiveStrip = false
         if let stripData = liveStripMP4, !stripData.isEmpty {
-            if (try? stripData.write(to: targetStrip, options: .atomic)) != nil {
-                liveStripURL = targetStrip
-                outputs.append(["path": "outputs/live_strip.mp4", "kind": "live_strip"])
-            }
-        } else if fm.fileExists(atPath: targetStrip.path) {
-            try? fm.removeItem(at: targetStrip)
+            try stripData.write(to: outputsDir.appendingPathComponent("live_strip.mp4"), options: .atomic)
+            hasLiveStrip = true
+            outputs.append(["path": "outputs/live_strip.mp4", "kind": "live_strip"])
         }
-
-        let targetReel = outputsDir.appendingPathComponent("live_reel.mp4")
-        var liveReelURL: URL?
+        var hasLiveReel = false
         if let reelData = liveReelMP4, !reelData.isEmpty {
-            if (try? reelData.write(to: targetReel, options: .atomic)) != nil {
-                liveReelURL = targetReel
-                outputs.append(["path": "outputs/live_reel.mp4", "kind": "live_reel"])
-            }
-        } else if fm.fileExists(atPath: targetReel.path) {
-            try? fm.removeItem(at: targetReel)
+            try reelData.write(to: outputsDir.appendingPathComponent("live_reel.mp4"), options: .atomic)
+            hasLiveReel = true
+            outputs.append(["path": "outputs/live_reel.mp4", "kind": "live_reel"])
         }
 
         let hasMotion = MotionPhotoPacker.hasMotionPhotoHeader(in: collageJPEG)
@@ -573,7 +651,24 @@ public struct EventAndSessionStore: Sendable {
         ]
         if let url = shareURL { record["share_url"] = url }
         let jsonData = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
-        try jsonData.write(to: sessionDir.appendingPathComponent("session.json"), options: .atomic)
+        try jsonData.write(to: stagingDir.appendingPathComponent("session.json"), options: .atomic)
+
+        if fm.fileExists(atPath: sessionDir.path) {
+            guard !Self.isSymbolicLink(at: sessionDir) else {
+                throw NSError(domain: "InfiBooth.SessionStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to overwrite a symlinked session directory."])
+            }
+            _ = try fm.replaceItemAt(sessionDir, withItemAt: stagingDir)
+        } else {
+            try fm.moveItem(at: stagingDir, to: sessionDir)
+        }
+        committed = true
+
+        let finalOutputs = sessionDir.appendingPathComponent("outputs", isDirectory: true)
+        let collageURL = finalOutputs.appendingPathComponent("collage.jpg")
+        let previewURL = hasSmallPreview ? finalOutputs.appendingPathComponent("collage_small.jpg") : collageURL
+        let gifURL = hasGIF ? finalOutputs.appendingPathComponent("animated.gif") : nil
+        let liveStripURL = hasLiveStrip ? finalOutputs.appendingPathComponent("live_strip.mp4") : nil
+        let liveReelURL = hasLiveReel ? finalOutputs.appendingPathComponent("live_reel.mp4") : nil
 
         return SessionSummary(
             id: sid, eventID: event.id, eventName: event.name,
@@ -583,21 +678,31 @@ public struct EventAndSessionStore: Sendable {
         )
     }
 
-    /// Deletes a single session folder safely after verifying it stays inside `eventsDir/.../sessions/`.
+    /// Deletes a single session folder safely after verifying it is not a symlink and lives directly inside `eventsDir/<event>/sessions/`.
     public func deleteSession(_ session: SessionSummary) throws {
         let fm = FileManager.default
+        guard !Self.isSymbolicLink(at: session.directory) else {
+            throw NSError(
+                domain: "InfiBooth.SessionStore",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a symlinked session directory."]
+            )
+        }
         let eventsRoot = paths.eventsDir.resolvingSymlinksInPath().standardizedFileURL.path
-        let targetPath = session.directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let parentDir = session.directory.deletingLastPathComponent()
+        let parentPath = parentDir.resolvingSymlinksInPath().standardizedFileURL.path
         let prefix = eventsRoot.hasSuffix("/") ? eventsRoot : eventsRoot + "/"
-        guard targetPath.hasPrefix(prefix), targetPath.contains("/sessions/") else {
+        guard parentPath.hasPrefix(prefix),
+              parentDir.lastPathComponent == "sessions",
+              Self.isValidSinglePathComponent(session.directory.lastPathComponent) else {
             throw NSError(
                 domain: "InfiBooth.SessionStore",
                 code: 403,
                 userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a path outside the sessions archive."]
             )
         }
-        if fm.fileExists(atPath: targetPath) {
-            try fm.removeItem(atPath: targetPath)
+        if fm.fileExists(atPath: session.directory.path) {
+            try fm.removeItem(at: session.directory)
         }
     }
 
@@ -630,8 +735,8 @@ public struct EventAndSessionStore: Sendable {
         }
         try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
-        // Export oldest-to-newest so client galleries read chronologically from 001 upward.
-        let ordered = listSessions(eventID: eventID, limit: 10_000).sorted { $0.createdAt < $1.createdAt }
+        // M1: Export all committed sessions without an arbitrary cap.
+        let ordered = listSessions(eventID: eventID, limit: Int.max).sorted { $0.createdAt < $1.createdAt }
         var collageCount = 0
         var gifCount = 0
         var videoCount = 0
@@ -712,7 +817,19 @@ public struct StudioPreferencesStore: Sendable {
     public func writeBatch(_ updates: [(section: String, key: String, value: String)]) {
         guard !updates.isEmpty else { return }
         Self.ioQueue.sync {
-            let existing = (try? String(contentsOf: paths.configFile, encoding: .utf8)) ?? ""
+            let fm = FileManager.default
+            var existing = ""
+            if fm.fileExists(atPath: paths.configFile.path) {
+                if let text = try? String(contentsOf: paths.configFile, encoding: .utf8) {
+                    existing = text
+                } else {
+                    // H10: Back up malformed/non-UTF8 config.ini before overwriting with clean preferences.
+                    let backup = paths.configFile
+                        .deletingLastPathComponent()
+                        .appendingPathComponent("config.ini.corrupt-\(Int(Date().timeIntervalSince1970))")
+                    try? fm.copyItem(at: paths.configFile, to: backup)
+                }
+            }
             var lines = existing.isEmpty ? [] : existing.components(separatedBy: .newlines)
 
             for update in updates {
