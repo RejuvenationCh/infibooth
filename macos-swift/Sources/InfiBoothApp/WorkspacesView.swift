@@ -459,6 +459,26 @@ struct CaptureWorkspaceView: View {
                                 .foregroundStyle(.white.opacity(0.75))
                         }
                     }
+                } else if state.isWaitingForShutter {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                            Text("Hold still · Capturing…")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .adaptiveGlassCapsule(
+                            interactive: false,
+                            clearOverMedia: true,
+                            fallbackColor: Color.black.opacity(0.76)
+                        )
+                        .padding(.bottom, 22)
+                    }
                 }
 
                 if state.isShutterFlashVisible {

@@ -425,6 +425,8 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 64)
     @ObservationIgnored private var latestFrame: NSImage?
 
+    @ObservationIgnored private var libGPhotoConfig: GPhotoLibraryConfig?
+    @ObservationIgnored private var libGPhotoSession: LibGPhotoSession?
     @ObservationIgnored private var gphotoRuntime: GPhotoRuntime?
     @ObservationIgnored private var gphotoMovieStream: GPhotoMovieStreamSession?
     @ObservationIgnored private var gphotoPreferMovieStream: Bool = true
@@ -569,15 +571,39 @@ public final class CameraEngine: NSObject {
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
-                let (runtime, detected) = await Self.runOnProcessQueue {
+                let result: (libConfig: GPhotoLibraryConfig?, session: LibGPhotoSession?, runtime: GPhotoRuntime?, model: String?) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
+                    // Prefer persistent in-process libgphoto2 (~26 FPS live view, ~1.3s shutter, zero USB re-init lag).
+                    let libCfg = LibGPhotoSession.resolveLibrary()
+                    if let libCfg {
+                        let session = LibGPhotoSession()
+                        if let model = session.open(config: libCfg) {
+                            return (libCfg, session, Self.resolveGPhotoRuntime(), model)
+                        }
+                        session.close()
+                    }
                     let resolved = Self.resolveGPhotoRuntime()
                     let model = resolved.flatMap { Self.detectTetheredCameraCLI(runtime: $0) }
-                    return (resolved, model)
+                    return (libCfg, nil, resolved, model)
                 }
-                guard let self, self.connectGeneration == gen else { return }
+                guard let self, self.connectGeneration == gen else {
+                    if let staleSession = result.session {
+                        Self.processQueue.async { staleSession.close() }
+                    }
+                    return
+                }
 
-                if let runtime, let detected {
+                self.libGPhotoConfig = result.libConfig
+                if let session = result.session, let detected = result.model {
+                    self.libGPhotoSession = session
+                    self.gphotoRuntime = result.runtime
+                    self.status = CameraStatusSnapshot(
+                        available: true, connecting: false, model: detected,
+                        backend: backend,
+                        message: "USB DSLR connected via persistent libgphoto2."
+                    )
+                    self.startLibGPhotoPreviewLoop(session: session, generation: gen)
+                } else if let runtime = result.runtime, let detected = result.model {
                     self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
@@ -585,7 +611,7 @@ public final class CameraEngine: NSObject {
                         message: "USB DSLR connected via gPhoto2."
                     )
                     self.startGPhotoPreviewLoop(runtime: runtime, generation: gen)
-                } else if runtime == nil {
+                } else if result.libConfig == nil && result.runtime == nil {
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
                         backend: backend,
@@ -597,9 +623,7 @@ public final class CameraEngine: NSObject {
                         backend: backend,
                         message: "No tethered DSLR/mirrorless camera detected over USB. Watching for camera connection, or choose Webcam / Capture Card."
                     )
-                    if let runtime {
-                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: gen)
-                    }
+                    self.startGPhotoReconnectLoop(libConfig: result.libConfig, runtime: result.runtime, backend: backend, generation: gen)
                 }
             }
         }
@@ -614,6 +638,13 @@ public final class CameraEngine: NSObject {
         gphotoPreviewTask = nil
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
+        if let activeLibSession = libGPhotoSession {
+            libGPhotoSession = nil
+            Self.processQueue.async {
+                activeLibSession.close()
+            }
+        }
+        libGPhotoConfig = nil
         if let activeStream = gphotoMovieStream {
             gphotoMovieStream = nil
             Self.processQueue.async {
@@ -681,6 +712,71 @@ public final class CameraEngine: NSObject {
             return bakeFilter ? captureStillJPEG(bakeFilter: true) : nil
         }
         // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
+        if let session = libGPhotoSession {
+            let gen = connectGeneration
+            stillCaptureGeneration &+= 1
+            let capGen = stillCaptureGeneration
+            isCapturingStill = true
+
+            let cfg = previewGate.renderConfig()
+            let effectiveBeauty = bakeFilter && cfg.beautyEnabled
+            let effectiveFilter: PhotoFilterPreset = bakeFilter ? cfg.filter : .none
+            let captured: (data: Data?, previewCG: CGImage?, sensorSize: CGSize, errorCode: Int32) = await Self.runOnProcessQueue {
+                let res = session.captureStillJPEG()
+                guard let rawData = res.data else {
+                    return (nil, nil, .zero, res.errorCode)
+                }
+                let processed = PhotoProcessor.processJPEGData(
+                    rawData,
+                    mirror: cfg.mirror,
+                    beautyEnabled: effectiveBeauty,
+                    beautyStrength: cfg.beautyStrength,
+                    filter: effectiveFilter,
+                    filterStrength: cfg.filterStrength,
+                    quality: 0.94
+                )
+                let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
+                let basePreview = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
+                let previewCG = basePreview.map {
+                    bakeFilter ? $0 : PhotoProcessor.process(
+                        cgImage: $0,
+                        mirror: false,
+                        beautyEnabled: cfg.beautyEnabled,
+                        beautyStrength: cfg.beautyStrength,
+                        filter: cfg.filter,
+                        filterStrength: cfg.filterStrength
+                    )
+                }
+                let sensorSize = CGSize(
+                    width: dims.width > 0 ? dims.width : (previewCG?.width ?? 0),
+                    height: dims.height > 0 ? dims.height : (previewCG?.height ?? 0)
+                )
+                return (processed, previewCG, sensorSize, 0)
+            }
+
+            if stillCaptureGeneration == capGen {
+                isCapturingStill = false
+            }
+            guard connectGeneration == gen else { return captured.data }
+            if let data = captured.data {
+                if let cg = captured.previewCG {
+                    let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    latestFrame = img
+                    previewImage = img
+                }
+                if captured.sensorSize.width > 0 && captured.sensorSize.height > 0 {
+                    detectedSensorSize = captured.sensorSize
+                }
+                return data
+            }
+            if LibGPhotoSession.isDisconnectError(captured.errorCode) {
+                let resetRuntime = gphotoRuntime
+                let wasTimeout = (captured.errorCode == -10)
+                transitionToGPhotoReconnect(generation: gen, resetUSB: wasTimeout ? resetRuntime : nil)
+            }
+            return nil
+        }
+
         guard let runtime = gphotoRuntime else {
             return nil
         }
@@ -782,7 +878,107 @@ public final class CameraEngine: NSObject {
         }
     }
 
-    // MARK: - gPhoto2 High-FPS USB-C Movie Stream, Fallback Preview & Auto-Reconnect
+    // MARK: - Persistent In-Process libgphoto2 Live View Loop (Zero-Lag Shutter Handoff)
+    private func startLibGPhotoPreviewLoop(session: LibGPhotoSession, generation: Int) {
+        gphotoReconnectTask?.cancel()
+        gphotoReconnectTask = nil
+        gphotoPreviewTask?.cancel()
+        gphotoPreviewTask = Task { [weak self] in
+            var consecutiveFailures = 0
+            while !Task.isCancelled {
+                guard let self, self.connectGeneration == generation else { break }
+                if self.isCapturingStill || self.isPreviewPaused {
+                    try? await Task.sleep(nanoseconds: 45_000_000)
+                    continue
+                }
+                let gate = self.previewGate
+                let ring = self.liveRingBuffer
+                let step: (data: Data?, errorCode: Int32) = await Self.runOnProcessQueue {
+                    session.capturePreviewJPEG()
+                }
+                if Task.isCancelled || self.connectGeneration != generation { break }
+
+                if let jpegData = step.data {
+                    consecutiveFailures = 0
+                    if gate.isLiveMotionEnabled() {
+                        ring.append(frame: .jpeg(jpegData))
+                    }
+                    if gate.tryBeginStreamDecode(minInterval: 1.0 / 24.0) {
+                        let deliverPreview: @MainActor @Sendable (CGImage) -> Void = { [weak self] processed in
+                            guard let self,
+                                  self.connectGeneration == generation,
+                                  !self.isCapturingStill,
+                                  !self.isPreviewPaused else { return }
+                            let size = NSSize(width: processed.width, height: processed.height)
+                            let img = NSImage(cgImage: processed, size: size)
+                            self.latestFrame = img
+                            self.previewImage = img
+                            if self.detectedSensorSize == nil {
+                                self.detectedSensorSize = size
+                            }
+                        }
+                        Self.streamDecodeQueue.async {
+                            defer { gate.endStreamDecode() }
+                            guard let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600) else { return }
+                            gate.setLatestRawCG(rawCG)
+                            let cfg = gate.renderConfig()
+                            let processed = PhotoProcessor.process(
+                                cgImage: rawCG,
+                                mirror: cfg.mirror,
+                                beautyEnabled: cfg.beautyEnabled,
+                                beautyStrength: cfg.beautyStrength,
+                                filter: cfg.filter,
+                                filterStrength: cfg.filterStrength
+                            )
+                            Task { @MainActor in
+                                deliverPreview(processed)
+                            }
+                        }
+                    }
+                } else {
+                    if self.isCapturingStill || self.isPreviewPaused { continue }
+                    consecutiveFailures += 1
+                    let fatalDisconnect = LibGPhotoSession.isDisconnectError(step.errorCode)
+                    if fatalDisconnect || Self.shouldTransitionToReconnect(consecutiveFailures: consecutiveFailures, threshold: 6) {
+                        self.transitionToGPhotoReconnect(generation: generation)
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+            }
+        }
+    }
+
+    private func transitionToGPhotoReconnect(generation: Int, resetUSB: GPhotoRuntime? = nil) {
+        guard connectGeneration == generation, !isCapturingStill else { return }
+        let backend = status.backend
+        let libCfg = libGPhotoConfig
+        let cliRuntime = gphotoRuntime
+        if let active = libGPhotoSession {
+            libGPhotoSession = nil
+            Self.processQueue.async {
+                active.close()
+                if let resetUSB {
+                    Self.resetGPhotoUSB(runtime: resetUSB)
+                }
+            }
+        }
+        gphotoPreviewTask?.cancel()
+        gphotoPreviewTask = nil
+        gphotoRuntime = nil
+        gphotoPreferMovieStream = true
+        latestFrame = nil
+        previewImage = nil
+        detectedSensorSize = nil
+        status = CameraStatusSnapshot(
+            available: false, connecting: true, model: "",
+            backend: backend,
+            message: "USB camera disconnected or asleep. Reconnecting automatically..."
+        )
+        startGPhotoReconnectLoop(libConfig: libCfg, runtime: cliRuntime, backend: backend, generation: generation)
+    }
+
+    // MARK: - gPhoto2 CLI Fallback Movie Stream, Preview & Auto-Reconnect
     private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int) {
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
@@ -899,7 +1095,7 @@ public final class CameraEngine: NSObject {
                             backend: backend,
                             message: "USB camera disconnected or asleep. Reconnecting automatically..."
                         )
-                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: generation)
+                        self.startGPhotoReconnectLoop(libConfig: self.libGPhotoConfig, runtime: runtime, backend: backend, generation: generation)
                         break
                     }
                     continue
@@ -951,7 +1147,7 @@ public final class CameraEngine: NSObject {
                             backend: backend,
                             message: "USB camera disconnected or asleep. Reconnecting automatically..."
                         )
-                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: generation)
+                        self.startGPhotoReconnectLoop(libConfig: self.libGPhotoConfig, runtime: runtime, backend: backend, generation: generation)
                         break
                     }
                     try? await Task.sleep(nanoseconds: 250_000_000)
@@ -961,7 +1157,12 @@ public final class CameraEngine: NSObject {
         }
     }
 
-    private func startGPhotoReconnectLoop(runtime: GPhotoRuntime, backend: CameraBackendMode, generation: Int) {
+    private func startGPhotoReconnectLoop(
+        libConfig: GPhotoLibraryConfig?,
+        runtime: GPhotoRuntime?,
+        backend: CameraBackendMode,
+        generation: Int
+    ) {
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -970,12 +1171,37 @@ public final class CameraEngine: NSObject {
                       self.connectGeneration == generation,
                       self.status.backend == backend else { break }
                 if self.isCapturingStill { continue }
-                let detected: String? = await Self.runOnProcessQueue {
+                let attempt: (session: LibGPhotoSession?, model: String?) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
-                    return Self.detectTetheredCameraCLI(runtime: runtime)
+                    if let libConfig {
+                        let session = LibGPhotoSession()
+                        if let model = session.open(config: libConfig) {
+                            return (session, model)
+                        }
+                        session.close()
+                    }
+                    if let runtime, let model = Self.detectTetheredCameraCLI(runtime: runtime) {
+                        return (nil, model)
+                    }
+                    return (nil, nil)
                 }
-                guard !Task.isCancelled, self.connectGeneration == generation else { break }
-                if let detected {
+                guard !Task.isCancelled, self.connectGeneration == generation else {
+                    if let stale = attempt.session {
+                        Self.processQueue.async { stale.close() }
+                    }
+                    break
+                }
+                if let session = attempt.session, let detected = attempt.model {
+                    self.libGPhotoSession = session
+                    self.gphotoRuntime = runtime
+                    self.status = CameraStatusSnapshot(
+                        available: true, connecting: false, model: detected,
+                        backend: backend,
+                        message: "USB DSLR connected via persistent libgphoto2."
+                    )
+                    self.startLibGPhotoPreviewLoop(session: session, generation: generation)
+                    break
+                } else if let runtime, let detected = attempt.model {
                     self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,

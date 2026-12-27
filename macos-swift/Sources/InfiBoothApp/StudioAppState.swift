@@ -379,6 +379,7 @@ public final class StudioAppState {
     public var selectedRetakeSlotIndex: Int?
     public var currentSessionID: String?
     public var countdownValue: Int?
+    public var isWaitingForShutter: Bool = false
     public var isShutterFlashVisible: Bool = false
     public var isCapturingSequence: Bool = false
     public var captureModeAutomatic: Bool = true
@@ -1873,6 +1874,7 @@ public final class StudioAppState {
         isShutterFlashVisible = false
         camera.setLiveMotionCaptureEnabled(false)
         countdownValue = nil
+        isWaitingForShutter = false
         isCapturingSequence = false
         let shouldReturnToSheet = returnToReviewSheetAfterRetake && isReviewingPendingSession
         returnToReviewSheetAfterRetake = false
@@ -1950,6 +1952,7 @@ public final class StudioAppState {
             defer {
                 if self.captureSequenceGeneration == seqGen {
                     self.countdownValue = nil
+                    self.isWaitingForShutter = false
                     self.isCapturingSequence = false
                     self.camera.setLiveMotionCaptureEnabled(false)
                 }
@@ -1993,13 +1996,18 @@ public final class StudioAppState {
                 }
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                 self.countdownValue = nil
-                self.triggerShutterFeedback()
+                self.isWaitingForShutter = true
                 let shotLiveClip = wantsLiveVideo ? self.camera.snapshotLiveBurst(windowSeconds: 2.0) : []
 
                 var didCaptureShot = false
                 // Non-destructive when review is enabled: keep clean mirrored color so guests can toggle beauty & filters freely.
-                if let jpeg = await self.camera.captureStillJPEGAsync(bakeFilter: !useReview) {
+                let capturedJPEG = await self.camera.captureStillJPEGAsync(bakeFilter: !useReview)
+                if self.captureSequenceGeneration == seqGen {
+                    self.isWaitingForShutter = false
+                }
+                if let jpeg = capturedJPEG {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
+                    self.triggerShutterFeedback()
                     let slotBeauty = (take < self.capturedPhotoBeauties.count) ? self.capturedPhotoBeauties[take] : defaultBeauty
                     let decoded: (CGImage?, [PhotoFilterPreset: CGImage]) = await Task.detached(priority: .userInitiated) {
                         let thumb = PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)

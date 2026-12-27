@@ -1451,6 +1451,48 @@ final class InfiBoothCoreTests: XCTestCase {
         }
     }
 
+    func testLibGPhotoLibraryResolutionAndSummaryParsing() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-libgp-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+
+        let bundledLib = tmp.appendingPathComponent("gphoto2/lib/libgphoto2.6.dylib")
+        let camlibs = tmp.appendingPathComponent("gphoto2/camlibs", isDirectory: true)
+        let iolibs = tmp.appendingPathComponent("gphoto2/iolibs", isDirectory: true)
+        try fm.createDirectory(at: bundledLib.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: camlibs, withIntermediateDirectories: true)
+        try fm.createDirectory(at: iolibs, withIntermediateDirectories: true)
+        try Data([0]).write(to: bundledLib)
+
+        let resolved = try XCTUnwrap(LibGPhotoSession.resolveLibrary(bundleResourceURL: tmp, systemCandidates: []))
+        XCTAssertEqual(resolved.libraryPath, bundledLib.path)
+        XCTAssertEqual(resolved.camlibsPath, camlibs.path)
+        XCTAssertEqual(resolved.iolibsPath, iolibs.path)
+
+        XCTAssertNil(LibGPhotoSession.resolveLibrary(bundleResourceURL: tmp.appendingPathComponent("missing"), systemCandidates: []))
+
+        let sonySummary = """
+        Camera summary:
+        Manufacturer: Sony Corporation
+          Model: ILCE-7C
+          Version: 2.00
+        """
+        XCTAssertEqual(LibGPhotoSession.parseSummaryModel(sonySummary), "Sony ILCE-7C")
+
+        let canonSummary = """
+        Camera summary:
+        Manufacturer: Canon Inc.
+          Model: Canon EOS R6
+        """
+        XCTAssertEqual(LibGPhotoSession.parseSummaryModel(canonSummary), "Canon EOS R6")
+
+        XCTAssertTrue(LibGPhotoSession.isDisconnectError(-10))
+        XCTAssertTrue(LibGPhotoSession.isDisconnectError(-52))
+        XCTAssertTrue(LibGPhotoSession.isDisconnectError(-53))
+        XCTAssertFalse(LibGPhotoSession.isDisconnectError(-1))
+        XCTAssertFalse(LibGPhotoSession.isDisconnectError(0))
+    }
+
     func testShutterFailureHintAndRecoveryGuidance() {
         let gphotoHint = CameraEngine.shutterFailureHint(for: .gphoto2)
         XCTAssertTrue(gphotoHint.contains("PC Remote"))
@@ -1507,7 +1549,7 @@ final class InfiBoothCoreTests: XCTestCase {
         let burst1 = engine.snapshotLiveBurst(windowSeconds: 2.2)
         XCTAssertGreaterThanOrEqual(burst1.count, 10, "Expected high-FPS USB live burst frames, got \(burst1.count)")
 
-        // Shot 1: SIGINT stream -> full-res shutter download -> automatic live stream resume
+        // Shot 1: persistent libgphoto2 shutter (sub-5s including full 24MP JPEG download)
         let t1 = CFAbsoluteTimeGetCurrent()
         let rawShot1 = await engine.captureStillJPEGAsync(bakeFilter: false)
         let shot1 = try XCTUnwrap(rawShot1, "Shot 1 failed")
@@ -1515,18 +1557,19 @@ final class InfiBoothCoreTests: XCTestCase {
         let dims1 = PhotoProcessor.orientedPixelDimensions(of: shot1)
         XCTAssertGreaterThanOrEqual(dims1.width, 1600)
         XCTAssertGreaterThanOrEqual(dims1.height, 1000)
+        XCTAssertLessThan(d1, 5.0, "Persistent libgphoto2 Shot 1 should complete under 5s, took \(d1)s")
 
-        // Wait for live stream resume (matching real between-shot + countdown window) and capture burst 2
+        // Wait past Sony's ~1.3s post-shot SD flush, then record a 2.0s steady live burst (matching real countdown)
         engine.clearLiveBurst()
-        let resumeDeadline = CFAbsoluteTimeGetCurrent() + 4.5
-        while engine.snapshotLiveBurst(windowSeconds: 2.2).isEmpty && CFAbsoluteTimeGetCurrent() < resumeDeadline {
+        let resumeDeadline = CFAbsoluteTimeGetCurrent() + 5.0
+        while engine.snapshotLiveBurst(windowSeconds: 2.2).count < 3 && CFAbsoluteTimeGetCurrent() < resumeDeadline {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        try await Task.sleep(nanoseconds: 1_800_000_000)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
         let burst2 = engine.snapshotLiveBurst(windowSeconds: 2.2)
         XCTAssertGreaterThanOrEqual(burst2.count, 10, "Expected live stream to resume after Shot 1, got \(burst2.count) frames")
 
-        // Shot 2
+        // Shot 2: persistent libgphoto2 shutter (sub-3.5s)
         let t2 = CFAbsoluteTimeGetCurrent()
         let rawShot2 = await engine.captureStillJPEGAsync(bakeFilter: false)
         let shot2 = try XCTUnwrap(rawShot2, "Shot 2 failed")
@@ -1534,6 +1577,7 @@ final class InfiBoothCoreTests: XCTestCase {
         let dims2 = PhotoProcessor.orientedPixelDimensions(of: shot2)
         XCTAssertGreaterThanOrEqual(dims2.width, 1600)
         XCTAssertGreaterThanOrEqual(dims2.height, 1000)
+        XCTAssertLessThan(d2, 3.5, "Persistent libgphoto2 Shot 2 should complete under 3.5s, took \(d2)s")
 
         engine.stop()
 
