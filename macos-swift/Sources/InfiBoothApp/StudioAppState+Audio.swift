@@ -46,7 +46,14 @@ extension StudioAppState {
             customSkippedAudioPath = imported.path
             skippedSoundEnabled = true
         }
+        audioPlayer.preload(cue: cue, customPath: imported.path)
         statusMessage = "Loaded custom \(cue.title.lowercased()) audio"
+    }
+
+    func preloadConfiguredCustomAudio() {
+        for cue in StudioAudioCue.allCases {
+            audioPlayer.preload(cue: cue, customPath: customAudioPath(for: cue))
+        }
     }
 
     public func clearCustomAudio(for cue: StudioAudioCue) {

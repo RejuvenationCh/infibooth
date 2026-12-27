@@ -213,7 +213,7 @@ extension FrameEditorView {
             gridEnabled.toggle()
             toolTrigger += 1
         }
-        glassToolButton("viewfinder", label: "Center & Print-Safe Guides (⌘;)", active: guidesEnabled, p: p) {
+        glassToolButton("viewfinder", label: "Center & Safe-Margin Guides (⌘;)", active: guidesEnabled, p: p) {
             guidesEnabled.toggle()
             toolTrigger += 1
         }

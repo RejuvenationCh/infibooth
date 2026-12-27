@@ -852,4 +852,23 @@ final class PhotoAndVideoTests: XCTestCase {
         MotionPhotoPacker.cleanupPreviewTempFiles()
         XCTAssertFalse(fm.fileExists(atPath: urlB.path))
     }
+
+    @MainActor
+    func testAudioPlayerPreloadAndSharedCIContextRender() throws {
+        let solid = CIImage(color: CIColor(red: 0.2, green: 0.6, blue: 0.8)).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 32))
+        let cg = try XCTUnwrap(PhotoProcessor.makeCGImage(from: solid))
+        XCTAssertEqual(cg.width, 48)
+        XCTAssertEqual(cg.height, 32)
+
+        let player = StudioAudioPlayer()
+        // Empty and missing paths must safely no-op without retaining stale state.
+        XCTAssertFalse(player.preload(cue: .countdown, customPath: ""))
+        XCTAssertFalse(player.preload(cue: .shutter, customPath: "/nonexistent/cue.wav"))
+
+        // Real built-in macOS system audio file should preload cleanly.
+        let systemShutter = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Shutter.aif"
+        if FileManager.default.fileExists(atPath: systemShutter) {
+            XCTAssertTrue(player.preload(cue: .shutter, customPath: systemShutter))
+        }
+    }
 }

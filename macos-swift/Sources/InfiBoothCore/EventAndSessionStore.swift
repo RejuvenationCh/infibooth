@@ -190,8 +190,8 @@ public struct EventRecord: Codable, Equatable, Identifiable, Sendable {
         schemaVersion: Int = 1,
         id: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
         name: String,
-        createdAt: String = ISO8601DateFormatter().string(from: Date()),
-        updatedAt: String = ISO8601DateFormatter().string(from: Date()),
+        createdAt: String = Date().ISO8601Format(),
+        updatedAt: String = Date().ISO8601Format(),
         settings: EventSettings = EventSettings(),
         branding: EventBranding = EventBranding()
     ) {
@@ -286,7 +286,7 @@ public struct EventAndSessionStore: Sendable {
     public func saveEvent(_ event: EventRecord) throws {
         try Self.eventIOQueue.sync {
             var updated = event
-            updated.updatedAt = ISO8601DateFormatter().string(from: Date())
+            updated.updatedAt = Date().ISO8601Format()
             let dir = paths.eventsDir.appendingPathComponent(updated.id, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -301,7 +301,7 @@ public struct EventAndSessionStore: Sendable {
         var copy = event
         copy.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         copy.name = "\(event.name) Copy"
-        let now = ISO8601DateFormatter().string(from: Date())
+        let now = Date().ISO8601Format()
         copy.createdAt = now
         copy.updatedAt = now
         try saveEvent(copy)
@@ -559,7 +559,7 @@ public struct EventAndSessionStore: Sendable {
         }
 
         let hasMotion = MotionPhotoPacker.hasMotionPhotoHeader(in: collageJPEG)
-        let now = ISO8601DateFormatter().string(from: Date())
+        let now = Date().ISO8601Format()
         var record: [String: Any] = [
             "schema_version": 1,
             "id": sid,

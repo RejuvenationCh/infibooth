@@ -8,7 +8,7 @@
 - Implements persistent in-process `libgphoto2` USB DSLR live preview (~25 FPS) and fast full-resolution shutter capture (~1.4s verified on physical Sony A7C 24 MP stills), automatic macOS `PTPCamera` lock release, USB auto-reconnect, and explicit `AVFoundation` webcam / capture card mode without silent fallback.
 - Adds offline Vision + CoreImage face-aware Beauty Filter (`Photo -> Beauty -> Color`) with per-event operator strength sliders, 6 color filters with visual swatches, Visitor Review Sheet, Google Motion Photo `.jpg` (`MVIMG_`) packing and inline `LIVE` playback, animated GIF export, and customizable audio cues.
 - Adds multi-account Google Drive OAuth (`drive.file`), 1-click `Create Event Folder`, interactive folder browser, configurable Drive folder layouts, Watchlist auto-uploader, live printable Guest QR station, and `PRIVACY.md`.
-- Verified with `swift test -Xswiftc -warnings-as-errors` (32/32 unit tests passing, 0 warnings), live Sony A7C E2E hardware test (`INFIBOOTH_HARDWARE_TEST=1`), `plutil -lint`, and strict `codesign --verify`. Local builds remain ad-hoc signed; Developer ID signing and notarization remain pending external credentials.
+- Verified with `swift test -Xswiftc -warnings-as-errors` (34/34 unit tests passing, 0 warnings), live Sony A7C E2E hardware test (`INFIBOOTH_HARDWARE_TEST=1`), `plutil -lint`, and strict `codesign --verify`. Local builds remain ad-hoc signed; Developer ID signing and notarization remain pending external credentials.
 
 ## 2.2.0: Studio Stone UI overhaul, customizable dockable workspace & Google Drive
 

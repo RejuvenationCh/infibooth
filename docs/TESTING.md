@@ -20,7 +20,7 @@ bash setup.sh --no-open
 
 ## Unit Test Coverage (`macos-swift/Tests/InfiBoothCoreTests/`)
 
-The suite covers 32 unit tests across `InfiBoothCore` (plus 1 opt-in live hardware E2E test skipped by default):
+The suite covers 34 unit tests across `InfiBoothCore` (plus 1 opt-in live hardware E2E test skipped by default):
 
 - **Theme & Accessibility:** WCAG AA contrast across all 4 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`) and custom hex accent overrides.
 - **Frame Editor & Layout Engine:** Layer CRUD, single- and multi-layer align/distribute, undo/redo transactions, photo presets, aspect lock, crop geometry, PNG cutout auto-detection, and CoreGraphics 300 DPI rendering.

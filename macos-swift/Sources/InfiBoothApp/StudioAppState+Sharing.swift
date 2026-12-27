@@ -59,6 +59,7 @@ extension StudioAppState {
 
     public func signOutGoogleAccount(id: String) {
         _ = try? drive.removeAccount(id: id)
+        driveSubfolderIDCache.removeAll()
         reloadDriveAccounts()
         driveUploadStatus = "Removed Google account."
     }
@@ -117,7 +118,7 @@ extension StudioAppState {
         let makePub = driveMakePublic
         let driveClient = drive
         let rootParentID = fid.isEmpty ? "root" : fid
-        var folderIDCache: [String: String] = ["": rootParentID]
+        let cacheScope = "\(accID ?? "default")|\(rootParentID)|"
 
         for item in pending {
             guard selectedEventID == eventID else { break }
@@ -128,8 +129,8 @@ extension StudioAppState {
                     var builtPath: [String] = []
                     for segment in item.subfolderPath {
                         builtPath.append(segment)
-                        let key = builtPath.joined(separator: "/")
-                        if let cachedID = folderIDCache[key] {
+                        let key = cacheScope + builtPath.joined(separator: "/")
+                        if let cachedID = driveSubfolderIDCache[key] {
                             currentParent = cachedID
                         } else {
                             let created = try await driveClient.ensureSubfolder(
@@ -137,7 +138,7 @@ extension StudioAppState {
                                 inParentID: currentParent,
                                 accountID: accID
                             )
-                            folderIDCache[key] = created.id
+                            driveSubfolderIDCache[key] = created.id
                             currentParent = created.id
                         }
                     }

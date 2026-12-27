@@ -298,7 +298,7 @@ struct SettingsWorkspaceView: View {
                 .padding(.vertical, 2)
 
                 Toggle("Enable Smart Snap by default", isOn: $state.defaultSnap)
-                Toggle("Show Center & Print-Safe Guides by default", isOn: $state.defaultGuides)
+                Toggle("Show Center & Safe-Margin Guides by default", isOn: $state.defaultGuides)
                 Toggle("Show Live Magenta Measurements by default", isOn: $state.defaultMeasurements)
             }
         }

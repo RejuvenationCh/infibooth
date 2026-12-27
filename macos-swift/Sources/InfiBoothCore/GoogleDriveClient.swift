@@ -116,12 +116,17 @@ public struct GoogleDriveClient: Sendable {
         return DriveOAuthClientConfig()
     }
 
-    public func saveOAuthClient(_ config: DriveOAuthClientConfig) throws {
+    private func writeSecretData(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: paths.dataRoot, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public func saveOAuthClient(_ config: DriveOAuthClientConfig) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
-        try data.write(to: oauthClientURL, options: .atomic)
+        try writeSecretData(data, to: oauthClientURL)
     }
 
     public func loadAccounts() -> [DriveAccount] {
@@ -132,12 +137,11 @@ public struct GoogleDriveClient: Sendable {
     }
 
     public func saveAccounts(_ accounts: [DriveAccount]) throws {
-        try FileManager.default.createDirectory(at: paths.dataRoot, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(accounts)
-        try data.write(to: accountsURL, options: .atomic)
+        try writeSecretData(data, to: accountsURL)
     }
 
     public func upsertAccount(_ account: DriveAccount) throws -> [DriveAccount] {
@@ -165,7 +169,7 @@ public struct GoogleDriveClient: Sendable {
             throw NSError(
                 domain: "InfiBooth.Drive",
                 code: 400,
-                userInfo: [NSLocalizedDescriptionKey: "Add your Google Cloud OAuth Client ID first in Sharing → OAuth Setup."]
+                userInfo: [NSLocalizedDescriptionKey: "Add your Google Cloud OAuth Client ID first in Sharing -> Configure OAuth Client."]
             )
         }
 

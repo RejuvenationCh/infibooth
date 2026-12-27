@@ -402,6 +402,7 @@ public final class StudioAppState {
     @ObservationIgnored var suppressSelectionReload: Bool = false
     @ObservationIgnored var isHydratingDriveFolder: Bool = false
     @ObservationIgnored var globalDriveFolderFallback: String = ""
+    @ObservationIgnored var driveSubfolderIDCache: [String: String] = [:]
 
     public init(paths: AppPaths = AppPaths()) {
         self.paths = paths
@@ -480,6 +481,7 @@ public final class StudioAppState {
         self.sessionsEventFilterID = self.selectedEventID
         hydrateDriveFolderForSelectedEvent()
         syncFilterWithActiveEvent()
+        preloadConfiguredCustomAudio()
         reloadLibraryAsync()
         camera.connect(backend: cameraBackend)
         restartWatchlistTimer()

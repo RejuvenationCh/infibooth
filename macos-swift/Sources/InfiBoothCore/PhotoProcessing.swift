@@ -80,13 +80,25 @@ public final class BeautyFaceCache: @unchecked Sendable {
     }
 }
 
-/// Pure, thread-safe CoreImage + ImageIO pipeline for WYSIWYG mirror, photo filters, and looping GIF exports.
-public enum PhotoProcessor {
-    // CIContext is documented thread-safe by Apple for concurrent rendering.
-    private static let sharedContext = CIContext(options: [
+// Wraps thread-safe CIContext as Sendable across both macOS 15 and macOS 26+ SDKs with zero warnings.
+private final class SendableCIContext: @unchecked Sendable {
+    let context = CIContext(options: [
         .useSoftwareRenderer: false,
         .cacheIntermediates: false,
     ])
+}
+
+/// Pure, thread-safe CoreImage + ImageIO pipeline for WYSIWYG mirror, photo filters, and looping GIF exports.
+public enum PhotoProcessor {
+    private static let sharedContextBox = SendableCIContext()
+    private static var sharedContext: CIContext { sharedContextBox.context }
+
+    /// Renders a CoreImage graph into a CGImage using the shared GPU-backed CIContext.
+    public static func makeCGImage(from ciImage: CIImage, rect: CGRect? = nil) -> CGImage? {
+        let target = (rect ?? ciImage.extent).integral
+        guard target.width > 0, target.height > 0 else { return nil }
+        return sharedContext.createCGImage(ciImage, from: target)
+    }
 
     private static func exifOrientation(from props: [CFString: Any]?) -> Int {
         guard let props else { return 1 }

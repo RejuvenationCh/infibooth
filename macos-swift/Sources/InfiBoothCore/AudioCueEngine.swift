@@ -118,23 +118,37 @@ public final class StudioAudioPlayer {
 
     public init() {}
 
-    public func play(cue: StudioAudioCue, customPath: String, isFinalTick: Bool = false) {
+    /// Decodes and prepares a custom audio file ahead of time so the first live cue plays without disk latency.
+    @discardableResult
+    public func preload(cue: StudioAudioCue, customPath: String) -> Bool {
         let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) {
-            if loadedPaths[cue] != trimmed || players[cue] == nil {
-                players[cue]?.stop()
-                if let p = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: trimmed)) {
-                    p.prepareToPlay()
-                    players[cue] = p
-                    loadedPaths[cue] = trimmed
-                }
-            }
-            if let player = players[cue] {
-                player.stop()
-                player.currentTime = 0
-                player.play()
-                return
-            }
+        guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else {
+            players[cue]?.stop()
+            players.removeValue(forKey: cue)
+            loadedPaths.removeValue(forKey: cue)
+            return false
+        }
+        if loadedPaths[cue] == trimmed, players[cue] != nil {
+            return true
+        }
+        players[cue]?.stop()
+        guard let p = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: trimmed)) else {
+            players.removeValue(forKey: cue)
+            loadedPaths.removeValue(forKey: cue)
+            return false
+        }
+        p.prepareToPlay()
+        players[cue] = p
+        loadedPaths[cue] = trimmed
+        return true
+    }
+
+    public func play(cue: StudioAudioCue, customPath: String, isFinalTick: Bool = false) {
+        if preload(cue: cue, customPath: customPath), let player = players[cue] {
+            player.stop()
+            player.currentTime = 0
+            player.play()
+            return
         }
 
         // Fallback to native macOS system sound for each cue.

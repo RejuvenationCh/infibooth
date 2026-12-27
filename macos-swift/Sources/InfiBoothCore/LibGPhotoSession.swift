@@ -250,9 +250,12 @@ public final class LibGPhotoSession: @unchecked Sendable {
                 var ptr: UnsafePointer<CChar>?
                 var size: UInt = 0
                 let dataRC = sym.gp_file_get_data_and_size(file, &ptr, &size)
-                let jpegData: Data? = (dataRC == 0 && ptr != nil && size > 1024)
-                    ? Data(bytes: ptr!, count: Int(size))
-                    : nil
+                let jpegData: Data?
+                if dataRC == 0, let ptr, size > 1024 {
+                    jpegData = Data(bytes: ptr, count: Int(size))
+                } else {
+                    jpegData = nil
+                }
 
                 // Clear camera RAM transfer slot cleanly (keeps SD card copy intact under PC+Camera).
                 _ = sym.gp_camera_file_delete(cam, folderPtr, namePtr, ctx)

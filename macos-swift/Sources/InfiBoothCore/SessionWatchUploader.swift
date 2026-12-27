@@ -136,7 +136,7 @@ public struct WatchlistLedgerEntry: Codable, Equatable, Sendable {
     public var shareURL: String
     public var uploadedAt: String
 
-    public init(key: String, fileSize: Int64, driveFileID: String, shareURL: String, uploadedAt: String = ISO8601DateFormatter().string(from: Date())) {
+    public init(key: String, fileSize: Int64, driveFileID: String, shareURL: String, uploadedAt: String = Date().ISO8601Format()) {
         self.key = key
         self.fileSize = fileSize
         self.driveFileID = driveFileID

@@ -420,7 +420,6 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
     @ObservationIgnored private nonisolated static let processQueue = DispatchQueue(label: "infibooth.camera.process", qos: .userInitiated)
     @ObservationIgnored private nonisolated static let streamDecodeQueue = DispatchQueue(label: "infibooth.camera.streamDecode", qos: .userInitiated)
-    @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let previewGate = PreviewGate()
     @ObservationIgnored private let previewFaceCache = BeautyFaceCache(detectEveryFrames: 6, maxAgeSeconds: 0.35)
     @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 64)
@@ -1497,7 +1496,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
         guard extent.width > 0, extent.height > 0,
-              let rawCG = ciContext.createCGImage(ciImage, from: extent) else { return }
+              let rawCG = PhotoProcessor.makeCGImage(from: ciImage, rect: extent) else { return }
         previewGate.setLatestRawCG(rawCG)
         if previewGate.shouldRecordMotionFrame(minInterval: 1.0 / 16.0) {
             let longest = max(rawCG.width, rawCG.height)

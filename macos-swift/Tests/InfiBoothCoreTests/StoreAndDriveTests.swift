@@ -381,4 +381,32 @@ final class StoreAndDriveTests: XCTestCase {
         XCTAssertEqual(listedLegacy.first(where: { $0.id == motionSummary.id })?.hasMotionPhoto, true)
     }
 
+    func testGoogleDriveSecretsUseOwnerOnly0600Permissions() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-perms-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let paths = AppPaths(dataRoot: tmp)
+        try paths.ensureDirectories()
+        let drive = GoogleDriveClient(paths: paths)
+
+        try drive.saveOAuthClient(DriveOAuthClientConfig(clientID: "cid-123.apps.googleusercontent.com", clientSecret: "sec-xyz"))
+        let account = DriveAccount(
+            email: "booth@example.com",
+            displayName: "Booth",
+            accessToken: "tok-access",
+            refreshToken: "tok-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        try drive.saveAccounts([account])
+
+        let clientAttrs = try FileManager.default.attributesOfItem(atPath: drive.oauthClientURL.path)
+        let clientMode = (clientAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(clientMode & 0o777, 0o600)
+
+        let accountsAttrs = try FileManager.default.attributesOfItem(atPath: drive.accountsURL.path)
+        let accountsMode = (accountsAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(accountsMode & 0o777, 0o600)
+    }
 }
