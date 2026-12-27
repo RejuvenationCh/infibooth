@@ -443,6 +443,27 @@ struct CaptureWorkspaceView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: state.isShutterFlashVisible)
 
+            if let camWarn = state.camera.status.captureWarning, !camWarn.isEmpty {
+                Divider()
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color(studioHex: p.warning))
+                    Text(camWarn)
+                        .font(.caption)
+                        .foregroundStyle(Color(studioHex: p.text))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Recheck") {
+                        state.retryCameraConnection()
+                    }
+                    .studioButton(p, variant: .secondary, compact: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color(studioHex: p.bgChrome))
+            }
+
             if let err = state.pendingReviewError, !state.showVisitorReviewSheet {
                 Divider()
                 HStack(spacing: 8) {

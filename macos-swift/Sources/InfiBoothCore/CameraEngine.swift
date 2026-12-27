@@ -103,14 +103,16 @@ public struct CameraStatusSnapshot: Equatable, Sendable {
     public var model: String
     public var backend: CameraBackendMode
     public var message: String
+    public var captureWarning: String?
 
     public init(available: Bool = false, connecting: Bool = false, model: String = "",
-                backend: CameraBackendMode = .auto, message: String = "") {
+                backend: CameraBackendMode = .auto, message: String = "", captureWarning: String? = nil) {
         self.available = available
         self.connecting = connecting
         self.model = model
         self.backend = backend
         self.message = message
+        self.captureWarning = captureWarning
     }
 }
 
@@ -521,11 +523,14 @@ public final class CameraEngine: NSObject {
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
-                let (runtime, detected) = await Self.runOnProcessQueue {
+                let (runtime, detected, warning) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
                     let resolved = Self.resolveGPhotoRuntime()
                     let model = resolved.flatMap { Self.detectTetheredCameraCLI(runtime: $0) }
-                    return (resolved, model)
+                    let warn: String? = (resolved != nil && model != nil)
+                        ? Self.probeGPhotoCaptureWarning(runtime: resolved!)
+                        : nil
+                    return (resolved, model, warn)
                 }
                 guard let self, self.connectGeneration == gen else { return }
 
@@ -534,7 +539,8 @@ public final class CameraEngine: NSObject {
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
-                        message: "USB DSLR connected via gPhoto2."
+                        message: warning ?? "USB DSLR connected via gPhoto2.",
+                        captureWarning: warning
                     )
                     self.startGPhotoPreviewLoop(runtime: runtime, generation: gen)
                 } else if runtime == nil {
@@ -881,9 +887,11 @@ public final class CameraEngine: NSObject {
                       self.connectGeneration == generation,
                       self.status.backend == backend else { break }
                 if self.isCapturingStill { continue }
-                let detected: String? = await Self.runOnProcessQueue {
+                let (detected, warning): (String?, String?) = await Self.runOnProcessQueue {
                     Self.releaseMacOSPTPLock()
-                    return Self.detectTetheredCameraCLI(runtime: runtime)
+                    let model = Self.detectTetheredCameraCLI(runtime: runtime)
+                    let warn = model != nil ? Self.probeGPhotoCaptureWarning(runtime: runtime) : nil
+                    return (model, warn)
                 }
                 guard !Task.isCancelled, self.connectGeneration == generation else { break }
                 if let detected {
@@ -891,7 +899,8 @@ public final class CameraEngine: NSObject {
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
-                        message: "USB DSLR connected via gPhoto2."
+                        message: warning ?? "USB DSLR connected via gPhoto2.",
+                        captureWarning: warning
                     )
                     self.startGPhotoPreviewLoop(runtime: runtime, generation: generation)
                     break
@@ -1061,18 +1070,76 @@ public final class CameraEngine: NSObject {
         return res.stdout
     }
 
+    /// Detects when a tethered camera's `capturetarget` is locked to SD card only (no USB SDRAM download).
+    public nonisolated static func isCaptureTargetCardOnly(_ configOutput: String) -> Bool {
+        var current: String?
+        var hasSDRAMChoice = false
+        for rawLine in configOutput.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Current:") {
+                current = line.dropFirst("Current:".count).trimmingCharacters(in: .whitespaces).lowercased()
+            } else if line.hasPrefix("Choice:") && line.lowercased().contains("sdram") {
+                hasSDRAMChoice = true
+            }
+        }
+        guard hasSDRAMChoice, let current else { return false }
+        return current == "card" || current == "memory card"
+    }
+
+    /// Probes `capturetarget` on connect; attempts USB switch to `card+sdram` and returns an actionable warning if camera body enforces card-only.
+    private nonisolated static func probeGPhotoCaptureWarning(runtime: GPhotoRuntime) -> String? {
+        guard let res = runProcessWithTimeout(
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--get-config", "capturetarget"],
+            timeoutSeconds: 4.0,
+            environment: runtime.environment
+        ), res.status == 0,
+              let out = String(data: res.stdout, encoding: .utf8),
+              isCaptureTargetCardOnly(out) else {
+            return nil
+        }
+
+        // Try switching over USB first (succeeds on Canon/Nikon; Sony bodies ignore USB override when set to Camera Only).
+        if let retry = runProcessWithTimeout(
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--set-config-value", "capturetarget=card+sdram", "--get-config", "capturetarget"],
+            timeoutSeconds: 4.0,
+            environment: runtime.environment
+        ), retry.status == 0,
+           let retryOut = String(data: retry.stdout, encoding: .utf8),
+           !isCaptureTargetCardOnly(retryOut) {
+            return nil
+        }
+
+        return "Camera save destination is 'Camera Only' (SD card). On your Sony camera, set Menu -> PC Remote Settings -> Still Img. Save Dest. to 'PC+Camera' or 'PC Only', then click Retry Connection."
+    }
+
+    private nonisolated static func resetGPhotoUSB(runtime: GPhotoRuntime) {
+        _ = runProcessWithTimeout(
+            executablePath: runtime.executablePath,
+            arguments: ["--quiet", "--reset"],
+            timeoutSeconds: 4.0,
+            environment: runtime.environment
+        )
+    }
+
     private nonisolated static func captureGPhotoStill(runtime: GPhotoRuntime) -> Data? {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("infibooth-capture-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        guard let res = runProcessWithTimeout(
+        let res = runProcessWithTimeout(
             executablePath: runtime.executablePath,
             arguments: ["--quiet", "--capture-image-and-download", "--force-overwrite", "--filename", tempURL.path],
             timeoutSeconds: 15.0,
             environment: runtime.environment
-        ),
-              res.status == 0,
+        )
+        guard let res else {
+            // Reset USB PTP pipe after a timed-out/killed shutter so Sony bodies don't stay wedged.
+            resetGPhotoUSB(runtime: runtime)
+            return nil
+        }
+        guard res.status == 0,
               let data = try? Data(contentsOf: tempURL), !data.isEmpty else {
             return nil
         }

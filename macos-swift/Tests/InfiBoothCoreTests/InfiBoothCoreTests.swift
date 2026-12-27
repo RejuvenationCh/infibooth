@@ -1304,4 +1304,39 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_strip.mp4" }))
         XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_reel.mp4" }))
     }
+
+    func testSonyCaptureTargetCardOnlyDetection() {
+        let a7cCardOnly = """
+        Label: Capture Target
+        Readonly: 0
+        Type: RADIO
+        Current: card
+        Choice: 0 sdram
+        Choice: 1 card+sdram
+        Choice: 2 card
+        END
+        """
+        XCTAssertTrue(CameraEngine.isCaptureTargetCardOnly(a7cCardOnly))
+
+        let a7cReady = """
+        Label: Capture Target
+        Readonly: 0
+        Type: RADIO
+        Current: card+sdram
+        Choice: 0 sdram
+        Choice: 1 card+sdram
+        Choice: 2 card
+        END
+        """
+        XCTAssertFalse(CameraEngine.isCaptureTargetCardOnly(a7cReady))
+
+        let canonCardOnly = """
+        Label: Capture Target
+        Current: Internal RAM
+        Choice: 0 Internal RAM
+        Choice: 1 Memory card
+        END
+        """
+        XCTAssertFalse(CameraEngine.isCaptureTargetCardOnly(canonCardOnly))
+    }
 }
