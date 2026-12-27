@@ -118,6 +118,9 @@ private final class PreviewGate: @unchecked Sendable {
     private let lock = NSLock()
     private var paused: Bool = false
     private var lastFrameTime: CFAbsoluteTime = 0
+    private var lastMotionTime: CFAbsoluteTime = 0
+    private var liveMotionEnabled: Bool = false
+    private var isDecodingStreamFrame: Bool = false
     private var mirror: Bool = false
     private var filter: PhotoFilterPreset = .none
     private var generation: Int = 0
@@ -126,6 +129,45 @@ private final class PreviewGate: @unchecked Sendable {
     func setPaused(_ value: Bool) {
         lock.lock()
         paused = value
+        lock.unlock()
+    }
+
+    func setLiveMotionEnabled(_ value: Bool) {
+        lock.lock()
+        liveMotionEnabled = value
+        lock.unlock()
+    }
+
+    func isLiveMotionEnabled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveMotionEnabled
+    }
+
+    func shouldRecordMotionFrame(minInterval: CFAbsoluteTime = 1.0 / 16.0) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard liveMotionEnabled && !paused else { return false }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastMotionTime < minInterval { return false }
+        lastMotionTime = now
+        return true
+    }
+
+    func tryBeginStreamDecode(minInterval: CFAbsoluteTime = 1.0 / 24.0) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if paused || isDecodingStreamFrame { return false }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastFrameTime < minInterval { return false }
+        lastFrameTime = now
+        isDecodingStreamFrame = true
+        return true
+    }
+
+    func endStreamDecode() {
+        lock.lock()
+        isDecodingStreamFrame = false
         lock.unlock()
     }
 
@@ -177,6 +219,142 @@ private final class PreviewGate: @unchecked Sendable {
     }
 }
 
+/// Manages a single persistent `gphoto2 --quiet --capture-movie --stdout` MJPEG stream over USB.
+private final class GPhotoMovieStreamSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private var proc: Process?
+    private var outPipe: Pipe?
+    private var errPipe: Pipe?
+    private var splitter = MJPEGStreamSplitter()
+    private let exitSem = DispatchSemaphore(value: 0)
+    private var startedAt: CFAbsoluteTime = 0
+    private var lastFrameAt: CFAbsoluteTime = 0
+    private var frameCount: Int = 0
+    private var terminated: Bool = false
+    private var stopRequested: Bool = false
+
+    func start(
+        runtime: GPhotoRuntime,
+        onFrame: @escaping @Sendable (Data) -> Void
+    ) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: runtime.executablePath)
+        p.arguments = ["--quiet", "--capture-movie", "--stdout"]
+        if !runtime.environment.isEmpty {
+            var merged = ProcessInfo.processInfo.environment
+            for (k, v) in runtime.environment {
+                merged[k] = v
+            }
+            p.environment = merged
+        }
+        let out = Pipe()
+        let err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+
+        lock.lock()
+        self.proc = p
+        self.outPipe = out
+        self.errPipe = err
+        self.splitter.reset()
+        self.startedAt = CFAbsoluteTimeGetCurrent()
+        self.lastFrameAt = 0
+        self.frameCount = 0
+        self.terminated = false
+        self.stopRequested = false
+        lock.unlock()
+
+        out.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard let self else {
+                if chunk.isEmpty { handle.readabilityHandler = nil }
+                return
+            }
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            self.lock.lock()
+            let stopped = self.stopRequested
+            let frames = stopped ? [] : self.splitter.append(chunk)
+            if !frames.isEmpty {
+                self.lastFrameAt = CFAbsoluteTimeGetCurrent()
+                self.frameCount += frames.count
+            }
+            self.lock.unlock()
+            for frame in frames {
+                onFrame(frame)
+            }
+        }
+        err.fileHandleForReading.readabilityHandler = { handle in
+            if handle.availableData.isEmpty {
+                handle.readabilityHandler = nil
+            }
+        }
+        p.terminationHandler = { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.terminated = true
+            let op = self.outPipe
+            let ep = self.errPipe
+            self.lock.unlock()
+            op?.fileHandleForReading.readabilityHandler = nil
+            ep?.fileHandleForReading.readabilityHandler = nil
+            self.exitSem.signal()
+        }
+
+        do {
+            try p.run()
+            return true
+        } catch {
+            out.fileHandleForReading.readabilityHandler = nil
+            err.fileHandleForReading.readabilityHandler = nil
+            lock.lock()
+            self.terminated = true
+            self.proc = nil
+            lock.unlock()
+            return false
+        }
+    }
+
+    func stats() -> (running: Bool, frameCount: Int, elapsedSinceStart: Double, elapsedSinceLastFrame: Double) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let running = !terminated
+        let count = frameCount
+        let sinceStart = startedAt > 0 ? max(0, now - startedAt) : 0
+        let sinceLast = lastFrameAt > 0 ? max(0, now - lastFrameAt) : sinceStart
+        lock.unlock()
+        return (running, count, sinceStart, sinceLast)
+    }
+
+    /// Stops `gphoto2 --capture-movie` gracefully via SIGINT so libgphoto2 cleanly releases USB.
+    func stopGracefully(timeoutSeconds: Double = 1.2) {
+        lock.lock()
+        stopRequested = true
+        let p = proc
+        let op = outPipe
+        let ep = errPipe
+        let alreadyDone = terminated
+        lock.unlock()
+
+        op?.fileHandleForReading.readabilityHandler = nil
+        ep?.fileHandleForReading.readabilityHandler = nil
+
+        guard let p, !alreadyDone else { return }
+        if p.isRunning {
+            kill(p.processIdentifier, SIGINT)
+            if exitSem.wait(timeout: .now() + max(0.15, timeoutSeconds)) == .timedOut {
+                p.terminate()
+                if exitSem.wait(timeout: .now() + 0.25) == .timedOut {
+                    kill(p.processIdentifier, SIGKILL)
+                    _ = exitSem.wait(timeout: .now() + 0.2)
+                }
+            }
+        }
+    }
+}
+
 private final class LockedData: @unchecked Sendable {
     private let lock = NSLock()
     private var storage = Data()
@@ -213,11 +391,15 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private var videoOutput: AVCaptureVideoDataOutput?
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
     @ObservationIgnored private nonisolated static let processQueue = DispatchQueue(label: "infibooth.camera.process", qos: .userInitiated)
+    @ObservationIgnored private nonisolated static let streamDecodeQueue = DispatchQueue(label: "infibooth.camera.streamDecode", qos: .userInitiated)
     @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let previewGate = PreviewGate()
+    @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 48)
     @ObservationIgnored private var latestFrame: NSImage?
 
     @ObservationIgnored private var gphotoRuntime: GPhotoRuntime?
+    @ObservationIgnored private var gphotoMovieStream: GPhotoMovieStreamSession?
+    @ObservationIgnored private var gphotoPreferMovieStream: Bool = true
     @ObservationIgnored private var gphotoPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var gphotoReconnectTask: Task<Void, Never>?
     @ObservationIgnored private var connectGeneration: Int = 0
@@ -255,6 +437,22 @@ public final class CameraEngine: NSObject {
     /// Returns the most recent unfiltered camera preview frame for live filter swatch generation.
     public func currentUnfilteredPreviewCGImage() -> CGImage? {
         previewGate.snapshotRawCGAndConfig().cg
+    }
+
+    /// Enables or disables the rolling pre-shutter live-view ring buffer (zero idle RAM when off).
+    public func setLiveMotionCaptureEnabled(_ enabled: Bool) {
+        previewGate.setLiveMotionEnabled(enabled)
+        if !enabled {
+            liveRingBuffer.reset()
+        }
+    }
+
+    public func snapshotLiveBurst(windowSeconds: Double = 2.0) -> [LiveMotionFrame] {
+        liveRingBuffer.snapshot(windowSeconds: windowSeconds)
+    }
+
+    public func clearLiveBurst() {
+        liveRingBuffer.reset()
     }
 
     public nonisolated static func resolveVideoDeviceID(preferredID: String, available: [VideoDeviceInfo]) -> String? {
@@ -363,11 +561,19 @@ public final class CameraEngine: NSObject {
         connectGeneration += 1
         previewGate.setGeneration(connectGeneration)
         previewGate.setLatestRawCG(nil)
+        liveRingBuffer.reset()
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
+        if let activeStream = gphotoMovieStream {
+            gphotoMovieStream = nil
+            Self.processQueue.async {
+                activeStream.stopGracefully(timeoutSeconds: 1.0)
+            }
+        }
         gphotoRuntime = nil
+        gphotoPreferMovieStream = true
         if let session = captureSession {
             videoQueue.async {
                 session.stopRunning()
@@ -418,11 +624,12 @@ public final class CameraEngine: NSObject {
         stillCaptureGeneration &+= 1
         let capGen = stillCaptureGeneration
 
-        // Stop and await any in-flight preview subprocess before claiming USB for shutter capture.
+        // Stop and await any in-flight preview stream or subprocess before claiming USB for shutter capture.
         isCapturingStill = true
         let pendingPreview = gphotoPreviewTask
         gphotoPreviewTask = nil
         pendingPreview?.cancel()
+        await stopActiveMovieStreamAsync()
         await pendingPreview?.value
 
         let cfg = previewGate.renderConfig()
@@ -492,30 +699,146 @@ public final class CameraEngine: NSObject {
         consecutiveFailures >= max(1, threshold)
     }
 
-    // MARK: - gPhoto2 Live Preview, Auto-Reconnect & Shutter Execution
+    private func stopActiveMovieStreamAsync() async {
+        guard let stream = gphotoMovieStream else { return }
+        gphotoMovieStream = nil
+        await Self.runOnProcessQueue {
+            stream.stopGracefully(timeoutSeconds: 1.2)
+        }
+    }
+
+    // MARK: - gPhoto2 High-FPS USB-C Movie Stream, Fallback Preview & Auto-Reconnect
     private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int) {
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
-            var consecutiveFailures = 0
+            var consecutiveFallbackFailures = 0
+            var streamDrops = 0
+
             while !Task.isCancelled {
                 guard let self, self.connectGeneration == generation else { break }
                 if self.isCapturingStill || self.isPreviewPaused {
-                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    await self.stopActiveMovieStreamAsync()
+                    try? await Task.sleep(nanoseconds: 160_000_000)
                     continue
                 }
+
+                if self.gphotoPreferMovieStream {
+                    let stream = GPhotoMovieStreamSession()
+                    self.gphotoMovieStream = stream
+                    let gate = self.previewGate
+                    let ring = self.liveRingBuffer
+                    let deliverPreview: @MainActor @Sendable (CGImage) -> Void = { [weak self] processed in
+                        guard let self,
+                              self.connectGeneration == generation,
+                              !self.isCapturingStill,
+                              !self.isPreviewPaused else { return }
+                        let size = NSSize(width: processed.width, height: processed.height)
+                        let img = NSImage(cgImage: processed, size: size)
+                        self.latestFrame = img
+                        self.previewImage = img
+                        if self.detectedSensorSize == nil {
+                            self.detectedSensorSize = size
+                        }
+                    }
+
+                    let launched = await Self.runOnProcessQueue {
+                        stream.start(runtime: runtime) { jpegData in
+                            guard jpegData.count > 512 else { return }
+                            if gate.isLiveMotionEnabled() {
+                                ring.append(frame: .jpeg(jpegData))
+                            }
+                            guard gate.tryBeginStreamDecode(minInterval: 1.0 / 24.0) else { return }
+                            Self.streamDecodeQueue.async {
+                                defer { gate.endStreamDecode() }
+                                guard let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600) else { return }
+                                gate.setLatestRawCG(rawCG)
+                                let cfg = gate.renderConfig()
+                                let processed = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
+                                Task { @MainActor in
+                                    deliverPreview(processed)
+                                }
+                            }
+                        }
+                    }
+
+                    if !launched {
+                        self.gphotoMovieStream = nil
+                        self.gphotoPreferMovieStream = false
+                        continue
+                    }
+
+                    var shouldReconnect = false
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard self.connectGeneration == generation else { break }
+                        if self.isCapturingStill || self.isPreviewPaused {
+                            break
+                        }
+                        let st = stream.stats()
+                        if st.frameCount > 0 {
+                            streamDrops = 0
+                        }
+                        if !st.running {
+                            if st.frameCount == 0 {
+                                // Older camera may not support --capture-movie: fall back smoothly to single-frame preview.
+                                self.gphotoPreferMovieStream = false
+                            } else {
+                                streamDrops += 1
+                                if streamDrops >= 2 {
+                                    shouldReconnect = true
+                                }
+                            }
+                            break
+                        }
+                        if st.frameCount == 0 && st.elapsedSinceStart > 2.6 {
+                            self.gphotoPreferMovieStream = false
+                            break
+                        }
+                        if st.frameCount > 0 && st.elapsedSinceLastFrame > 3.5 {
+                            shouldReconnect = true
+                            break
+                        }
+                    }
+
+                    await self.stopActiveMovieStreamAsync()
+                    if Task.isCancelled || self.connectGeneration != generation { break }
+
+                    if shouldReconnect, !self.isCapturingStill, !self.isPreviewPaused {
+                        let backend = self.status.backend
+                        self.gphotoRuntime = nil
+                        self.gphotoPreferMovieStream = true
+                        self.latestFrame = nil
+                        self.previewImage = nil
+                        self.detectedSensorSize = nil
+                        self.status = CameraStatusSnapshot(
+                            available: false, connecting: true, model: "",
+                            backend: backend,
+                            message: "USB camera disconnected or asleep. Reconnecting automatically..."
+                        )
+                        self.startGPhotoReconnectLoop(runtime: runtime, backend: backend, generation: generation)
+                        break
+                    }
+                    continue
+                }
+
+                // Fallback path for older cameras that only support single-frame --capture-preview.
                 let cfg = self.previewGate.renderConfig()
                 let gate = self.previewGate
+                let ring = self.liveRingBuffer
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
-                    guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime),
-                          let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
+                    guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime) else { return nil }
+                    if gate.isLiveMotionEnabled() {
+                        ring.append(frame: .jpeg(data))
+                    }
+                    guard let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
                     gate.setLatestRawCG(cg)
                     return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }
                 if let cg = decodedCG {
-                    consecutiveFailures = 0
+                    consecutiveFallbackFailures = 0
                     let size = NSSize(width: cg.width, height: cg.height)
                     let img = NSImage(cgImage: cg, size: size)
                     self.latestFrame = img
@@ -523,13 +846,14 @@ public final class CameraEngine: NSObject {
                     if self.detectedSensorSize == nil {
                         self.detectedSensorSize = size
                     }
-                    try? await Task.sleep(nanoseconds: 70_000_000)
+                    try? await Task.sleep(nanoseconds: 60_000_000)
                 } else {
-                    consecutiveFailures += 1
-                    if Self.shouldTransitionToReconnect(consecutiveFailures: consecutiveFailures),
+                    consecutiveFallbackFailures += 1
+                    if Self.shouldTransitionToReconnect(consecutiveFailures: consecutiveFallbackFailures),
                        !self.isCapturingStill, !self.isPreviewPaused {
                         let backend = self.status.backend
                         self.gphotoRuntime = nil
+                        self.gphotoPreferMovieStream = true
                         self.latestFrame = nil
                         self.previewImage = nil
                         self.detectedSensorSize = nil
@@ -544,6 +868,7 @@ public final class CameraEngine: NSObject {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
+            await self?.stopActiveMovieStreamAsync()
         }
     }
 
@@ -816,6 +1141,11 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard extent.width > 0, extent.height > 0,
               let rawCG = ciContext.createCGImage(ciImage, from: extent) else { return }
         previewGate.setLatestRawCG(rawCG)
+        if previewGate.shouldRecordMotionFrame(minInterval: 1.0 / 16.0) {
+            let longest = max(rawCG.width, rawCG.height)
+            let motionCG: CGImage = (longest > 720 ? CollageRenderer.downscaleCGImage(rawCG, scale: 720.0 / CGFloat(longest)) : nil) ?? rawCG
+            liveRingBuffer.append(frame: .cgImage(motionCG))
+        }
         let cfg = previewGate.renderConfig()
         let cg = PhotoProcessor.process(cgImage: rawCG, mirror: cfg.mirror, filter: cfg.filter)
         let size = CGSize(width: cg.width, height: cg.height)

@@ -114,7 +114,7 @@ public enum CollageRenderer {
         )
     }
 
-    private static func renderCGImage(
+    internal static func renderCGImage(
         document: LayoutDocument,
         photoCGImages: [CGImage?],
         scale: CGFloat = 1.0

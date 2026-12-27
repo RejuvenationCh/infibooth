@@ -399,6 +399,8 @@ public struct GoogleDriveClient: Sendable {
             mime = "image/png"
         } else if lower.hasSuffix(".gif") {
             mime = "image/gif"
+        } else if lower.hasSuffix(".mp4") {
+            mime = "video/mp4"
         } else {
             mime = "image/jpeg"
         }

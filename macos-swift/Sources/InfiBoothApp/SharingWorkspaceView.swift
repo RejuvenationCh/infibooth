@@ -187,7 +187,8 @@ struct SharingWorkspaceView: View {
                                 state.driveFolderLayout.previewTree(
                                     eventName: state.activeEvent?.name ?? "My Event",
                                     includeRaw: state.uploadOriginalsToRaw,
-                                    includeGIF: state.activeEvent?.settings.generateGIF ?? true
+                                    includeGIF: state.activeEvent?.settings.generateGIF ?? true,
+                                    liveVideoMode: state.activeEvent?.settings.liveVideoMode ?? .off
                                 )
                             )
                             .font(.caption2.monospaced())

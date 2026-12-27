@@ -26,16 +26,28 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Generates a concrete folder tree sample reflecting the active event name, raw toggle, and GIF toggle.
-    public func previewTree(eventName: String, includeRaw: Bool, includeGIF: Bool = true) -> String {
+    /// Generates a concrete folder tree sample reflecting the active event name, raw toggle, GIF toggle, and Live Video mode.
+    public func previewTree(
+        eventName: String,
+        includeRaw: Bool,
+        includeGIF: Bool = true,
+        liveVideoMode: LiveVideoMode = .off
+    ) -> String {
         let trimmed = eventName.trimmingCharacters(in: .whitespacesAndNewlines)
         let root = trimmed.isEmpty ? "Event Folder" : trimmed
         var lines: [String] = ["\(root)/"]
 
+        var session1Extras: [String] = []
+        if includeGIF { session1Extras.append("animated.gif") }
+        if liveVideoMode.exportsMovingStrip { session1Extras.append("live_strip.mp4") }
+        if liveVideoMode.exportsLiveReel { session1Extras.append("live_reel.mp4") }
+
         switch self {
         case .flatWithRaw:
             lines.append("├── session_1_collage.jpg")
-            if includeGIF { lines.append("├── session_1_animated.gif") }
+            for extra in session1Extras {
+                lines.append("├── session_1_\(extra)")
+            }
             if includeRaw {
                 lines.append("├── session_2_collage.jpg")
                 lines.append("└── raw/")
@@ -43,9 +55,9 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
                 lines.append("    ├── session_1_photo_02.jpg")
                 lines.append("    └── session_2_photo_01.jpg")
             } else {
-                if includeGIF {
+                if let firstExtra = session1Extras.first {
                     lines.append("├── session_2_collage.jpg")
-                    lines.append("└── session_2_animated.gif")
+                    lines.append("└── session_2_\(firstExtra)")
                 } else {
                     lines.append("└── session_2_collage.jpg")
                 }
@@ -53,7 +65,9 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
 
         case .perSessionRaw:
             lines.append("├── session_1_collage.jpg")
-            if includeGIF { lines.append("├── session_1_animated.gif") }
+            for extra in session1Extras {
+                lines.append("├── session_1_\(extra)")
+            }
             if includeRaw {
                 lines.append("├── session_2_collage.jpg")
                 lines.append("└── raw/")
@@ -69,26 +83,24 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
 
         case .perSessionAll:
             lines.append("├── session_1/")
+            let s1Files = ["collage.jpg"] + session1Extras
+            for (i, file) in s1Files.enumerated() {
+                let isLast = !includeRaw && i == s1Files.count - 1
+                lines.append("│   \(isLast ? "└──" : "├──") \(file)")
+            }
             if includeRaw {
-                lines.append("│   ├── collage.jpg")
-                if includeGIF { lines.append("│   ├── animated.gif") }
                 lines.append("│   └── raw/")
                 lines.append("│       ├── photo_01.jpg")
                 lines.append("│       └── photo_02.jpg")
-            } else if includeGIF {
-                lines.append("│   ├── collage.jpg")
-                lines.append("│   └── animated.gif")
-            } else {
-                lines.append("│   └── collage.jpg")
             }
             lines.append("└── session_2/")
             if includeRaw {
                 lines.append("    ├── collage.jpg")
                 lines.append("    └── raw/")
                 lines.append("        └── photo_01.jpg")
-            } else if includeGIF {
+            } else if let firstExtra = session1Extras.first {
                 lines.append("    ├── collage.jpg")
-                lines.append("    └── animated.gif")
+                lines.append("    └── \(firstExtra)")
             } else {
                 lines.append("    └── collage.jpg")
             }
@@ -183,7 +195,7 @@ public struct SessionWatchlistScanner: Sendable {
             if let files = try? fm.contentsOfDirectory(at: customDir, includingPropertiesForKeys: [.fileSizeKey]) {
                 for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                     let ext = file.pathExtension.lowercased()
-                    guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" else { continue }
+                    guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" || ext == "mp4" else { continue }
                     let key = "custom/\(file.lastPathComponent)"
                     if isAlreadyUploaded(key: key, fileURL: file, ledger: ledger) { continue }
                     results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false, subfolderPath: []))
@@ -259,6 +271,25 @@ public struct SessionWatchlistScanner: Sendable {
                         isRawOriginal: false,
                         subfolderPath: finalSubfolder
                     ))
+                }
+            }
+
+            for videoName in ["live_strip.mp4", "live_reel.mp4"] {
+                let videoFile = outputsDir.appendingPathComponent(videoName)
+                if fm.fileExists(atPath: videoFile.path) {
+                    let key = "\(sid)/outputs/\(videoName)"
+                    if !isAlreadyUploaded(key: key, fileURL: videoFile, ledger: ledger) {
+                        let outName = (folderLayout == .perSessionAll)
+                            ? videoName
+                            : "\(sessionTag)_\(videoName)"
+                        results.append(WatchlistCandidate(
+                            ledgerKey: key,
+                            fileURL: videoFile,
+                            uploadFilename: outName,
+                            isRawOriginal: false,
+                            subfolderPath: finalSubfolder
+                        ))
+                    }
                 }
             }
 

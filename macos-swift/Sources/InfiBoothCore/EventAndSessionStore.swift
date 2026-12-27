@@ -20,6 +20,41 @@ public enum GIFSpeedPreset: Double, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum LiveVideoMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case off = "off"
+    case movingStrip = "moving_strip"
+    case liveReel = "live_reel"
+    case both = "both"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: return "Off"
+        case .movingStrip: return "Moving Strip"
+        case .liveReel: return "Live Reel"
+        case .both: return "Both"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .off:
+            return "Photos and optional Animated GIF only."
+        case .movingStrip:
+            return "PNG frame overlay on top with live video playing inside each photo slot (Life4Cut style .mp4)."
+        case .liveReel:
+            return "Full-frame live motion leading into each crisp full-resolution still photo (.mp4)."
+        case .both:
+            return "Saves both the Moving Strip and Full-Frame Live Reel (.mp4) for every session."
+        }
+    }
+
+    public var recordsLiveMotion: Bool { self != .off }
+    public var exportsMovingStrip: Bool { self == .movingStrip || self == .both }
+    public var exportsLiveReel: Bool { self == .liveReel || self == .both }
+}
+
 public struct EventSettings: Codable, Equatable, Sendable {
     public var templates: [String]
     public var countdown: Int
@@ -32,6 +67,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
     public var driveFolderURL: String?
     public var generateGIF: Bool
     public var gifFrameDelay: Double
+    public var liveVideoMode: LiveVideoMode
 
     enum CodingKeys: String, CodingKey {
         case templates, countdown, filters
@@ -43,6 +79,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         case driveFolderURL = "drive_folder_url"
         case generateGIF = "generate_gif"
         case gifFrameDelay = "gif_frame_delay"
+        case liveVideoMode = "live_video_mode"
     }
 
     public init(
@@ -56,7 +93,8 @@ public struct EventSettings: Codable, Equatable, Sendable {
         publicGallery: Bool = false,
         driveFolderURL: String? = nil,
         generateGIF: Bool = true,
-        gifFrameDelay: Double = 0.65
+        gifFrameDelay: Double = 0.65,
+        liveVideoMode: LiveVideoMode = .off
     ) {
         self.templates = templates
         self.countdown = countdown
@@ -69,6 +107,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.driveFolderURL = driveFolderURL
         self.generateGIF = generateGIF
         self.gifFrameDelay = max(0.2, min(2.0, gifFrameDelay))
+        self.liveVideoMode = liveVideoMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +124,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.generateGIF = try c.decodeIfPresent(Bool.self, forKey: .generateGIF) ?? true
         let rawDelay = try c.decodeIfPresent(Double.self, forKey: .gifFrameDelay) ?? 0.65
         self.gifFrameDelay = max(0.2, min(2.0, rawDelay))
+        self.liveVideoMode = try c.decodeIfPresent(LiveVideoMode.self, forKey: .liveVideoMode) ?? .off
     }
 
     /// Estimated total seconds for a full automatic booth sequence with `shotCount` captures.
@@ -166,12 +206,15 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
     public var previewImageURL: URL?
     public var fullImageURL: URL?
     public var gifURL: URL?
+    public var liveStripURL: URL?
+    public var liveReelURL: URL?
     public var shareURL: String?
 
     public init(
         id: String, eventID: String, eventName: String, createdAt: String,
         status: String, captureCount: Int, directory: URL,
-        previewImageURL: URL?, fullImageURL: URL? = nil, gifURL: URL? = nil, shareURL: String? = nil
+        previewImageURL: URL?, fullImageURL: URL? = nil, gifURL: URL? = nil,
+        liveStripURL: URL? = nil, liveReelURL: URL? = nil, shareURL: String? = nil
     ) {
         self.id = id
         self.eventID = eventID
@@ -183,6 +226,8 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
         self.previewImageURL = previewImageURL
         self.fullImageURL = fullImageURL ?? previewImageURL
         self.gifURL = gifURL
+        self.liveStripURL = liveStripURL
+        self.liveReelURL = liveReelURL
         self.shareURL = shareURL
     }
 }
@@ -191,11 +236,13 @@ public struct EventExportSummary: Equatable, Sendable {
     public let destinationURL: URL
     public let collageCount: Int
     public let gifCount: Int
+    public let videoCount: Int
 
-    public init(destinationURL: URL, collageCount: Int, gifCount: Int) {
+    public init(destinationURL: URL, collageCount: Int, gifCount: Int, videoCount: Int = 0) {
         self.destinationURL = destinationURL
         self.collageCount = collageCount
         self.gifCount = gifCount
+        self.videoCount = videoCount
     }
 }
 
@@ -398,11 +445,16 @@ public struct EventAndSessionStore: Sendable {
                 let full = fullCandidates.first { fm.fileExists(atPath: $0.path) }
                 let gifCandidate = outputsDir.appendingPathComponent("animated.gif")
                 let gif = fm.fileExists(atPath: gifCandidate.path) ? gifCandidate : nil
+                let liveStripCandidate = outputsDir.appendingPathComponent("live_strip.mp4")
+                let liveStrip = fm.fileExists(atPath: liveStripCandidate.path) ? liveStripCandidate : nil
+                let liveReelCandidate = outputsDir.appendingPathComponent("live_reel.mp4")
+                let liveReel = fm.fileExists(atPath: liveReelCandidate.path) ? liveReelCandidate : nil
 
                 summaries.append(SessionSummary(
                     id: sid, eventID: event.id, eventName: event.name,
                     createdAt: created, status: status, captureCount: captures,
-                    directory: dir, previewImageURL: preview, fullImageURL: full, gifURL: gif, shareURL: shareURL
+                    directory: dir, previewImageURL: preview, fullImageURL: full, gifURL: gif,
+                    liveStripURL: liveStrip, liveReelURL: liveReel, shareURL: shareURL
                 ))
             }
         }
@@ -416,6 +468,8 @@ public struct EventAndSessionStore: Sendable {
         captureImages: [Data],
         collageJPEG: Data,
         animatedGIF: Data? = nil,
+        liveStripMP4: Data? = nil,
+        liveReelMP4: Data? = nil,
         shareURL: String? = nil,
         existingSessionID: String? = nil
     ) throws -> SessionSummary {
@@ -464,6 +518,28 @@ public struct EventAndSessionStore: Sendable {
             try? fm.removeItem(at: targetGIF)
         }
 
+        let targetStrip = outputsDir.appendingPathComponent("live_strip.mp4")
+        var liveStripURL: URL?
+        if let stripData = liveStripMP4, !stripData.isEmpty {
+            if (try? stripData.write(to: targetStrip, options: .atomic)) != nil {
+                liveStripURL = targetStrip
+                outputs.append(["path": "outputs/live_strip.mp4", "kind": "live_strip"])
+            }
+        } else if fm.fileExists(atPath: targetStrip.path) {
+            try? fm.removeItem(at: targetStrip)
+        }
+
+        let targetReel = outputsDir.appendingPathComponent("live_reel.mp4")
+        var liveReelURL: URL?
+        if let reelData = liveReelMP4, !reelData.isEmpty {
+            if (try? reelData.write(to: targetReel, options: .atomic)) != nil {
+                liveReelURL = targetReel
+                outputs.append(["path": "outputs/live_reel.mp4", "kind": "live_reel"])
+            }
+        } else if fm.fileExists(atPath: targetReel.path) {
+            try? fm.removeItem(at: targetReel)
+        }
+
         let now = ISO8601DateFormatter().string(from: Date())
         var record: [String: Any] = [
             "schema_version": 1,
@@ -482,7 +558,8 @@ public struct EventAndSessionStore: Sendable {
         return SessionSummary(
             id: sid, eventID: event.id, eventName: event.name,
             createdAt: now, status: "completed", captureCount: captureImages.count,
-            directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, gifURL: gifURL, shareURL: shareURL
+            directory: sessionDir, previewImageURL: previewURL, fullImageURL: collageURL, gifURL: gifURL,
+            liveStripURL: liveStripURL, liveReelURL: liveReelURL, shareURL: shareURL
         )
     }
 
@@ -537,7 +614,9 @@ public struct EventAndSessionStore: Sendable {
         let ordered = listSessions(eventID: eventID, limit: 10_000).sorted { $0.createdAt < $1.createdAt }
         var collageCount = 0
         var gifCount = 0
+        var videoCount = 0
         let gifDir = destDir.appendingPathComponent("GIFs", isDirectory: true)
+        let videoDir = destDir.appendingPathComponent("Videos", isDirectory: true)
 
         for (index, sess) in ordered.enumerated() {
             let shortID = String(sess.id.prefix(8)).lowercased()
@@ -556,9 +635,19 @@ public struct EventAndSessionStore: Sendable {
                 try fm.copyItem(at: gifSrc, to: gifDst)
                 gifCount += 1
             }
+            for (videoSrc, suffix) in [(sess.liveStripURL, "live_strip"), (sess.liveReelURL, "live_reel")] {
+                if let videoSrc, fm.fileExists(atPath: videoSrc.path) {
+                    if !fm.fileExists(atPath: videoDir.path) {
+                        try fm.createDirectory(at: videoDir, withIntermediateDirectories: true)
+                    }
+                    let videoDst = videoDir.appendingPathComponent("\(seq)_\(shortID)_\(suffix).mp4")
+                    try fm.copyItem(at: videoSrc, to: videoDst)
+                    videoCount += 1
+                }
+            }
         }
 
-        return EventExportSummary(destinationURL: destDir, collageCount: collageCount, gifCount: gifCount)
+        return EventExportSummary(destinationURL: destDir, collageCount: collageCount, gifCount: gifCount, videoCount: videoCount)
     }
 }
 

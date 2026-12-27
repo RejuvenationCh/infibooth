@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import AVKit
 import InfiBoothCore
 import SwiftUI
 
@@ -1514,6 +1516,12 @@ struct EventsWorkspaceView: View {
                                     palette: p
                                 )
                             }
+
+                            LiveVideoModeSelector(
+                                selection: $state.events[idx].settings.liveVideoMode,
+                                palette: p
+                            )
+
                             Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
                         }
                     }
@@ -1653,11 +1661,20 @@ private struct AnimatedGIFImageRepresentable: NSViewRepresentable {
     }
 }
 
+private enum SessionAssetTab: String, Identifiable {
+    case collage = "Collage"
+    case gif = "GIF"
+    case liveStrip = "Live Strip"
+    case liveReel = "Live Reel"
+
+    var id: String { rawValue }
+}
+
 // MARK: - Sessions Workspace
 struct SessionsWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
     @State private var showQR: Bool = false
-    @State private var showGIFPreview: Bool = false
+    @State private var activeAssetTab: SessionAssetTab = .collage
     @State private var sessionPendingDelete: SessionSummary?
 
     var body: some View {
@@ -1771,13 +1788,26 @@ struct SessionsWorkspaceView: View {
                     .frame(minWidth: 240, maxWidth: .infinity)
 
                     if let sess = state.sessions.first(where: { $0.id == state.selectedSessionID }) {
-                        let hasGIF = sess.gifURL != nil
+                        let availableTabs: [SessionAssetTab] = {
+                            var tabs: [SessionAssetTab] = [.collage]
+                            if sess.gifURL != nil { tabs.append(.gif) }
+                            if sess.liveStripURL != nil { tabs.append(.liveStrip) }
+                            if sess.liveReelURL != nil { tabs.append(.liveReel) }
+                            return tabs
+                        }()
+                        let effectiveTab = availableTabs.contains(activeAssetTab) ? activeAssetTab : .collage
+                        let assetBadgeParts: [String] = {
+                            var parts = ["\(sess.captureCount) photos"]
+                            if sess.gifURL != nil { parts.append("GIF") }
+                            if sess.liveStripURL != nil || sess.liveReelURL != nil { parts.append("MP4") }
+                            return parts
+                        }()
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Session \(sess.id.prefix(8).uppercased())")
                                         .font(.headline.monospacedDigit())
-                                    Text("\(sess.eventName) · \(sess.captureCount) photos\(hasGIF ? " · GIF" : "")")
+                                    Text("\(sess.eventName) · \(assetBadgeParts.joined(separator: " · "))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
@@ -1793,10 +1823,11 @@ struct SessionsWorkspaceView: View {
                                 .accessibilityLabel("Delete session \(sess.id.prefix(8).uppercased())")
                             }
 
-                            if hasGIF {
-                                Picker("Preview Asset", selection: $showGIFPreview) {
-                                    Text("Collage").tag(false)
-                                    Text("Animated GIF").tag(true)
+                            if availableTabs.count > 1 {
+                                Picker("Preview Asset", selection: $activeAssetTab) {
+                                    ForEach(availableTabs) { tab in
+                                        Text(tab.rawValue).tag(tab)
+                                    }
                                 }
                                 .pickerStyle(.segmented)
                                 .labelsHidden()
@@ -1806,29 +1837,65 @@ struct SessionsWorkspaceView: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(Color(studioHex: p.bgCanvas))
-                                if showGIFPreview, let gifURL = sess.gifURL {
-                                    AnimatedGIFView(url: gifURL)
-                                        .padding(12)
-                                } else {
+                                switch effectiveTab {
+                                case .collage:
                                     let previewTarget = sess.fullImageURL ?? sess.previewImageURL
                                     AsyncSessionThumbnailView(url: previewTarget, maxPixelSize: 960, contentMode: .fit)
                                         .padding(12)
+                                case .gif:
+                                    if let gifURL = sess.gifURL {
+                                        AnimatedGIFView(url: gifURL)
+                                            .padding(12)
+                                    }
+                                case .liveStrip:
+                                    if let stripURL = sess.liveStripURL {
+                                        LoopingVideoPlayerView(url: stripURL)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .padding(10)
+                                    }
+                                case .liveReel:
+                                    if let reelURL = sess.liveReelURL {
+                                        LoopingVideoPlayerView(url: reelURL)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .padding(10)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                             HStack(spacing: 8) {
-                                let shareAssetURL = (showGIFPreview ? sess.gifURL : nil) ?? sess.fullImageURL ?? sess.previewImageURL ?? sess.directory
+                                let shareAssetURL: URL = {
+                                    switch effectiveTab {
+                                    case .gif: return sess.gifURL ?? sess.fullImageURL ?? sess.directory
+                                    case .liveStrip: return sess.liveStripURL ?? sess.fullImageURL ?? sess.directory
+                                    case .liveReel: return sess.liveReelURL ?? sess.fullImageURL ?? sess.directory
+                                    case .collage: return sess.fullImageURL ?? sess.previewImageURL ?? sess.directory
+                                    }
+                                }()
+                                let revealLabel: String = {
+                                    switch effectiveTab {
+                                    case .gif: return "Reveal GIF"
+                                    case .liveStrip, .liveReel: return "Reveal MP4"
+                                    case .collage: return "Show in Finder"
+                                    }
+                                }()
+                                let shareLabel: String = {
+                                    switch effectiveTab {
+                                    case .gif: return "Share GIF"
+                                    case .liveStrip, .liveReel: return "Share MP4"
+                                    case .collage: return "Share"
+                                    }
+                                }()
                                 Button {
                                     NSWorkspace.shared.activateFileViewerSelecting([shareAssetURL])
                                 } label: {
-                                    Label(showGIFPreview && hasGIF ? "Reveal GIF" : "Show in Finder", systemImage: "folder")
+                                    Label(revealLabel, systemImage: "folder")
                                 }
                                 .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
                                 SharePickerButton(
                                     items: [shareAssetURL],
-                                    label: showGIFPreview && hasGIF ? "Share GIF" : "Share",
+                                    label: shareLabel,
                                     palette: p
                                 )
                                 .help("Share via AirDrop, Messages, Mail, or Photos")
@@ -1890,7 +1957,7 @@ struct SessionsWorkspaceView: View {
             }
         }
         .onChange(of: state.selectedSessionID) { _, _ in
-            showGIFPreview = false
+            activeAssetTab = .collage
         }
         .confirmationDialog(
             "Delete Session \(sessionPendingDelete.map { String($0.id.prefix(8)).uppercased() } ?? "")?",
@@ -2585,6 +2652,170 @@ private struct ShareAnchorRepresentable: NSViewRepresentable {
             DispatchQueue.main.async {
                 anchorView = nsView
             }
+        }
+    }
+}
+
+private struct LiveVideoModeSelector: View {
+    @Binding var selection: LiveVideoMode
+    let palette: StudioPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Live Photo Video (.mp4)")
+                Spacer()
+                Text(selection.label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(LiveVideoMode.allCases) { mode in
+                    let active = selection == mode
+                    Button {
+                        selection = mode
+                    } label: {
+                        VStack(spacing: 6) {
+                            modeGraphic(mode)
+                                .frame(height: 34)
+                            Text(mode.label)
+                                .font(.caption2.weight(active ? .semibold : .medium))
+                                .foregroundStyle(active ? Color(studioHex: palette.accent) : Color(studioHex: palette.text))
+                                .lineLimit(1)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color(studioHex: active ? palette.selected : palette.bgPanel))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(active ? Color(studioHex: palette.accent) : Color(studioHex: palette.border), lineWidth: active ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+
+            Text(selection.summary)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(9)
+        .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(studioHex: palette.border), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func modeGraphic(_ mode: LiveVideoMode) -> some View {
+        switch mode {
+        case .off:
+            Image(systemName: "photo")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+        case .movingStrip:
+            // Mini strip outline with tiny play symbols inside its photo slots
+            VStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color(studioHex: palette.accent).opacity(0.32))
+                        .frame(width: 16, height: 7)
+                }
+            }
+            .padding(3)
+            .background(Color(studioHex: palette.bgCanvas), in: RoundedRectangle(cornerRadius: 3))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(studioHex: palette.borderStrong), lineWidth: 1))
+        case .liveReel:
+            ZStack {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color(studioHex: palette.accent).opacity(0.22))
+                    .frame(width: 34, height: 24)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(studioHex: palette.accent), lineWidth: 1))
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Color(studioHex: palette.accent))
+            }
+        case .both:
+            HStack(spacing: 4) {
+                VStack(spacing: 1.5) {
+                    RoundedRectangle(cornerRadius: 1).fill(Color(studioHex: palette.accent).opacity(0.4)).frame(width: 11, height: 5)
+                    RoundedRectangle(cornerRadius: 1).fill(Color(studioHex: palette.accent).opacity(0.4)).frame(width: 11, height: 5)
+                    RoundedRectangle(cornerRadius: 1).fill(Color(studioHex: palette.accent).opacity(0.4)).frame(width: 11, height: 5)
+                }
+                .padding(2)
+                .background(Color(studioHex: palette.bgCanvas), in: RoundedRectangle(cornerRadius: 2.5))
+                .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(Color(studioHex: palette.borderStrong), lineWidth: 0.8))
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(studioHex: palette.accent).opacity(0.22))
+                        .frame(width: 22, height: 18)
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(studioHex: palette.accent), lineWidth: 0.8))
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(Color(studioHex: palette.accent))
+                }
+            }
+        }
+    }
+}
+
+private struct LoopingVideoPlayerView: NSViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let url: URL
+
+    final class Coordinator {
+        var currentURL: URL?
+        var queuePlayer: AVQueuePlayer?
+        var looper: AVPlayerLooper?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = false
+        load(url: url, into: view, coordinator: context.coordinator)
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if context.coordinator.currentURL != url {
+            load(url: url, into: nsView, coordinator: context.coordinator)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: Coordinator) {
+        coordinator.queuePlayer?.pause()
+        coordinator.looper = nil
+        coordinator.queuePlayer = nil
+        coordinator.currentURL = nil
+        nsView.player = nil
+    }
+
+    private func load(url: URL, into view: AVPlayerView, coordinator: Coordinator) {
+        coordinator.queuePlayer?.pause()
+        let item = AVPlayerItem(url: url)
+        let queue = AVQueuePlayer(playerItem: item)
+        queue.isMuted = true
+        let looper = AVPlayerLooper(player: queue, templateItem: item)
+        coordinator.currentURL = url
+        coordinator.queuePlayer = queue
+        coordinator.looper = looper
+        view.player = queue
+        if !reduceMotion {
+            queue.play()
         }
     }
 }

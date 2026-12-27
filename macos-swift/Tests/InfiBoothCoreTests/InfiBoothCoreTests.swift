@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -1161,5 +1162,146 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(swatches.count, PhotoFilterPreset.allCases.count)
         let orig = try XCTUnwrap(swatches[.none])
         XCTAssertLessThanOrEqual(max(orig.width, orig.height), 120)
+    }
+
+    func testMJPEGStreamSplitterRingBufferAndLiveVideoMP4Exports() async throws {
+        // 1. MJPEGStreamSplitter handles chunked frames AND embedded EXIF APP1 thumbnails containing FF D8 ... FF D9
+        let frame1PNG = try makeTestPNG(width: 160, height: 120, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+        }
+        let frame2PNG = try makeTestPNG(width: 160, height: 120, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.3, blue: 0.9, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+        }
+        let cg1 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(frame1PNG as CFData, nil)), 0, nil))
+        let cg2 = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(frame2PNG as CFData, nil)), 0, nil))
+        let jpg1 = try XCTUnwrap(CollageRenderer.jpegData(from: cg1, quality: 0.85))
+        let jpg2 = try XCTUnwrap(CollageRenderer.jpegData(from: cg2, quality: 0.85))
+
+        // Inject a synthetic EXIF APP1 segment containing an embedded FF D8 .. FF D9 thumbnail right after SOI of jpg1
+        var jpgWithEXIF = Data([0xFF, 0xD8])
+        let fakeThumb = Data([0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0xFF, 0xD8, 0x11, 0x22, 0xFF, 0xD9])
+        let segLen = UInt16(fakeThumb.count + 2)
+        jpgWithEXIF.append(contentsOf: [0xFF, 0xE1, UInt8(segLen >> 8), UInt8(segLen & 0xFF)])
+        jpgWithEXIF.append(fakeThumb)
+        jpgWithEXIF.append(jpg1.dropFirst(2))
+
+        var combined = Data([0x00, 0x12, 0x34]) // leading garbage bytes
+        combined.append(jpgWithEXIF)
+        combined.append(jpg2)
+
+        var splitter = MJPEGStreamSplitter()
+        var extracted: [Data] = []
+        var offset = 0
+        while offset < combined.count {
+            let end = min(combined.count, offset + 37)
+            extracted.append(contentsOf: splitter.append(combined[offset..<end]))
+            offset = end
+        }
+        XCTAssertEqual(extracted.count, 2)
+        XCTAssertEqual(extracted[0], jpgWithEXIF)
+        XCTAssertEqual(extracted[1], jpg2)
+
+        // 2. LiveMotionRingBuffer keeps only frames inside windowSeconds and resets cleanly
+        let ring = LiveMotionRingBuffer(maxFrames: 10)
+        ring.append(frame: .jpeg(jpg1), timestamp: 10.0)
+        ring.append(frame: .jpeg(jpg2), timestamp: 11.2)
+        ring.append(frame: .jpeg(jpg1), timestamp: 12.5)
+        let recent = ring.snapshot(windowSeconds: 1.5, now: 12.6)
+        XCTAssertEqual(recent.count, 2)
+        ring.reset()
+        XCTAssertTrue(ring.snapshot(windowSeconds: 5.0, now: 12.6).isEmpty)
+
+        // 3. EventSettings.liveVideoMode defaults to .off on legacy JSON and round-trips cleanly
+        let legacy = try JSONDecoder().decode(EventSettings.self, from: #"{"countdown":3}"#.data(using: .utf8)!)
+        XCTAssertEqual(legacy.liveVideoMode, .off)
+        let encoded = try JSONEncoder().encode(EventSettings(liveVideoMode: .movingStrip))
+        let roundTripped = try JSONDecoder().decode(EventSettings.self, from: encoded)
+        XCTAssertEqual(roundTripped.liveVideoMode, .movingStrip)
+
+        // 4. LiveVideoExporter encodes valid playable H.264 MP4s for both Moving Strip and Live Reel
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-live-mp4-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let doc = LayoutDocument(
+            name: "Strip",
+            page: LayoutPage(width: 360, height: 640),
+            layers: [
+                LayoutLayer(type: .photo, name: "P1", x: 20, y: 40, width: 320, height: 240, source: 0),
+                LayoutLayer(type: .photo, name: "P2", x: 20, y: 320, width: 320, height: 240, source: 1),
+            ]
+        )
+        let clip0: [LiveMotionFrame] = [.jpeg(jpg1), .jpeg(jpg2), .jpeg(jpg1)]
+        let clip1: [LiveMotionFrame] = [.jpeg(jpg2), .jpeg(jpg1), .jpeg(jpg2)]
+
+        let stripURL = tmp.appendingPathComponent("live_strip.mp4")
+        let stripOK = await LiveVideoExporter.exportMovingStripMP4(
+            document: doc,
+            slotClips: [clip0, clip1],
+            finalStills: [jpg1, jpg2],
+            photoFilters: [.none, .bw],
+            outputURL: stripURL,
+            maxDimension: 480,
+            fps: 12
+        )
+        XCTAssertTrue(stripOK)
+        let stripAsset = AVURLAsset(url: stripURL)
+        let stripTracks = try await stripAsset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(stripTracks.count, 1)
+        let stripDuration = try await stripAsset.load(.duration).seconds
+        XCTAssertGreaterThan(stripDuration, 1.0)
+
+        let reelURL = tmp.appendingPathComponent("live_reel.mp4")
+        let reelOK = await LiveVideoExporter.exportLiveReelMP4(
+            slotClips: [clip0, clip1],
+            finalStills: [jpg1, jpg2],
+            photoFilters: [.none, .warmFilm],
+            outputURL: reelURL,
+            maxDimension: 480,
+            fps: 12
+        )
+        XCTAssertTrue(reelOK)
+        let reelAsset = AVURLAsset(url: reelURL)
+        let reelTracks = try await reelAsset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(reelTracks.count, 1)
+        let reelDuration = try await reelAsset.load(.duration).seconds
+        XCTAssertGreaterThan(reelDuration, 1.0)
+
+        // 5. Store persistence, Videos/ client export, and Watchlist Drive sync pick up both MP4s
+        let paths = AppPaths(dataRoot: tmp.appendingPathComponent("data", isDirectory: true))
+        try paths.ensureDirectories()
+        let store = EventAndSessionStore(paths: paths)
+        let ev = EventRecord(name: "ZV-E10 Live Gig", settings: EventSettings(liveVideoMode: .both))
+        try store.saveEvent(ev)
+        let stripBytes = try Data(contentsOf: stripURL)
+        let reelBytes = try Data(contentsOf: reelURL)
+        let saved = try store.saveCompletedSession(
+            event: ev,
+            captureImages: [jpg1, jpg2],
+            collageJPEG: jpg1,
+            liveStripMP4: stripBytes,
+            liveReelMP4: reelBytes
+        )
+        XCTAssertEqual(saved.liveStripURL?.lastPathComponent, "live_strip.mp4")
+        XCTAssertEqual(saved.liveReelURL?.lastPathComponent, "live_reel.mp4")
+
+        let listed = store.listSessions(eventID: ev.id)
+        XCTAssertEqual(listed.first?.liveStripURL?.lastPathComponent, "live_strip.mp4")
+        XCTAssertEqual(listed.first?.liveReelURL?.lastPathComponent, "live_reel.mp4")
+
+        let exportOut = try store.exportEventSessions(
+            eventID: ev.id,
+            eventName: ev.name,
+            to: tmp.appendingPathComponent("exports", isDirectory: true)
+        )
+        XCTAssertEqual(exportOut.videoCount, 2)
+
+        let scanner = SessionWatchlistScanner(paths: paths)
+        let pending = scanner.pendingCandidates(eventID: ev.id, includeRawOriginals: false)
+        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_strip.mp4" }))
+        XCTAssertTrue(pending.contains(where: { $0.fileURL.lastPathComponent == "live_reel.mp4" }))
     }
 }
