@@ -193,6 +193,9 @@ public final class StudioAppState {
     public var shutterFlashEnabled: Bool {
         didSet { schedulePrefWrite(section: "Operator", key: "SHUTTER_FLASH", value: shutterFlashEnabled ? "true" : "false") }
     }
+    public var showCaptureCropGuide: Bool {
+        didSet { schedulePrefWrite(section: "Operator", key: "CAPTURE_CROP_GUIDE", value: showCaptureCropGuide ? "true" : "false") }
+    }
 
     // Customizable Top Header items
     public var showVersionInToolbar: Bool {
@@ -438,6 +441,7 @@ public final class StudioAppState {
         self.filterReviewStyle = FilterReviewStyle(rawValue: prefs.readValue(section: "Operator", key: "FILTER_REVIEW_STYLE", default: "sheet")) ?? .sheet
         self.countdownAudioEnabled = prefs.readValue(section: "Operator", key: "COUNTDOWN_AUDIO", default: "true").lowercased() != "false"
         self.shutterFlashEnabled = prefs.readValue(section: "Operator", key: "SHUTTER_FLASH", default: "true").lowercased() != "false"
+        self.showCaptureCropGuide = prefs.readValue(section: "Operator", key: "CAPTURE_CROP_GUIDE", default: "false").lowercased() == "true"
 
         self.showVersionInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_VERSION", default: "true").lowercased() != "false"
         self.showCameraChipInToolbar = prefs.readValue(section: "Operator", key: "TOOLBAR_CAMERA", default: "true").lowercased() != "false"
@@ -1526,7 +1530,7 @@ public final class StudioAppState {
                 let filteredPhotos: [Data] = rawDatas.enumerated().map { idx, data in
                     PhotoProcessor.processJPEGData(data, mirror: false, filter: chosenFilters[idx], quality: 0.94)
                 }
-                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, filters: chosenFilters) : nil
+                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, filters: chosenFilters, frameDelay: ev.settings.gifFrameDelay) : nil
                 guard let summary = try? storeCopy.saveCompletedSession(
                     event: ev,
                     captureImages: filteredPhotos,
@@ -1846,7 +1850,7 @@ public final class StudioAppState {
                           let collageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
                         return nil
                     }
-                    let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas) : nil
+                    let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(from: rawDatas, frameDelay: ev.settings.gifFrameDelay) : nil
                     return try? storeCopy.saveCompletedSession(
                         event: ev,
                         captureImages: rawDatas,

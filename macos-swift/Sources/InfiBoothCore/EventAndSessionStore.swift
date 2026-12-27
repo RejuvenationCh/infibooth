@@ -1,5 +1,25 @@
 import Foundation
 
+public enum GIFSpeedPreset: Double, CaseIterable, Identifiable, Sendable {
+    case fast = 0.40
+    case normal = 0.65
+    case slow = 1.00
+
+    public var id: Double { rawValue }
+
+    public var label: String {
+        switch self {
+        case .fast: return "Fast (0.4s)"
+        case .normal: return "Normal (0.65s)"
+        case .slow: return "Slow (1.0s)"
+        }
+    }
+
+    public static func nearest(to delay: Double) -> GIFSpeedPreset {
+        allCases.min(by: { abs($0.rawValue - delay) < abs($1.rawValue - delay) }) ?? .normal
+    }
+}
+
 public struct EventSettings: Codable, Equatable, Sendable {
     public var templates: [String]
     public var countdown: Int
@@ -11,6 +31,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
     public var publicGallery: Bool
     public var driveFolderURL: String?
     public var generateGIF: Bool
+    public var gifFrameDelay: Double
 
     enum CodingKeys: String, CodingKey {
         case templates, countdown, filters
@@ -21,6 +42,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         case publicGallery = "public_gallery"
         case driveFolderURL = "drive_folder_url"
         case generateGIF = "generate_gif"
+        case gifFrameDelay = "gif_frame_delay"
     }
 
     public init(
@@ -33,7 +55,8 @@ public struct EventSettings: Codable, Equatable, Sendable {
         printCopies: Int = 1,
         publicGallery: Bool = false,
         driveFolderURL: String? = nil,
-        generateGIF: Bool = true
+        generateGIF: Bool = true,
+        gifFrameDelay: Double = 0.65
     ) {
         self.templates = templates
         self.countdown = countdown
@@ -45,6 +68,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.publicGallery = publicGallery
         self.driveFolderURL = driveFolderURL
         self.generateGIF = generateGIF
+        self.gifFrameDelay = max(0.2, min(2.0, gifFrameDelay))
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +83,16 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.publicGallery = try c.decodeIfPresent(Bool.self, forKey: .publicGallery) ?? false
         self.driveFolderURL = try c.decodeIfPresent(String.self, forKey: .driveFolderURL)
         self.generateGIF = try c.decodeIfPresent(Bool.self, forKey: .generateGIF) ?? true
+        let rawDelay = try c.decodeIfPresent(Double.self, forKey: .gifFrameDelay) ?? 0.65
+        self.gifFrameDelay = max(0.2, min(2.0, rawDelay))
+    }
+
+    /// Estimated total seconds for a full automatic booth sequence with `shotCount` captures.
+    public func estimatedSessionDurationSeconds(shotCount: Int) -> Int {
+        let shots = max(1, shotCount)
+        let cd = max(1, countdown)
+        let gap = max(0, betweenShotDelay)
+        return shots * cd + max(0, shots - 1) * gap
     }
 }
 

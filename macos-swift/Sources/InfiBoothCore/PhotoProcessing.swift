@@ -129,6 +129,22 @@ public enum PhotoProcessor {
         guard let base = decodeOrientedCGImage(from: data, maxPixelSize: max(64, maxPixelSize)) else {
             return [:]
         }
+        return generateFilterSwatches(from: base, maxPixelSize: maxPixelSize)
+    }
+
+    /// Generates small visual preview swatches for all filter presets from an in-memory CGImage (e.g. live preview frame).
+    public static func generateFilterSwatches(
+        from cgImage: CGImage,
+        maxPixelSize: Int = 140
+    ) -> [PhotoFilterPreset: CGImage] {
+        let limit = CGFloat(max(64, maxPixelSize))
+        let longest = CGFloat(max(cgImage.width, cgImage.height))
+        let base: CGImage = {
+            if longest > limit, let scaled = CollageRenderer.downscaleCGImage(cgImage, scale: limit / longest) {
+                return scaled
+            }
+            return cgImage
+        }()
         var results: [PhotoFilterPreset: CGImage] = [:]
         results.reserveCapacity(PhotoFilterPreset.allCases.count)
         for preset in PhotoFilterPreset.allCases {

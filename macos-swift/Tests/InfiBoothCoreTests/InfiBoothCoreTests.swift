@@ -1113,4 +1113,53 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(cached.photoSlotCount, 2)
         XCTAssertEqual(cached.pageWidth, 1080)
     }
+
+    func testVisualUXHelpersGIFSpeedPacingCropGuideAndCGImageSwatches() throws {
+        // Legacy EventSettings JSON defaults gifFrameDelay to 0.65
+        let legacyJSON = #"{"countdown":4,"between_shot_delay":2}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(EventSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.gifFrameDelay, 0.65, accuracy: 0.001)
+        XCTAssertEqual(GIFSpeedPreset.nearest(to: 0.42), .fast)
+        XCTAssertEqual(GIFSpeedPreset.nearest(to: 0.65), .normal)
+        XCTAssertEqual(GIFSpeedPreset.nearest(to: 1.10), .slow)
+
+        // Session pacing duration: 3 shots * 4s + 2 gaps * 2s = 16s
+        XCTAssertEqual(decoded.estimatedSessionDurationSeconds(shotCount: 3), 16)
+        XCTAssertEqual(decoded.estimatedSessionDurationSeconds(shotCount: 1), 4)
+
+        // Primary photo aspect ratio + slot crop guide geometry
+        let doc = LayoutDocument(
+            page: LayoutPage(width: 1080, height: 1920),
+            layers: [
+                LayoutLayer(type: .image, name: "Overlay", x: 0, y: 0, width: 1080, height: 1920),
+                LayoutLayer(type: .photo, name: "Slot 1", x: 60, y: 200, width: 960, height: 540, source: 0),
+            ]
+        )
+        let ratio = try XCTUnwrap(doc.primaryPhotoAspectRatio)
+        XCTAssertEqual(ratio, 16.0 / 9.0, accuracy: 0.01)
+
+        // 16:9 slot inside 3:2 (600x400) live preview -> full width 600, height 337.5 centered vertically
+        let wideGuide = LayoutDocument.cropGuideRect(aspectRatio: 16.0 / 9.0, in: CGSize(width: 600, height: 400))
+        XCTAssertEqual(wideGuide.width, 600, accuracy: 0.5)
+        XCTAssertEqual(wideGuide.height, 337.5, accuracy: 0.5)
+        XCTAssertEqual(wideGuide.minY, 31.25, accuracy: 0.5)
+
+        // 3:4 portrait slot inside 3:2 (600x400) live preview -> full height 400, width 300 centered horizontally
+        let tallGuide = LayoutDocument.cropGuideRect(aspectRatio: 0.75, in: CGSize(width: 600, height: 400))
+        XCTAssertEqual(tallGuide.height, 400, accuracy: 0.5)
+        XCTAssertEqual(tallGuide.width, 300, accuracy: 0.5)
+        XCTAssertEqual(tallGuide.minX, 150, accuracy: 0.5)
+
+        // Live CGImage filter swatches produce all 6 presets scaled cleanly
+        let png = try makeTestPNG(width: 300, height: 200, hasAlpha: false) { ctx in
+            ctx.setFillColor(CGColor(srgbRed: 0.85, green: 0.35, blue: 0.25, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        }
+        let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+        let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let swatches = PhotoProcessor.generateFilterSwatches(from: cg, maxPixelSize: 120)
+        XCTAssertEqual(swatches.count, PhotoFilterPreset.allCases.count)
+        let orig = try XCTUnwrap(swatches[.none])
+        XCTAssertLessThanOrEqual(max(orig.width, orig.height), 120)
+    }
 }

@@ -200,6 +200,32 @@ public struct LayoutDocument: Codable, Equatable, Identifiable, Sendable {
         layers.filter { $0.type == .photo }.count
     }
 
+    /// Aspect ratio (`width / height`) of the primary photo slot for live-view framing guides.
+    public var primaryPhotoAspectRatio: CGFloat? {
+        let photoLayers = layers.filter { $0.type == .photo && $0.visible && $0.width > 1 && $0.height > 1 }
+        guard let first = photoLayers.min(by: { ($0.source ?? 0) < ($1.source ?? 0) }) else {
+            return nil
+        }
+        return CGFloat(first.width / first.height)
+    }
+
+    /// Centered crop rectangle of `aspectRatio` fitted inside `container`.
+    public static func cropGuideRect(aspectRatio: CGFloat, in container: CGSize) -> CGRect {
+        guard aspectRatio > 0.05, container.width > 0, container.height > 0 else {
+            return CGRect(origin: .zero, size: container)
+        }
+        let containerRatio = container.width / container.height
+        if aspectRatio > containerRatio {
+            let w = container.width
+            let h = w / aspectRatio
+            return CGRect(x: 0, y: (container.height - h) * 0.5, width: w, height: h)
+        } else {
+            let h = container.height
+            let w = h * aspectRatio
+            return CGRect(x: (container.width - w) * 0.5, y: 0, width: w, height: h)
+        }
+    }
+
     public static func load(from url: URL) throws -> LayoutDocument {
         let data = try Data(contentsOf: url)
         return try JSONDecoder().decode(LayoutDocument.self, from: data)

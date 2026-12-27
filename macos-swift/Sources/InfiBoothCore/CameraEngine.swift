@@ -252,6 +252,11 @@ public final class CameraEngine: NSObject {
         previewGate.setRenderConfig(filter: filter)
     }
 
+    /// Returns the most recent unfiltered camera preview frame for live filter swatch generation.
+    public func currentUnfilteredPreviewCGImage() -> CGImage? {
+        previewGate.snapshotRawCGAndConfig().cg
+    }
+
     public nonisolated static func resolveVideoDeviceID(preferredID: String, available: [VideoDeviceInfo]) -> String? {
         guard !available.isEmpty else { return nil }
         if !preferredID.isEmpty, available.contains(where: { $0.id == preferredID }) {
@@ -501,9 +506,11 @@ public final class CameraEngine: NSObject {
                     continue
                 }
                 let cfg = self.previewGate.renderConfig()
+                let gate = self.previewGate
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
                     guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime),
                           let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
+                    gate.setLatestRawCG(cg)
                     return PhotoProcessor.process(cgImage: cg, mirror: cfg.mirror, filter: cfg.filter)
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }

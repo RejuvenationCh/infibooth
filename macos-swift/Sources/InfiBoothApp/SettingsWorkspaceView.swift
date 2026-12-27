@@ -223,42 +223,246 @@ struct SettingsWorkspaceView: View {
             }
 
             Section("Panel Layout") {
-                Picker("Panel Arrangement", selection: $state.panelsSwapped) {
-                    Text("Layers Left / Inspector Right").tag(false)
-                    Text("Inspector Left / Layers Right").tag(true)
+                HStack(spacing: 10) {
+                    panelLayoutCard(
+                        title: "Layers Left",
+                        subtitle: "Inspector Right",
+                        swapped: false,
+                        palette: p
+                    )
+                    panelLayoutCard(
+                        title: "Inspector Left",
+                        subtitle: "Layers Right",
+                        swapped: true,
+                        palette: p
+                    )
                 }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 2)
             }
 
             Section("Capture & Filter Review") {
                 Toggle("Countdown & Shutter Sounds", isOn: $state.countdownAudioEnabled)
                 Toggle("Screen Flash on Capture", isOn: $state.shutterFlashEnabled)
 
-                Picker("Visitor Filter Picker", selection: $state.filterReviewStyle) {
-                    ForEach(FilterReviewStyle.allCases) { style in
-                        Text(style.label).tag(style)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Visitor Filter Picker")
+                        .font(.callout)
+                    HStack(spacing: 10) {
+                        filterReviewCard(style: .sheet, palette: p)
+                        filterReviewCard(style: .inline, palette: p)
                     }
+                    Text("Shown after the last shot before saving whenever Photo Filters are enabled for the event.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-
-                Text("Shown after the last shot before saving whenever Photo Filters are enabled for the event.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
             }
 
             Section("Frame Editor Canvas") {
-                Picker("Drafting Mat Style", selection: $state.canvasBackdrop) {
-                    ForEach(CanvasBackdropStyle.allCases) { style in
-                        Text(style.label).tag(style)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Drafting Mat Style")
+                        .font(.callout)
+                    HStack(spacing: 10) {
+                        ForEach(CanvasBackdropStyle.allCases) { style in
+                            backdropPreviewCard(style: style, palette: p)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 2)
 
                 Toggle("Enable Smart Snap by default", isOn: $state.defaultSnap)
                 Toggle("Show Center & Print-Safe Guides by default", isOn: $state.defaultGuides)
                 Toggle("Show Live Magenta Measurements by default", isOn: $state.defaultMeasurements)
             }
         }
+    }
+
+    private func panelLayoutCard(title: String, subtitle: String, swapped: Bool, palette p: StudioPalette) -> some View {
+        let active = state.panelsSwapped == swapped
+        return Button {
+            state.panelsSwapped = swapped
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    if swapped {
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.accent).opacity(0.32)).frame(width: 28)
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.bgCanvas))
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.borderStrong).opacity(0.55)).frame(width: 22)
+                    } else {
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.borderStrong).opacity(0.55)).frame(width: 22)
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.bgCanvas))
+                        RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.accent).opacity(0.32)).frame(width: 28)
+                    }
+                }
+                .frame(height: 36)
+                .padding(5)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color(studioHex: p.accent))
+                    }
+                }
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(active ? Color(studioHex: p.selected) : Color(studioHex: p.bgPanel))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(active ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: active ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func filterReviewCard(style: FilterReviewStyle, palette p: StudioPalette) -> some View {
+        let active = state.filterReviewStyle == style
+        return Button {
+            state.filterReviewStyle = style
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(studioHex: p.bgCanvas))
+                    if style == .sheet {
+                        VStack(spacing: 4) {
+                            HStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 2).fill(Color(studioHex: p.borderStrong).opacity(0.5)).frame(width: 20, height: 22)
+                                VStack(spacing: 3) {
+                                    RoundedRectangle(cornerRadius: 2).fill(Color(studioHex: p.accent).opacity(0.45)).frame(height: 8)
+                                    RoundedRectangle(cornerRadius: 2).fill(Color(studioHex: p.borderStrong).opacity(0.4)).frame(height: 8)
+                                }
+                            }
+                            .padding(5)
+                        }
+                        .frame(width: 82, height: 32)
+                        .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.16), radius: 4, y: 2)
+                    } else {
+                        VStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 3).fill(Color(studioHex: p.bgRaised))
+                            HStack(spacing: 3) {
+                                ForEach(0..<4, id: \.self) { i in
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(i == 1 ? Color(studioHex: p.accent).opacity(0.65) : Color(studioHex: p.borderStrong).opacity(0.5))
+                                }
+                            }
+                            .frame(height: 11)
+                        }
+                        .padding(5)
+                    }
+                }
+                .frame(height: 44)
+
+                HStack {
+                    Text(style.label)
+                        .font(.caption.weight(active ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color(studioHex: p.accent))
+                    }
+                }
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(active ? Color(studioHex: p.selected) : Color(studioHex: p.bgPanel))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(active ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: active ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func backdropPreviewCard(style: CanvasBackdropStyle, palette p: StudioPalette) -> some View {
+        let active = state.canvasBackdrop == style
+        return Button {
+            state.canvasBackdrop = style
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Canvas { ctx, size in
+                    ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(studioHex: p.bgCanvas)))
+                    let dotColor = Color(studioHex: p.text2).opacity(p.isDark ? 0.35 : 0.30)
+                    switch style {
+                    case .dotGrid:
+                        for x in stride(from: 8.0, to: size.width, by: 10.0) {
+                            for y in stride(from: 8.0, to: size.height, by: 10.0) {
+                                ctx.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)), with: .color(dotColor))
+                            }
+                        }
+                    case .crosshair:
+                        var path = Path()
+                        for x in stride(from: 12.0, to: size.width, by: 16.0) {
+                            for y in stride(from: 10.0, to: size.height, by: 14.0) {
+                                path.move(to: CGPoint(x: x - 2.5, y: y))
+                                path.addLine(to: CGPoint(x: x + 2.5, y: y))
+                                path.move(to: CGPoint(x: x, y: y - 2.5))
+                                path.addLine(to: CGPoint(x: x, y: y + 2.5))
+                            }
+                        }
+                        ctx.stroke(path, with: .color(dotColor), lineWidth: 1)
+                    case .plain:
+                        break
+                    }
+                    let paperRect = CGRect(x: size.width * 0.34, y: size.height * 0.18, width: size.width * 0.32, height: size.height * 0.64)
+                    ctx.fill(Path(roundedRect: paperRect, cornerRadius: 2), with: .color(Color.white.opacity(0.92)))
+                }
+                .frame(height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 0.75))
+
+                HStack(spacing: 4) {
+                    Text(style.label)
+                        .font(.caption.weight(active ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if active {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color(studioHex: p.accent))
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(active ? Color(studioHex: p.selected) : Color(studioHex: p.bgPanel))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(active ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: active ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func headerAndIdentityForm(_ p: StudioPalette) -> some View {

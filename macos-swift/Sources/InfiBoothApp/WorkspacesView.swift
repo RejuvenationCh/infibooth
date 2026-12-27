@@ -50,6 +50,8 @@ struct CaptureWorkspaceView: View {
     @State private var keyMonitor: Any?
     /// `nil` targets all photos in inline review; otherwise targets a specific photo index.
     @State private var inlineFilterTargetSlot: Int? = nil
+    @State private var showFramePickerPopover: Bool = false
+    @State private var showFilterPickerPopover: Bool = false
 
     private var proofKey: String {
         "\(state.editor.document.id):\(state.editor.document.layers.count):\(state.capturedPhotos.count):\(state.activeTemplateURL?.lastPathComponent ?? "")"
@@ -209,10 +211,8 @@ struct CaptureWorkspaceView: View {
             Text("Frame")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Menu {
-                ForEach(state.templates, id: \.filename) { t in
-                    Button(t.name) { state.loadTemplate(url: t.url) }
-                }
+            Button {
+                showFramePickerPopover.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Text(state.editor.document.name)
@@ -223,11 +223,28 @@ struct CaptureWorkspaceView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
+                .studioMenuChrome(p)
             }
-            .menuStyle(.borderlessButton)
-            .studioMenuChrome(p)
+            .buttonStyle(.plain)
             .frame(maxWidth: 200, alignment: .leading)
             .disabled(state.isSavingPendingSession)
+            .help("Choose a frame visually for this event")
+            .popover(isPresented: $showFramePickerPopover, arrowEdge: .bottom) {
+                CaptureFramePickerPopover(
+                    templates: state.templates,
+                    activeURL: state.activeTemplateURL,
+                    revision: state.templateThumbnailRevision,
+                    palette: p,
+                    onPick: { url in
+                        state.loadTemplate(url: url)
+                        showFramePickerPopover = false
+                    },
+                    onOpenFramesTab: {
+                        showFramePickerPopover = false
+                        state.activeTab = .frames
+                    }
+                )
+            }
         }
 
         HStack(spacing: 6) {
@@ -235,18 +252,8 @@ struct CaptureWorkspaceView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if state.isFiltersAllowedForActiveEvent {
-                Menu {
-                    ForEach(PhotoFilterPreset.allCases) { preset in
-                        Button {
-                            state.setPhotoFilter(preset)
-                        } label: {
-                            if state.camera.activeFilter == preset {
-                                Label(preset.label, systemImage: "checkmark")
-                            } else {
-                                Text(preset.label)
-                            }
-                        }
-                    }
+                Button {
+                    showFilterPickerPopover.toggle()
                 } label: {
                     HStack(spacing: 5) {
                         Text(state.camera.activeFilter.label)
@@ -257,10 +264,29 @@ struct CaptureWorkspaceView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
+                    .studioMenuChrome(p)
                 }
-                .menuStyle(.borderlessButton)
-                .studioMenuChrome(p)
+                .buttonStyle(.plain)
                 .frame(maxWidth: 145, alignment: .leading)
+                .help("Preview and pick a photo filter")
+                .popover(isPresented: $showFilterPickerPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Photo Filter")
+                            .font(.subheadline.weight(.semibold))
+                        LiveFilterSwatchGrid(
+                            selected: state.camera.activeFilter,
+                            sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                            palette: p,
+                            onSelect: { preset in
+                                state.setPhotoFilter(preset)
+                                showFilterPickerPopover = false
+                            }
+                        )
+                    }
+                    .padding(14)
+                    .frame(width: 340)
+                    .background(Color(studioHex: p.bgPanel))
+                }
             } else {
                 Button("Enable") {
                     state.enableFiltersForActiveEvent()
@@ -283,6 +309,16 @@ struct CaptureWorkspaceView: View {
             .controlSize(.small)
 
         Button {
+            state.showCaptureCropGuide.toggle()
+        } label: {
+            Image(systemName: "crop")
+                .symbolRenderingMode(.hierarchical)
+        }
+        .studioButton(p, variant: state.showCaptureCropGuide ? .primary : .subtle, compact: true)
+        .help(state.showCaptureCropGuide ? "Hide frame photo-slot crop guide" : "Show frame photo-slot crop guide on live preview")
+        .accessibilityLabel(state.showCaptureCropGuide ? "Slot crop guide on" : "Slot crop guide off")
+
+        Button {
             state.countdownAudioEnabled.toggle()
         } label: {
             Image(systemName: state.countdownAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
@@ -302,6 +338,12 @@ struct CaptureWorkspaceView: View {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                        .overlay {
+                            if state.showCaptureCropGuide,
+                               let ratio = state.editor.document.primaryPhotoAspectRatio {
+                                SlotCropGuideOverlay(aspectRatio: ratio)
+                            }
+                        }
                 } else {
                     ContentUnavailableView {
                         Label(
@@ -1061,7 +1103,7 @@ struct EventsWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
     @State private var searchText: String = ""
     @State private var pendingDeleteEvent: EventRecord?
-    @State private var templateThumbnails: [String: NSImage] = [:]
+    @State private var pendingDeleteFrame: (filename: String, url: URL, name: String)?
     @State private var savedBannerVisible: Bool = false
 
     private var filteredEvents: [EventRecord] {
@@ -1306,32 +1348,46 @@ struct EventsWorkspaceView: View {
                             } else {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: cardMinWidth), spacing: 10)], spacing: 10) {
                                     ForEach(eventTemplates, id: \.filename) { item in
+                                        let isActiveFrame = state.activeTemplateURL == item.url
                                         VStack(alignment: .leading, spacing: 6) {
-                                            ZStack {
+                                            ZStack(alignment: .topLeading) {
                                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                                     .fill(Color(studioHex: p.bgCanvas))
-                                                if let thumb = templateThumbnails[item.url.path] {
-                                                    Image(nsImage: thumb)
-                                                        .resizable()
-                                                        .aspectRatio(contentMode: .fit)
-                                                        .padding(6)
-                                                } else {
-                                                    Image(systemName: "photo.on.rectangle")
-                                                        .foregroundStyle(.secondary)
+                                                AsyncTemplateCanvasThumb(
+                                                    url: item.url,
+                                                    revision: state.templateThumbnailRevision,
+                                                    maxPixelSize: 260,
+                                                    isDark: p.isDark
+                                                )
+                                                .padding(8)
+                                                if isActiveFrame {
+                                                    HStack(spacing: 3) {
+                                                        Image(systemName: "checkmark.circle.fill")
+                                                            .font(.caption2)
+                                                        Text("Active")
+                                                            .font(.caption2.weight(.semibold))
+                                                    }
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color(studioHex: p.accent), in: Capsule())
+                                                    .padding(6)
                                                 }
                                             }
                                             .frame(height: cardThumbHeight)
 
                                             Text(item.name)
-                                                .font(.caption.weight(.semibold))
-                                                .lineLimit(1)
+                                                .font(.caption.weight(isActiveFrame ? .semibold : .medium))
+                                                .lineLimit(2)
 
                                             HStack(spacing: 5) {
-                                                Button("Edit") {
+                                                Button(isActiveFrame ? "Edit" : "Use") {
                                                     state.loadTemplate(url: item.url)
-                                                    state.activeTab = .frames
+                                                    if isActiveFrame {
+                                                        state.activeTab = .frames
+                                                    }
                                                 }
-                                                .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+                                                .studioButton(p, variant: isActiveFrame ? .primary : .secondary, compact: true, fullWidth: true)
 
                                                 Button {
                                                     state.duplicateTemplate(url: item.url)
@@ -1339,22 +1395,22 @@ struct EventsWorkspaceView: View {
                                                     Image(systemName: "plus.square.on.square")
                                                 }
                                                 .studioButton(p, variant: .secondary, compact: true)
-                                                .help("Duplicate frame")
+                                                .help("Duplicate \(item.name)")
 
                                                 Button {
-                                                    state.deleteTemplate(url: item.url)
+                                                    pendingDeleteFrame = item
                                                 } label: {
                                                     Image(systemName: "trash")
                                                 }
                                                 .studioButton(p, variant: .destructive, compact: true)
-                                                .help("Delete frame")
+                                                .help("Delete \(item.name)")
                                             }
                                         }
                                         .padding(8)
-                                        .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .background(Color(studioHex: isActiveFrame ? p.selected : p.bgPanel), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .stroke(Color(studioHex: p.border), lineWidth: 1)
+                                                .stroke(isActiveFrame ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isActiveFrame ? 1.5 : 1)
                                         )
                                     }
                                 }
@@ -1438,6 +1494,12 @@ struct EventsWorkspaceView: View {
                                         .contentTransition(.numericText())
                                 }
                             }
+                            SessionPacingTimelineView(
+                                settings: state.events[idx].settings,
+                                shotCount: max(1, state.editor.document.captureCount),
+                                palette: p
+                            )
+
                             Toggle("Allow Photo Filters", isOn: Binding(
                                 get: { state.events[idx].settings.filters },
                                 set: { val in
@@ -1446,17 +1508,13 @@ struct EventsWorkspaceView: View {
                                 }
                             ))
                             Toggle("Generate Animated GIF", isOn: $state.events[idx].settings.generateGIF)
-                            Toggle("Enable Printing", isOn: $state.events[idx].settings.printEnabled)
-                            if state.events[idx].settings.printEnabled {
-                                Stepper(value: $state.events[idx].settings.printCopies, in: 1...6) {
-                                    LabeledContent("Default Print Copies") {
-                                        Text("\(state.events[idx].settings.printCopies)")
-                                            .monospacedDigit()
-                                    }
-                                }
+                            if state.events[idx].settings.generateGIF {
+                                GIFSpeedPreviewBar(
+                                    frameDelay: $state.events[idx].settings.gifFrameDelay,
+                                    palette: p
+                                )
                             }
                             Toggle("Enable Guest Share QR", isOn: $state.events[idx].settings.shareEnabled)
-                            Toggle("Include in Public Event Gallery", isOn: $state.events[idx].settings.publicGallery)
                         }
                     }
                     .formStyle(.grouped)
@@ -1474,9 +1532,6 @@ struct EventsWorkspaceView: View {
                 .background(Color(studioHex: p.bgApp))
             }
         }
-        .task(id: state.templates.map { $0.url.path }) {
-            await loadTemplateThumbnailsAsync()
-        }
         .alert("Delete Event?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
@@ -1492,6 +1547,26 @@ struct EventsWorkspaceView: View {
         } message: {
             Text("This removes \"\(pendingDeleteEvent?.name ?? "")\" and its event configuration from disk.")
         }
+        .confirmationDialog(
+            "Delete Frame \"\(pendingDeleteFrame?.name ?? "")\"?",
+            isPresented: Binding(
+                get: { pendingDeleteFrame != nil },
+                set: { if !$0 { pendingDeleteFrame = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Frame", role: .destructive) {
+                if let frame = pendingDeleteFrame {
+                    state.deleteTemplate(url: frame.url)
+                }
+                pendingDeleteFrame = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteFrame = nil
+            }
+        } message: {
+            Text("This permanently deletes this frame template from the event.")
+        }
     }
 
     private func saveEventAsync(_ ev: EventRecord) {
@@ -1504,24 +1579,6 @@ struct EventsWorkspaceView: View {
             }.value
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             savedBannerVisible = false
-        }
-    }
-
-    private func loadTemplateThumbnailsAsync() async {
-        let items = state.templates
-        for item in items {
-            if Task.isCancelled { return }
-            let path = item.url.path
-            if templateThumbnails[path] != nil { continue }
-            let url = item.url
-            let cg = await Task.detached(priority: .utility) {
-                guard let doc = try? LayoutDocument.load(from: url) else { return nil as CGImage? }
-                return CollageRenderer.renderCGImage(document: doc, photoJPEGs: [], scale: 0.16)
-            }.value
-            if Task.isCancelled { return }
-            if let cg {
-                templateThumbnails[path] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }
         }
     }
 }
@@ -1761,44 +1818,51 @@ struct SessionsWorkspaceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                             HStack(spacing: 8) {
+                                let shareAssetURL = (showGIFPreview ? sess.gifURL : nil) ?? sess.fullImageURL ?? sess.previewImageURL ?? sess.directory
                                 Button {
-                                    let revealURL = (showGIFPreview ? sess.gifURL : nil) ?? sess.fullImageURL ?? sess.previewImageURL ?? sess.directory
-                                    NSWorkspace.shared.activateFileViewerSelecting([revealURL])
+                                    NSWorkspace.shared.activateFileViewerSelecting([shareAssetURL])
                                 } label: {
                                     Label(showGIFPreview && hasGIF ? "Reveal GIF" : "Show in Finder", systemImage: "folder")
                                 }
                                 .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
-                                if let shareURL = sess.shareURL, !shareURL.isEmpty {
-                                    Button {
-                                        showQR.toggle()
-                                    } label: {
-                                        Label("QR Code", systemImage: "qrcode")
-                                    }
-                                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                                    .popover(isPresented: $showQR) {
-                                        VStack(spacing: 10) {
-                                            if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
-                                                Image(nsImage: qr)
-                                                    .interpolation(.none)
-                                                    .resizable()
-                                                    .frame(width: 200, height: 200)
-                                            }
-                                            Text(shareURL)
-                                                .font(.caption2.monospaced())
-                                                .lineLimit(2)
-                                        }
-                                        .padding(16)
-                                    }
-                                } else if state.isDriveConfigured {
-                                    Button {
-                                        state.uploadSessionToDrive(sess)
-                                    } label: {
-                                        Label(state.isUploadingToDrive ? "Uploading…" : "Upload", systemImage: "icloud.and.arrow.up")
-                                    }
-                                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                                    .disabled(state.isUploadingToDrive)
+                                SharePickerButton(
+                                    items: [shareAssetURL],
+                                    label: showGIFPreview && hasGIF ? "Share GIF" : "Share",
+                                    palette: p
+                                )
+                                .help("Share via AirDrop, Messages, Mail, or Photos")
+                            }
+
+                            if let shareURL = sess.shareURL, !shareURL.isEmpty {
+                                Button {
+                                    showQR.toggle()
+                                } label: {
+                                    Label("Guest QR Code", systemImage: "qrcode")
                                 }
+                                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                                .popover(isPresented: $showQR) {
+                                    VStack(spacing: 10) {
+                                        if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
+                                            Image(nsImage: qr)
+                                                .interpolation(.none)
+                                                .resizable()
+                                                .frame(width: 200, height: 200)
+                                        }
+                                        Text(shareURL)
+                                            .font(.caption2.monospaced())
+                                            .lineLimit(2)
+                                    }
+                                    .padding(16)
+                                }
+                            } else if state.isDriveConfigured {
+                                Button {
+                                    state.uploadSessionToDrive(sess)
+                                } label: {
+                                    Label(state.isUploadingToDrive ? "Uploading…" : "Upload to Drive", systemImage: "icloud.and.arrow.up")
+                                }
+                                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                                .disabled(state.isUploadingToDrive)
                             }
                         }
                         .padding(14)
@@ -1999,26 +2063,33 @@ struct CameraWorkspaceView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Picker("Photo Filter", selection: Binding(
-                        get: { state.camera.activeFilter },
-                        set: { state.setPhotoFilter($0) }
-                    )) {
-                        ForEach(PhotoFilterPreset.allCases) { preset in
-                            Text(preset.label).tag(preset)
-                        }
-                    }
-                    .disabled(!state.isFiltersAllowedForActiveEvent)
-                    if !state.isFiltersAllowedForActiveEvent {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Filters are disabled for this event.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Text("Photo Filter")
                             Spacer()
-                            Button("Enable") {
-                                state.enableFiltersForActiveEvent()
+                            Text(state.camera.activeFilter.label)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if state.isFiltersAllowedForActiveEvent {
+                            LiveFilterSwatchGrid(
+                                selected: state.camera.activeFilter,
+                                sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                                palette: p,
+                                onSelect: { state.setPhotoFilter($0) }
+                            )
+                        } else {
+                            HStack {
+                                Text("Filters are disabled for this event.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Enable") {
+                                    state.enableFiltersForActiveEvent()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2)
                             }
-                            .buttonStyle(.link)
-                            .font(.caption2)
                         }
                     }
 
@@ -2061,6 +2132,459 @@ struct CameraWorkspaceView: View {
         }
         .onAppear {
             state.refreshVideoDevices()
+        }
+    }
+}
+
+// MARK: - Reusable Visual UX Helpers
+
+private struct AsyncTemplateCanvasThumb: View {
+    let url: URL
+    let revision: Int
+    let maxPixelSize: CGFloat
+    let isDark: Bool
+
+    @State private var loaded: TemplateThumbnailInfo?
+
+    var body: some View {
+        let info = loaded ?? CollageRenderer.cachedTemplateThumbnail(at: url, maxPixelSize: maxPixelSize)
+        Group {
+            if let info {
+                Image(decorative: info.cgImage, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .shadow(color: .black.opacity(isDark ? 0.45 : 0.16), radius: 4, y: 2)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: "\(url.path):\(revision):\(Int(round(maxPixelSize)))") {
+            let target = url
+            let px = maxPixelSize
+            let rendered = await Task.detached(priority: .utility) {
+                CollageRenderer.templateThumbnail(at: target, maxPixelSize: px)
+            }.value
+            if !Task.isCancelled {
+                loaded = rendered
+            }
+        }
+    }
+}
+
+private struct CaptureFramePickerPopover: View {
+    let templates: [(filename: String, url: URL, name: String)]
+    let activeURL: URL?
+    let revision: Int
+    let palette: StudioPalette
+    let onPick: (URL) -> Void
+    let onOpenFramesTab: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Select Frame")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Edit Frames…", action: onOpenFramesTab)
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+
+            if templates.isEmpty {
+                ContentUnavailableView(
+                    "No Frames in This Event",
+                    systemImage: "photo.on.rectangle.angled",
+                    description: Text("Open the Frames tab to create or import a frame.")
+                )
+                .frame(height: 160)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(templates, id: \.filename) { item in
+                            let isActive = activeURL == item.url
+                            let cached = CollageRenderer.cachedTemplateThumbnail(at: item.url, maxPixelSize: 240)
+                            Button {
+                                onPick(item.url)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .topLeading) {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color(studioHex: palette.bgCanvas))
+                                        AsyncTemplateCanvasThumb(
+                                            url: item.url,
+                                            revision: revision,
+                                            maxPixelSize: 240,
+                                            isDark: palette.isDark
+                                        )
+                                        .padding(8)
+                                        if isActive {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(Color(studioHex: palette.accent))
+                                                .padding(6)
+                                        }
+                                    }
+                                    .frame(height: 112)
+
+                                    Text(item.name)
+                                        .font(.caption.weight(isActive ? .semibold : .medium))
+                                        .foregroundStyle(Color(studioHex: palette.text))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+
+                                    if let cached {
+                                        Text("\(cached.pageWidth)×\(cached.pageHeight) · \(cached.photoSlotCount)p")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(Color(studioHex: isActive ? palette.selected : palette.bgRaised))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(isActive ? Color(studioHex: palette.accent) : Color(studioHex: palette.border), lineWidth: isActive ? 1.5 : 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 360)
+            }
+        }
+        .padding(14)
+        .frame(width: 360)
+        .background(Color(studioHex: palette.bgPanel))
+    }
+}
+
+private struct SlotCropGuideOverlay: View {
+    let aspectRatio: CGFloat
+
+    private var ratioLabel: String {
+        let presets: [(CGFloat, String)] = [
+            (16.0 / 9.0, "16:9"),
+            (3.0 / 2.0, "3:2"),
+            (4.0 / 3.0, "4:3"),
+            (1.0, "1:1"),
+            (3.0 / 4.0, "3:4"),
+            (2.0 / 3.0, "2:3"),
+            (9.0 / 16.0, "9:16"),
+        ]
+        if let match = presets.first(where: { abs($0.0 - aspectRatio) < 0.04 }) {
+            return "\(match.1) slot crop"
+        }
+        return String(format: "%.2f:1 slot crop", Double(aspectRatio))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let guide = LayoutDocument.cropGuideRect(aspectRatio: aspectRatio, in: geo.size)
+            ZStack(alignment: .topTrailing) {
+                Canvas { ctx, size in
+                    var mask = Path()
+                    mask.addRect(CGRect(origin: .zero, size: size))
+                    mask.addRect(guide)
+                    ctx.fill(mask, with: .color(Color.black.opacity(0.46)), style: FillStyle(eoFill: true))
+
+                    // Subtle rule-of-thirds framing lines inside the visible slot crop.
+                    var thirds = Path()
+                    for i in 1...2 {
+                        let gx = guide.minX + guide.width * CGFloat(i) / 3.0
+                        thirds.move(to: CGPoint(x: gx, y: guide.minY))
+                        thirds.addLine(to: CGPoint(x: gx, y: guide.maxY))
+                        let gy = guide.minY + guide.height * CGFloat(i) / 3.0
+                        thirds.move(to: CGPoint(x: guide.minX, y: gy))
+                        thirds.addLine(to: CGPoint(x: guide.maxX, y: gy))
+                    }
+                    ctx.stroke(thirds, with: .color(Color.white.opacity(0.24)), lineWidth: 0.75)
+                    ctx.stroke(Path(guide), with: .color(Color.white.opacity(0.85)), lineWidth: 1.25)
+                }
+
+                Text(ratioLabel)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.62), in: Capsule())
+                    .offset(x: -(geo.size.width - guide.maxX) - 8, y: guide.minY + 8)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct LiveFilterSwatchGrid: View {
+    let selected: PhotoFilterPreset
+    let sourceCG: CGImage?
+    let palette: StudioPalette
+    let onSelect: (PhotoFilterPreset) -> Void
+
+    @State private var swatches: [PhotoFilterPreset: CGImage] = [:]
+
+    private static let fallbackSampleCG: CGImage? = {
+        let w = 160
+        let h = 108
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        // Warm studio portrait-tone backdrop + balanced highlights/shadows so every filter reads clearly.
+        let colors = [
+            CGColor(srgbRed: 0.20, green: 0.28, blue: 0.42, alpha: 1),
+            CGColor(srgbRed: 0.85, green: 0.62, blue: 0.46, alpha: 1),
+            CGColor(srgbRed: 0.94, green: 0.84, blue: 0.72, alpha: 1),
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: CGFloat(w), y: CGFloat(h)), options: [])
+        }
+        ctx.setFillColor(CGColor(srgbRed: 0.76, green: 0.24, blue: 0.22, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: 18, y: 20, width: 46, height: 46))
+        ctx.setFillColor(CGColor(srgbRed: 0.22, green: 0.54, blue: 0.44, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: 96, y: 42, width: 46, height: 46))
+        ctx.setFillColor(CGColor(srgbRed: 0.96, green: 0.82, blue: 0.68, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: 56, y: 28, width: 48, height: 48))
+        return ctx.makeImage()
+    }()
+
+    var body: some View {
+        let cols = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        LazyVGrid(columns: cols, spacing: 8) {
+            ForEach(PhotoFilterPreset.allCases) { preset in
+                let isSelected = selected == preset
+                Button {
+                    onSelect(preset)
+                } label: {
+                    VStack(spacing: 4) {
+                        ZStack(alignment: .topTrailing) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(studioHex: palette.bgCanvas))
+                            if let cg = swatches[preset] {
+                                Image(decorative: cg, scale: 1.0)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            } else {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .frame(height: 56)
+                            }
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white, Color(studioHex: palette.accent))
+                                    .padding(4)
+                            }
+                        }
+                        .frame(height: 56)
+
+                        Text(preset.label)
+                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color(studioHex: palette.accent) : Color(studioHex: palette.text))
+                            .lineLimit(1)
+                    }
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(studioHex: isSelected ? palette.selected : palette.bgRaised))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(isSelected ? Color(studioHex: palette.accent) : Color(studioHex: palette.border), lineWidth: isSelected ? 1.5 : 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .task(id: sourceCG != nil) {
+            let input = sourceCG ?? Self.fallbackSampleCG
+            guard let input else { return }
+            let generated = await Task.detached(priority: .userInitiated) {
+                PhotoProcessor.generateFilterSwatches(from: input, maxPixelSize: 160)
+            }.value
+            if !Task.isCancelled {
+                swatches = generated
+            }
+        }
+    }
+}
+
+private struct SessionPacingTimelineView: View {
+    let settings: EventSettings
+    let shotCount: Int
+    let palette: StudioPalette
+
+    var body: some View {
+        let shots = max(1, min(shotCount, 6))
+        let totalSeconds = settings.estimatedSessionDurationSeconds(shotCount: shotCount)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Session Pacing")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(shotCount) \(shotCount == 1 ? "shot" : "shots") · ~\(totalSeconds)s total")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color(studioHex: palette.text))
+                    .contentTransition(.numericText())
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(0..<shots, id: \.self) { idx in
+                        if idx > 0 && settings.betweenShotDelay > 0 {
+                            Text("+\(settings.betweenShotDelay)s")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .background(Color(studioHex: palette.bgPanel), in: Capsule())
+                        }
+                        HStack(spacing: 4) {
+                            Text("\(settings.countdown)s")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Color(studioHex: palette.accent))
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text("#\(idx + 1)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color(studioHex: palette.text))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color(studioHex: palette.bgPanel), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color(studioHex: palette.border), lineWidth: 0.75)
+                        )
+                    }
+                    if shotCount > shots {
+                        Text("+\(shotCount - shots) more")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(studioHex: palette.border), lineWidth: 1)
+        )
+    }
+}
+
+private struct GIFSpeedPreviewBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var frameDelay: Double
+    let palette: StudioPalette
+
+    @State private var activeBeat: Int = 0
+
+    var body: some View {
+        let selectedPreset = GIFSpeedPreset.nearest(to: frameDelay)
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("GIF Flip Speed", selection: Binding(
+                get: { selectedPreset },
+                set: { frameDelay = $0.rawValue }
+            )) {
+                ForEach(GIFSpeedPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                Text(reduceMotion ? "Tempo preview (reduced motion)" : "Live tempo preview")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        let lit = !reduceMotion && activeBeat == idx
+                        Text("\(idx + 1)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(lit ? .white : Color(studioHex: palette.text))
+                            .frame(width: 24, height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(lit ? Color(studioHex: palette.accent) : Color(studioHex: palette.bgPanel))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .stroke(Color(studioHex: palette.border), lineWidth: 0.75)
+                            )
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .background(Color(studioHex: palette.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(studioHex: palette.border), lineWidth: 1)
+        )
+        .task(id: "\(frameDelay):\(reduceMotion)") {
+            guard !reduceMotion else { return }
+            let ns = UInt64(max(0.2, frameDelay) * 1_000_000_000)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: ns)
+                guard !Task.isCancelled else { break }
+                activeBeat = (activeBeat + 1) % 3
+            }
+        }
+    }
+}
+
+private struct SharePickerButton: View {
+    let items: [Any]
+    let label: String
+    let palette: StudioPalette
+
+    @State private var anchorView: NSView?
+
+    var body: some View {
+        Button {
+            guard let anchorView else { return }
+            let picker = NSSharingServicePicker(items: items)
+            picker.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+        } label: {
+            Label(label, systemImage: "square.and.arrow.up")
+        }
+        .studioButton(palette, variant: .secondary, compact: true, fullWidth: true)
+        .background(ShareAnchorRepresentable(anchorView: $anchorView))
+    }
+}
+
+private struct ShareAnchorRepresentable: NSViewRepresentable {
+    @Binding var anchorView: NSView?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            anchorView = view
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if anchorView !== nsView {
+            DispatchQueue.main.async {
+                anchorView = nsView
+            }
         }
     }
 }
