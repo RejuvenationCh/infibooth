@@ -348,10 +348,9 @@ final class CameraTests: XCTestCase {
         )
         XCTAssertTrue(stripOK)
         let stripMP4 = try Data(contentsOf: stripURL)
-        let stripAsset = AVURLAsset(url: stripURL)
-        let stripTracks = try await stripAsset.loadTracks(withMediaType: .video)
-        XCTAssertEqual(stripTracks.count, 1)
-        let stripDur = try await stripAsset.load(.duration).seconds
+        let mp4Info = try await Self.inspectMP4VideoTrack(at: stripURL)
+        XCTAssertEqual(mp4Info.trackCount, 1)
+        let stripDur = mp4Info.durationSeconds
         XCTAssertGreaterThan(stripDur, 2.0)
 
         let motionJPEG = try XCTUnwrap(MotionPhotoPacker.pack(jpegData: collageJPEG, mp4Data: stripMP4, presentationTimestampUs: 2_000_000))
@@ -368,6 +367,14 @@ final class CameraTests: XCTestCase {
         [HW_E2E_METRICS] beauty+collage=\(String(format: "%.2f", beautyCollageSec))s plain=\(collageJPEG.count)B gif=\(gifData.count)B
         [HW_E2E_METRICS] MVIMG_strip.jpg=\(motionJPEG.count)B (embedded_mp4=\(stripMP4.count)B dur=\(String(format: "%.2f", stripDur))s)
         """)
+    }
+
+    // Keeps non-Sendable AVAssetTrack off @MainActor on macOS 15 SDKs.
+    private nonisolated static func inspectMP4VideoTrack(at url: URL) async throws -> (trackCount: Int, durationSeconds: Double) {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let duration = try await asset.load(.duration).seconds
+        return (tracks.count, duration)
     }
 
 }
