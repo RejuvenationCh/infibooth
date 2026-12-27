@@ -84,7 +84,7 @@ struct SharingWorkspaceView: View {
                     }
 
                     if !state.driveOAuthClient.isValid {
-                        Text("First time? Click \"OAuth Setup\" to import your Google Cloud Desktop `client_secret.json` (or paste Client ID & Secret) once.")
+                        Text("Click \"Add Google Account\" to configure Google OAuth credentials for this build.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -160,53 +160,20 @@ struct SharingWorkspaceView: View {
                 Section("Watchlist Auto-Upload") {
                     Toggle("Watch & Auto-Upload New Exports", isOn: $state.driveAutoUpload)
 
-                    HStack {
-                        Text("Scan Schedule")
-                        Spacer()
-                        Menu {
-                            Button("On session finish only") { state.watchIntervalSeconds = 0 }
-                            Button("Every 5 seconds + on session finish") { state.watchIntervalSeconds = 5 }
-                            Button("Every 10 seconds + on session finish") { state.watchIntervalSeconds = 10 }
-                            Button("Every 30 seconds + on session finish") { state.watchIntervalSeconds = 30 }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(watchIntervalLabel)
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(Color(studioHex: p.text))
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .menuStyle(.borderlessButton)
-                        .studioMenuChrome(p)
+                    Picker("Scan Schedule", selection: $state.watchIntervalSeconds) {
+                        Text("On session finish only").tag(0)
+                        Text("Every 5 seconds + on finish").tag(5)
+                        Text("Every 10 seconds + on finish").tag(10)
+                        Text("Every 30 seconds + on finish").tag(30)
                     }
 
-                    Toggle("Also upload camera originals to raw/ subfolder", isOn: $state.uploadOriginalsToRaw)
+                    Toggle("Also upload individual unframed photos (raw/)", isOn: $state.uploadOriginalsToRaw)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Drive Folder Layout")
-                            Spacer()
-                            Menu {
-                                ForEach(DriveFolderLayout.allCases) { layout in
-                                    Button(layout.label) {
-                                        state.driveFolderLayout = layout
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(state.driveFolderLayout.label)
-                                        .font(.callout.weight(.medium))
-                                        .foregroundStyle(Color(studioHex: p.text))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
+                        Picker("Drive Folder Layout", selection: $state.driveFolderLayout) {
+                            ForEach(DriveFolderLayout.allCases) { layout in
+                                Text(layout.label).tag(layout)
                             }
-                            .menuStyle(.borderlessButton)
-                            .studioMenuChrome(p)
                         }
                         Text(state.driveFolderLayout.summary)
                             .font(.caption2)
@@ -332,20 +299,6 @@ struct SharingWorkspaceView: View {
         }
         .studioButton(p, variant: .primary, compact: true)
         .disabled(state.isSigningInDrive)
-
-        Button {
-            showOAuthSheet = true
-        } label: {
-            Label("OAuth Setup", systemImage: "key")
-        }
-        .studioButton(p, variant: .secondary, compact: true)
-    }
-
-    private var watchIntervalLabel: String {
-        switch state.watchIntervalSeconds {
-        case 0: return "On session finish only"
-        default: return "Every \(state.watchIntervalSeconds)s + on finish"
-        }
     }
 
     private func qrStationPane(_ p: StudioPalette) -> some View {

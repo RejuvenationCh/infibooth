@@ -9,20 +9,20 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .flatWithRaw: return "Combined (finals at root + raw/)"
-        case .perSessionRaw: return "Finals at root + raw/<session>/"
-        case .perSessionAll: return "Separate folder per session"
+        case .flatWithRaw: return "One folder for all photos"
+        case .perSessionRaw: return "Strips together, raw/ per group"
+        case .perSessionAll: return "Own folder per group"
         }
     }
 
     public var summary: String {
         switch self {
         case .flatWithRaw:
-            return "All collages and GIFs at event root; individual shots combined in one raw/ folder."
+            return "All strips and GIFs go straight in your Event folder; raw originals (if enabled) go into one shared raw/ folder."
         case .perSessionRaw:
-            return "All collages and GIFs at event root; individual shots separated into raw/session_<id>/."
+            return "Strips and GIFs stay together in your Event folder; each group's raw originals get their own raw/session_.../ folder."
         case .perSessionAll:
-            return "Each session gets its own session_<id>/ folder containing its collage, GIF, and optional raw/ shots."
+            return "Each booth session gets its own session_.../ folder holding its strip, GIF, and optional raw/ shots."
         }
     }
 }
