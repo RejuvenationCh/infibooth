@@ -25,6 +25,76 @@ public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
             return "Each booth session gets its own session_.../ folder holding its strip, GIF, and optional raw/ shots."
         }
     }
+
+    /// Generates a concrete folder tree sample reflecting the active event name, raw toggle, and GIF toggle.
+    public func previewTree(eventName: String, includeRaw: Bool, includeGIF: Bool = true) -> String {
+        let trimmed = eventName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let root = trimmed.isEmpty ? "Event Folder" : trimmed
+        var lines: [String] = ["\(root)/"]
+
+        switch self {
+        case .flatWithRaw:
+            lines.append("├── session_1_collage.jpg")
+            if includeGIF { lines.append("├── session_1_animated.gif") }
+            if includeRaw {
+                lines.append("├── session_2_collage.jpg")
+                lines.append("└── raw/")
+                lines.append("    ├── session_1_photo_01.jpg")
+                lines.append("    ├── session_1_photo_02.jpg")
+                lines.append("    └── session_2_photo_01.jpg")
+            } else {
+                if includeGIF {
+                    lines.append("├── session_2_collage.jpg")
+                    lines.append("└── session_2_animated.gif")
+                } else {
+                    lines.append("└── session_2_collage.jpg")
+                }
+            }
+
+        case .perSessionRaw:
+            lines.append("├── session_1_collage.jpg")
+            if includeGIF { lines.append("├── session_1_animated.gif") }
+            if includeRaw {
+                lines.append("├── session_2_collage.jpg")
+                lines.append("└── raw/")
+                lines.append("    ├── session_1/")
+                lines.append("    │   ├── photo_01.jpg")
+                lines.append("    │   └── photo_02.jpg")
+                lines.append("    └── session_2/")
+                lines.append("        └── photo_01.jpg")
+            } else {
+                lines.append("└── session_2_collage.jpg")
+                lines.append("(Enable raw/ above to create raw/session_1/ folders)")
+            }
+
+        case .perSessionAll:
+            lines.append("├── session_1/")
+            if includeRaw {
+                lines.append("│   ├── collage.jpg")
+                if includeGIF { lines.append("│   ├── animated.gif") }
+                lines.append("│   └── raw/")
+                lines.append("│       ├── photo_01.jpg")
+                lines.append("│       └── photo_02.jpg")
+            } else if includeGIF {
+                lines.append("│   ├── collage.jpg")
+                lines.append("│   └── animated.gif")
+            } else {
+                lines.append("│   └── collage.jpg")
+            }
+            lines.append("└── session_2/")
+            if includeRaw {
+                lines.append("    ├── collage.jpg")
+                lines.append("    └── raw/")
+                lines.append("        └── photo_01.jpg")
+            } else if includeGIF {
+                lines.append("    ├── collage.jpg")
+                lines.append("    └── animated.gif")
+            } else {
+                lines.append("    └── collage.jpg")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 public struct WatchlistCandidate: Equatable, Sendable {

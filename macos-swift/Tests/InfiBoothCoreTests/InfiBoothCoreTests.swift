@@ -1062,4 +1062,55 @@ final class InfiBoothCoreTests: XCTestCase {
         XCTAssertEqual(perAllShot.subfolderPath, [sidTag, "raw"])
         XCTAssertEqual(perAllShot.uploadFilename, "photo_01.jpg")
     }
+
+    func testDriveLayoutPreviewTreeAndTemplateThumbnails() throws {
+        // Live Drive folder tree preview reflects layout, raw toggle, and GIF toggle
+        let flatNoRaw = DriveFolderLayout.flatWithRaw.previewTree(eventName: "Gala Night", includeRaw: false, includeGIF: true)
+        XCTAssertTrue(flatNoRaw.contains("Gala Night/"))
+        XCTAssertTrue(flatNoRaw.contains("session_1_collage.jpg"))
+        XCTAssertTrue(flatNoRaw.contains("session_1_animated.gif"))
+        XCTAssertFalse(flatNoRaw.contains("raw/"))
+
+        let flatWithRaw = DriveFolderLayout.flatWithRaw.previewTree(eventName: "Gala Night", includeRaw: true, includeGIF: false)
+        XCTAssertFalse(flatWithRaw.contains("animated.gif"))
+        XCTAssertTrue(flatWithRaw.contains("raw/"))
+        XCTAssertTrue(flatWithRaw.contains("session_1_photo_01.jpg"))
+
+        let perRaw = DriveFolderLayout.perSessionRaw.previewTree(eventName: "Gala Night", includeRaw: true, includeGIF: true)
+        XCTAssertTrue(perRaw.contains("raw/"))
+        XCTAssertTrue(perRaw.contains("session_1/"))
+        XCTAssertTrue(perRaw.contains("photo_01.jpg"))
+
+        let perAll = DriveFolderLayout.perSessionAll.previewTree(eventName: "Gala Night", includeRaw: true, includeGIF: true)
+        XCTAssertTrue(perAll.contains("session_1/"))
+        XCTAssertTrue(perAll.contains("collage.jpg"))
+        XCTAssertTrue(perAll.contains("raw/"))
+
+        // Off-main template canvas thumbnail renders scaled preview + metadata and caches cleanly
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("infibooth-tpl-thumb-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        var doc = LayoutDocument(name: "IG Strip", page: LayoutPage(width: 1080, height: 1920))
+        doc.layers = [
+            LayoutLayer(type: .photo, name: "Slot 1", x: 90, y: 120, width: 900, height: 500, source: 0),
+            LayoutLayer(type: .photo, name: "Slot 2", x: 90, y: 680, width: 900, height: 500, source: 1),
+            LayoutLayer(type: .text, name: "Title", x: 90, y: 1240, width: 900, height: 100, text: "Test"),
+        ]
+        let url = tmp.appendingPathComponent("ig-strip.json")
+        try doc.save(to: url)
+
+        let thumb = try XCTUnwrap(CollageRenderer.templateThumbnail(at: url, maxPixelSize: 240))
+        XCTAssertEqual(thumb.pageWidth, 1080)
+        XCTAssertEqual(thumb.pageHeight, 1920)
+        XCTAssertEqual(thumb.photoSlotCount, 2)
+        XCTAssertLessThanOrEqual(max(thumb.cgImage.width, thumb.cgImage.height), 240)
+        XCTAssertEqual(Double(thumb.cgImage.width) / Double(thumb.cgImage.height), 1080.0 / 1920.0, accuracy: 0.03)
+
+        // In-memory lookup returns the cached thumbnail without disk I/O
+        let cached = try XCTUnwrap(CollageRenderer.cachedTemplateThumbnail(at: url, maxPixelSize: 240))
+        XCTAssertEqual(cached.photoSlotCount, 2)
+        XCTAssertEqual(cached.pageWidth, 1080)
+    }
 }

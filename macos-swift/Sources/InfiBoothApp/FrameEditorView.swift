@@ -887,60 +887,40 @@ struct FrameEditorView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(state.templates, id: \.filename) { item in
-                    let isActive = state.activeTemplateURL == item.url
-                    HStack(spacing: 6) {
-                        Image(systemName: isActive ? "checkmark.circle.fill" : "doc.richtext")
-                            .font(.caption)
-                            .foregroundStyle(isActive ? Color(studioHex: p.accent) : .secondary)
-                            .accessibilityHidden(true)
-
-                        Text(item.name)
-                            .font(.callout.weight(isActive ? .semibold : .regular))
-                            .lineLimit(1)
-
-                        Spacer()
-
-                        Button {
-                            state.requestGuardedNavigation {
-                                state.duplicateTemplate(url: item.url)
-                            }
-                        } label: {
-                            Image(systemName: "plus.square.on.square")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Duplicate \(item.name)")
-
-                        Button {
-                            pendingDeleteTemplate = item
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.caption)
-                                .foregroundStyle(Color(studioHex: p.error))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Delete \(item.name)")
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isActive ? Color(studioHex: p.selected) : .clear)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.requestGuardedNavigation {
-                            state.loadTemplate(url: item.url)
-                            sidebarMode = .layers
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(state.templates, id: \.filename) { item in
+                            let isActive = state.activeTemplateURL == item.url
+                            FrameCanvasPickerCard(
+                                name: item.name,
+                                url: item.url,
+                                isActive: isActive,
+                                revision: state.templateThumbnailRevision,
+                                palette: p,
+                                onSelect: {
+                                    state.requestGuardedNavigation {
+                                        state.loadTemplate(url: item.url)
+                                    }
+                                },
+                                onOpenLayers: {
+                                    state.requestGuardedNavigation {
+                                        state.loadTemplate(url: item.url)
+                                        sidebarMode = .layers
+                                    }
+                                },
+                                onDuplicate: {
+                                    state.requestGuardedNavigation {
+                                        state.duplicateTemplate(url: item.url)
+                                    }
+                                },
+                                onDelete: {
+                                    pendingDeleteTemplate = item
+                                }
+                            )
                         }
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                    .padding(8)
                 }
-                .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
         }
@@ -2523,5 +2503,139 @@ private struct CustomFrameSheet: View {
         .padding(18)
         .frame(width: 380)
         .background(Color(studioHex: palette.bgPanel))
+    }
+}
+
+private struct FrameCanvasPickerCard: View {
+    let name: String
+    let url: URL
+    let isActive: Bool
+    let revision: Int
+    let palette: StudioPalette
+    let onSelect: () -> Void
+    let onOpenLayers: () -> Void
+    let onDuplicate: () -> Void
+    let onDelete: () -> Void
+
+    @State private var loadedInfo: TemplateThumbnailInfo?
+    @ScaledMetric(relativeTo: .body) private var previewHeight: CGFloat = 136
+
+    var body: some View {
+        let info = loadedInfo ?? CollageRenderer.cachedTemplateThumbnail(at: url, maxPixelSize: 280)
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(studioHex: palette.bgCanvas))
+
+                if let info {
+                    Image(decorative: info.cgImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .shadow(color: .black.opacity(palette.isDark ? 0.48 : 0.18), radius: 5, y: 2)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if isActive {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                        Text("Active")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color(studioHex: palette.accent), in: Capsule())
+                    .padding(7)
+                }
+            }
+            .frame(height: previewHeight)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name)
+                    .font(.callout.weight(isActive ? .semibold : .medium))
+                    .foregroundStyle(Color(studioHex: palette.text))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: 6) {
+                    if let info {
+                        Text("\(info.pageWidth)×\(info.pageHeight) · \(info.photoSlotCount) \(info.photoSlotCount == 1 ? "photo" : "photos")")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("Loading preview…")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button(action: onDuplicate) {
+                        Image(systemName: "plus.square.on.square")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Duplicate \(name)")
+                    .accessibilityLabel("Duplicate \(name)")
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                            .foregroundStyle(Color(studioHex: palette.error))
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Delete \(name)")
+                    .accessibilityLabel("Delete \(name)")
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(studioHex: isActive ? palette.selected : palette.bgRaised))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isActive ? Color(studioHex: palette.accent) : Color(studioHex: palette.border), lineWidth: isActive ? 1.5 : 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onSelect()
+        }
+        .contextMenu {
+            Button("Edit Layers", action: onOpenLayers)
+            Button("Duplicate Frame", action: onDuplicate)
+            Divider()
+            Button("Delete Frame", role: .destructive, action: onDelete)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isActive ? "\(name), active frame" : name)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityAction(named: "Edit Layers", onOpenLayers)
+        .accessibilityAction(named: "Duplicate Frame", onDuplicate)
+        .accessibilityAction(named: "Delete Frame", onDelete)
+        .task(id: "\(url.path):\(revision)") {
+            let target = url
+            let rendered = await Task.detached(priority: .utility) {
+                CollageRenderer.templateThumbnail(at: target, maxPixelSize: 280)
+            }.value
+            if !Task.isCancelled {
+                loadedInfo = rendered
+            }
+        }
     }
 }

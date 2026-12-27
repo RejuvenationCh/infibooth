@@ -169,7 +169,7 @@ struct SharingWorkspaceView: View {
 
                     Toggle("Also upload individual unframed photos (raw/)", isOn: $state.uploadOriginalsToRaw)
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Picker("Drive Folder Layout", selection: $state.driveFolderLayout) {
                             ForEach(DriveFolderLayout.allCases) { layout in
                                 Text(layout.label).tag(layout)
@@ -178,6 +178,30 @@ struct SharingWorkspaceView: View {
                         Text(state.driveFolderLayout.summary)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Sample in Google Drive")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Text(
+                                state.driveFolderLayout.previewTree(
+                                    eventName: state.activeEvent?.name ?? "My Event",
+                                    includeRaw: state.uploadOriginalsToRaw,
+                                    includeGIF: state.activeEvent?.settings.generateGIF ?? true
+                                )
+                            )
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(Color(studioHex: p.text))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(studioHex: p.border), lineWidth: 1)
+                        )
                     }
 
                     Toggle("Public guest links (anyone with link can view)", isOn: $state.driveMakePublic)

@@ -15,6 +15,32 @@ private final class CachedThumbnailEntry: @unchecked Sendable {
     }
 }
 
+public struct TemplateThumbnailInfo: Sendable {
+    public let cgImage: CGImage
+    public let pageWidth: Int
+    public let pageHeight: Int
+    public let photoSlotCount: Int
+
+    public init(cgImage: CGImage, pageWidth: Int, pageHeight: Int, photoSlotCount: Int) {
+        self.cgImage = cgImage
+        self.pageWidth = pageWidth
+        self.pageHeight = pageHeight
+        self.photoSlotCount = photoSlotCount
+    }
+}
+
+private final class CachedTemplateThumbnailEntry: @unchecked Sendable {
+    let info: TemplateThumbnailInfo
+    let mtime: Double
+    let fileSize: Int
+
+    init(info: TemplateThumbnailInfo, mtime: Double, fileSize: Int) {
+        self.info = info
+        self.mtime = mtime
+        self.fileSize = fileSize
+    }
+}
+
 /// High-DPI native CoreGraphics renderer for v3 LayoutDocuments + QR code generator.
 public enum CollageRenderer {
     public static func render(
@@ -187,6 +213,12 @@ public enum CollageRenderer {
         return cache
     }()
 
+    private nonisolated(unsafe) static let templateThumbnailCache: NSCache<NSString, CachedTemplateThumbnailEntry> = {
+        let cache = NSCache<NSString, CachedTemplateThumbnailEntry>()
+        cache.countLimit = 64
+        return cache
+    }()
+
     private static func fastCacheKey(for uri: String) -> String {
         let utf8 = uri.utf8
         let n = utf8.count
@@ -260,6 +292,39 @@ public enum CollageRenderer {
         img.addRepresentation(rep)
         qrCache.setObject(img, forKey: key)
         return img
+    }
+
+    /// Pure in-memory lookup (zero disk stat syscalls, safe for SwiftUI body).
+    public static func cachedTemplateThumbnail(at url: URL, maxPixelSize: CGFloat = 260) -> TemplateThumbnailInfo? {
+        let key = "\(Int(round(maxPixelSize))):\(url.path)" as NSString
+        return templateThumbnailCache.object(forKey: key)?.info
+    }
+
+    /// Off-main-thread miniature canvas renderer for frame picker cards with mtime + size cache revalidation.
+    public static func templateThumbnail(at url: URL, maxPixelSize: CGFloat = 260) -> TemplateThumbnailInfo? {
+        let key = "\(Int(round(maxPixelSize))):\(url.path)" as NSString
+        let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let fileSize = vals?.fileSize ?? 0
+        if let cached = templateThumbnailCache.object(forKey: key),
+           cached.mtime == mtime, cached.fileSize == fileSize {
+            return cached.info
+        }
+        guard let doc = try? LayoutDocument.load(from: url) else { return nil }
+        let longest = max(1.0, CGFloat(max(doc.page.width, doc.page.height)))
+        let scale = min(1.0, max(48.0, maxPixelSize) / longest)
+        guard let cg = renderCGImage(document: doc, photoCGImages: [], scale: scale) else { return nil }
+        let info = TemplateThumbnailInfo(
+            cgImage: cg,
+            pageWidth: doc.page.width,
+            pageHeight: doc.page.height,
+            photoSlotCount: doc.captureCount
+        )
+        templateThumbnailCache.setObject(
+            CachedTemplateThumbnailEntry(info: info, mtime: mtime, fileSize: fileSize),
+            forKey: key
+        )
+        return info
     }
 
     /// Pure in-memory lookup (zero disk stat syscalls, safe for SwiftUI body).

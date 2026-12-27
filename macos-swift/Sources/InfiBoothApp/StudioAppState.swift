@@ -252,6 +252,7 @@ public final class StudioAppState {
     /// Shared/legacy templates in `templates/` available for one-click import into an event.
     public var sharedTemplates: [(filename: String, url: URL, name: String)] = []
     public var activeTemplateURL: URL?
+    public var templateThumbnailRevision: Int = 0
 
     public var activeEvent: EventRecord? {
         events.first(where: { $0.id == selectedEventID })
@@ -1112,6 +1113,7 @@ public final class StudioAppState {
                 if self.selectedEventID == eventID {
                     self.templates = updatedList
                 }
+                self.templateThumbnailRevision &+= 1
                 if eventID != nil { self.refreshEventStats() }
                 let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
                 self.statusMessage = msg
