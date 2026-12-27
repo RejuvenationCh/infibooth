@@ -25,4 +25,5 @@ jobs:
         working-directory: macos-swift
         run: |
           bash ./build_swift_app.sh --no-bundle-gphoto2
+          plutil -lint dist/InfiBooth.app/Contents/Info.plist
           codesign --verify --deep --strict dist/InfiBooth.app

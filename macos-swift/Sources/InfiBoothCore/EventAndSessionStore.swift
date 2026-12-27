@@ -72,9 +72,6 @@ public struct EventSettings: Codable, Equatable, Sendable {
     public var beautyStrength: Double
     public var filterStrength: Double
     public var shareEnabled: Bool
-    public var printEnabled: Bool
-    public var printCopies: Int
-    public var publicGallery: Bool
     public var driveFolderURL: String?
     public var generateGIF: Bool
     public var gifFrameDelay: Double
@@ -87,9 +84,6 @@ public struct EventSettings: Codable, Equatable, Sendable {
         case filterStrength = "filter_strength"
         case betweenShotDelay = "between_shot_delay"
         case shareEnabled = "share_enabled"
-        case printEnabled = "print_enabled"
-        case printCopies = "print_copies"
-        case publicGallery = "public_gallery"
         case driveFolderURL = "drive_folder_url"
         case generateGIF = "generate_gif"
         case gifFrameDelay = "gif_frame_delay"
@@ -102,9 +96,6 @@ public struct EventSettings: Codable, Equatable, Sendable {
         betweenShotDelay: Int = 2,
         filters: Bool = true,
         shareEnabled: Bool = true,
-        printEnabled: Bool = false,
-        printCopies: Int = 1,
-        publicGallery: Bool = false,
         driveFolderURL: String? = nil,
         generateGIF: Bool = true,
         gifFrameDelay: Double = 0.65,
@@ -121,9 +112,6 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.beautyStrength = max(0.15, min(1.0, beautyStrength))
         self.filterStrength = max(0.2, min(1.0, filterStrength))
         self.shareEnabled = shareEnabled
-        self.printEnabled = printEnabled
-        self.printCopies = max(1, printCopies)
-        self.publicGallery = publicGallery
         self.driveFolderURL = driveFolderURL
         self.generateGIF = generateGIF
         self.gifFrameDelay = max(0.2, min(2.0, gifFrameDelay))
@@ -142,9 +130,6 @@ public struct EventSettings: Codable, Equatable, Sendable {
         let rawFilterStrength = try c.decodeIfPresent(Double.self, forKey: .filterStrength) ?? 1.0
         self.filterStrength = max(0.2, min(1.0, rawFilterStrength))
         self.shareEnabled = try c.decodeIfPresent(Bool.self, forKey: .shareEnabled) ?? true
-        self.printEnabled = try c.decodeIfPresent(Bool.self, forKey: .printEnabled) ?? false
-        self.printCopies = max(1, try c.decodeIfPresent(Int.self, forKey: .printCopies) ?? 1)
-        self.publicGallery = try c.decodeIfPresent(Bool.self, forKey: .publicGallery) ?? false
         self.driveFolderURL = try c.decodeIfPresent(String.self, forKey: .driveFolderURL)
         self.generateGIF = try c.decodeIfPresent(Bool.self, forKey: .generateGIF) ?? true
         let rawDelay = try c.decodeIfPresent(Double.self, forKey: .gifFrameDelay) ?? 0.65
@@ -470,7 +455,12 @@ public struct EventAndSessionStore: Sendable {
                 ]
                 let preview = previewCandidates.first { fm.fileExists(atPath: $0.path) }
                 let full = fullCandidates.first { fm.fileExists(atPath: $0.path) }
-                let hasMotion = full.map { MotionPhotoPacker.hasMotionPhotoHeader(at: $0) } ?? false
+                let hasMotion: Bool
+                if let persisted = raw["has_motion_photo"] as? Bool {
+                    hasMotion = persisted
+                } else {
+                    hasMotion = full.map { MotionPhotoPacker.hasMotionPhotoHeader(at: $0) } ?? false
+                }
                 let gifCandidate = outputsDir.appendingPathComponent("animated.gif")
                 let gif = fm.fileExists(atPath: gifCandidate.path) ? gifCandidate : nil
                 let liveStripCandidate = outputsDir.appendingPathComponent("live_strip.mp4")
@@ -568,6 +558,7 @@ public struct EventAndSessionStore: Sendable {
             try? fm.removeItem(at: targetReel)
         }
 
+        let hasMotion = MotionPhotoPacker.hasMotionPhotoHeader(in: collageJPEG)
         let now = ISO8601DateFormatter().string(from: Date())
         var record: [String: Any] = [
             "schema_version": 1,
@@ -576,6 +567,7 @@ public struct EventAndSessionStore: Sendable {
             "created_at": now,
             "status": "completed",
             "capture_count": captureImages.count,
+            "has_motion_photo": hasMotion,
             "captures": captureNames,
             "outputs": outputs,
         ]
@@ -583,7 +575,6 @@ public struct EventAndSessionStore: Sendable {
         let jsonData = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
         try jsonData.write(to: sessionDir.appendingPathComponent("session.json"), options: .atomic)
 
-        let hasMotion = MotionPhotoPacker.hasMotionPhotoHeader(in: collageJPEG)
         return SessionSummary(
             id: sid, eventID: event.id, eventName: event.name,
             createdAt: now, status: "completed", captureCount: captureImages.count,

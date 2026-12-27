@@ -1,83 +1,46 @@
 # Testing and Verification
 
-## Native Swift Test Suite (v3.0.0, current `main`)
+## Native Swift Test Suite (`v3.0.0`)
 
-Run the Swift 6 unit test suite and release build from `macos-swift/`:
+Run the Swift 6 unit test suite (strict concurrency, warnings treated as errors) and release build:
 
 ```bash
 cd macos-swift
 swift test -Xswiftc -warnings-as-errors
-swift build -c release
 bash ./build_swift_app.sh
 plutil -lint dist/InfiBooth.app/Contents/Info.plist
+codesign --verify --deep --strict dist/InfiBooth.app
 ```
 
-### Current Swift Unit Coverage (`Tests/InfiBoothCoreTests/InfiBoothCoreTests.swift`)
-
-- `testAllStudioThemesPassWCAGContrast`: verifies WCAG AA contrast across all 4 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`) and custom accent overrides.
-- `testLayoutEditorSingleAndMultiAlignDistributeAndUndo`: verifies canvas alignment, undo/redo, and continuous gesture undo transactions.
-- `testEventSessionStoreAndCoreGraphicsRenderer`: verifies event CRUD, CoreGraphics 300 DPI rendering, JPEG export, QR generation, session saving, event-scoped template isolation, import, duplication, and deletion.
-- `testPreferencesStorePreservesComments`: verifies comment-preserving reads and writes to `config.ini`.
-- `testDriveAccountsAndWatchlistDeduplication`: verifies Google OAuth client JSON parsing, multi-account storage, Watchlist `raw/` routing, upload ledger deduplication, and `gphoto2 --auto-detect` output parsing.
-
-Verified on `main` (`d5a296a`): `swift test -Xswiftc -warnings-as-errors` passed `5/5` tests in `0.078s` with `0` warnings; `build_swift_app.sh` produced a signed arm64 `dist/InfiBooth.app` (`7.4M`) with `Info.plist: OK`. Physical camera and live Google Drive upload checks remain manual operator verification.
-
----
-
-## Legacy Verification Record · 24 December 2026 (Python / Kivy v2.1.2)
-
-macOS arm64, Python 3.12.16, Kivy 2.3.1, PyInstaller 6.22.3 and bundled
-libgphoto2 2.5.34. The candidate was built from the clean commit
-`6ba27176fe7130734cdce9ceec5d09fd265e0bc3` with build ID
-`v2.0.1-14-g6ba2717`. The version remains 2.1.2.
-
-| Run | Outcome |
-| --- | --- |
-| Initial suite | 1,307 passed, 4 failed, 168 skipped. Three failures involved missing disposable templates or a default-root assumption. One password assertion matched the following comment. |
-| Default suite before packaging | 1,351 passed, 168 skips for opt-in GUI and release checks. |
-| Full suite with native Kivy, Chrome and built artifacts | 1,518 passed, 1 skipped in 69.32 s. The skipped comparison requires a real DCIM library in the checkout. Synthetic originals had zero matching bundle hashes. |
-| Mock hardware | Multi-brand model selection, capability flags, USB replug, failed release, delayed operations, duplicate attempts, capture-only disconnect, JPEG validation and explicit video selection. Included in the suite totals. |
-| Synthetic soak | 100 sessions, 303 original files. All selections, original bytes, output dimensions and session counts matched. |
-| Package | Strict signature verification, checksum validation, mounted DMG self-test, fresh library and repeat launch with existing synthetic data passed. |
-| Physical hardware and providers | Pending. No live capture, phone, printer, flash or external upload. |
-
-The soak used six 3008 × 2000 JPEG inputs and a 2400 × 3600 page for
-the first session, then three inputs and 600 × 1800 pages for 99 sessions.
-It included manifest writes, rendering, exports and verification. Total time
-was 5.224 seconds and peak RSS was 315.5 MiB. Inputs reused a solid-color
-JPEG. This measures local processing without camera transfer, network or
-countdown delays. The packaged upgrade check preserved SHA-256 hashes for
-the edited config, template, original and session manifest.
-
-## Source transfer check
-
-A fresh source ZIP was extracted on the development Mac and installed with
-`bash install.sh --with-camera` in a new virtual environment. The launcher
-self-test loaded both templates and returned `"ok": true`. The installer and
-launcher suite passed 30 checks. The source transfer uses its own dependency
-installation. See [Installation](../INSTALLATION.md).
-
-## Repeat locally
-
-Use Python 3.12 with the base, development, camera and packaging requirements.
-Set the test root before importing the app.
+Or run the full one-command setup and verification from the repository root:
 
 ```bash
-export PHOTOBOOTH_DATA_ROOT="$(mktemp -d)"
-export KIVY_HOME="$PHOTOBOOTH_DATA_ROOT/kivy"
-cp -R config.ini templates "$PHOTOBOOTH_DATA_ROOT/"
-python -m pytest -rs
-PHOTOBOOTH_KIVY_WIDGET_TESTS=1 PHOTOBOOTH_BROWSER_TESTS=1 python -m pytest -rs
+bash setup.sh --no-open
 ```
 
-The GUI run needs a macOS display, Chrome and Playwright. The default suite
-keeps manual hardware scripts out of collection. The macOS CI workflow
-uses separate jobs. Hosted macOS uses Kivy's WindowBase and mock OpenGL
-because its SDL2 display cannot create a native OpenGL pixel format.
-The GUI job exercises widget layout, event dispatch and Playwright Chromium.
-For the same browser locally, run `python -m playwright install chromium --only-shell`
-and set `PHOTOBOOTH_USE_BUNDLED_CHROMIUM=1` for the test command. Run the
-native window checks on a Mac with a display before release.
+## Unit Test Coverage (`macos-swift/Tests/InfiBoothCoreTests/`)
 
-For packaging, see [Packaging](PACKAGING.md). Run physical checks separately
-using the [production checklist](PRODUCTION-CHECKLIST.md).
+The suite covers 32 unit tests across `InfiBoothCore` (plus 1 opt-in live hardware E2E test skipped by default):
+
+- **Theme & Accessibility:** WCAG AA contrast across all 4 studio palettes (`Studio Stone`, `Archival Print`, `Darkroom Olive`, `Smoked Graphite`) and custom hex accent overrides.
+- **Frame Editor & Layout Engine:** Layer CRUD, single- and multi-layer align/distribute, undo/redo transactions, photo presets, aspect lock, crop geometry, PNG cutout auto-detection, and CoreGraphics 300 DPI rendering.
+- **Photo Processing & Beauty:** EXIF orientation, WYSIWYG mirroring, per-photo color filters, Vision + CoreImage `Photo -> Beauty -> Color` pipeline order and operator strength blending, throttled `BeautyFaceCache`, visual swatches, and looping GIF export (including direct `CGImage` single-pass export).
+- **Motion Photos & Live Video:** MJPEG stream splitting, rolling `LiveMotionRingBuffer`, `AVAssetWriter` H.264 moving strip and single-shot clip exports, single-pass `prepareProcessedClips`, Google Motion Photo XMP packing/extraction, and preview temp file cleanup.
+- **Camera & `libgphoto2`:** Process timeout and EOF pipe synchronization, bundled `gphoto2` runtime and `libgphoto2.6.dylib` resolution, summary parsing, disconnect/reconnect thresholds, shutter failure hints, and `AVFoundation` device resolution.
+- **Audio Cues:** Countdown timing modes (`perSecond`, `oncePerShot`, `oncePerSequence`), custom sound file import, and storage management.
+- **Events, Sessions & Google Drive:** Event CRUD, event-scoped template isolation, atomic session saves with persisted `has_motion_photo` flag (and legacy JPEG header fallback), safe single-session deletion, client export, comment-preserving `config.ini` writes, Google OAuth client parsing, Drive folder layout previews, and Watchlist deduplication.
+
+## Opt-In Live USB Camera E2E Test
+
+With a tethered Sony, Canon, Nikon, or Fujifilm camera connected over USB (in PC Remote mode), run the live hardware E2E test:
+
+```bash
+cd macos-swift
+INFIBOOTH_HARDWARE_TEST=1 swift test --filter testLiveUSBCameraEndToEndStreamShutterAndLiveMP4
+```
+
+This connects over persistent `libgphoto2`, records live preview bursts, fires two real full-resolution shutter captures, applies Beauty + color filters, renders a 300 DPI collage and animated GIF, encodes a moving strip MP4, and verifies byte-for-byte Google Motion Photo packing and extraction.
+
+## CI
+
+GitHub Actions (`.github/workflows/macos-tests.yml`) runs on every push to `main` and pull request on `macos-15`: shell syntax checks (`bash -n`), `swift test -Xswiftc -warnings-as-errors`, arm64 release `.app` packaging, `plutil -lint`, and strict `codesign --verify`.

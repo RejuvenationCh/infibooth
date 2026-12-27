@@ -49,8 +49,8 @@ Note on code signing: local builds are ad-hoc signed for use on the machine that
 
 Configure the camera inside the **Camera** tab (persisted under `[Camera]` in `config.ini`):
 
-- **Auto (`BACKEND = auto`, default):** Connects to any tethered USB DSLR or mirrorless camera via the bundled `gphoto2` runtime and releases macOS `PTPCamera` locks automatically when needed. Never silently falls back to the built-in webcam.
-- **gPhoto2 (`BACKEND = gphoto2`):** Explicit tethered USB DSLR / mirrorless mode for Sony, Canon, Nikon, or Fujifilm cameras. Uses the `gphoto2` runtime bundled inside `InfiBooth.app` (falling back to a system install during `swift run` development). Requires a data-capable USB cable and the camera set to PC Remote / USB tethering mode.
+- **Auto (`BACKEND = auto`, default):** Connects to any tethered USB DSLR or mirrorless camera via a persistent in-process `libgphoto2` handle bundled inside `InfiBooth.app` (falling back to bundled or system `gphoto2` CLI if needed) and releases macOS `PTPCamera` locks automatically. Never silently falls back to the built-in webcam.
+- **gPhoto2 (`BACKEND = gphoto2`):** Explicit tethered USB DSLR / mirrorless mode for Sony, Canon, Nikon, or Fujifilm cameras. Keeps a persistent USB session open for ~25 FPS live preview and fast shutter handoff without respawning CLI processes. Requires a data-capable USB cable and the camera set to PC Remote / USB tethering mode.
 - **Webcam / Capture Card (`BACKEND = opencv`):** Explicit native macOS `AVFoundation` capture for built-in cameras, USB webcams, and HDMI capture cards. Allow macOS **System Settings -> Privacy & Security -> Camera** when prompted.
 
 See [docs/CAMERA-COMPATIBILITY.md](docs/CAMERA-COMPATIBILITY.md) for camera brand setup details.
@@ -61,8 +61,8 @@ InfiBooth uploads directly from your Mac to Google Drive using OAuth 2.0 PKCE (`
 
 You can supply your Google Cloud Desktop App OAuth client in either of two ways:
 
-1. **In-app (recommended):** Open the **Sharing** tab, click **OAuth Setup**, and import your Google Cloud Console `client_secret_*.json` (or enter Client ID and Secret). Credentials are stored locally in `~/Library/Application Support/PhotoBooth/gdrive_oauth_client.json`.
-2. **Local build-time `.oauth.env` (personal machine only):** Create a gitignored `macos-swift/.oauth.env` with `INFIBOOTH_GOOGLE_CLIENT_ID` and `INFIBOOTH_GOOGLE_CLIENT_SECRET` before running `bash ./build_swift_app.sh`. Do not distribute an app bundle built with embedded OAuth secrets.
+1. **Local build-time `.oauth.env` (personal machine only):** Create a gitignored `macos-swift/.oauth.env` with `INFIBOOTH_GOOGLE_CLIENT_ID` and `INFIBOOTH_GOOGLE_CLIENT_SECRET` before running `bash setup.sh` or `bash macos-swift/build_swift_app.sh`. When bundled this way, **Sharing** goes straight to Google Sign-In with no extra setup screen. Do not distribute an app bundle built with embedded OAuth secrets.
+2. **In-app import (when no client is bundled):** Open the **Sharing** tab, click **Configure OAuth Client**, and import your Google Cloud Console `client_secret_*.json` (or enter Client ID and Secret). Credentials are stored locally in `~/Library/Application Support/PhotoBooth/gdrive_oauth_client.json`.
 
 Once signed in, click **Create Event Folder** or **Browse Folders** in **Sharing**, enable Watchlist auto-upload if desired, and export or display the live Guest QR code.
 
@@ -73,6 +73,7 @@ All writable data lives outside the `.app` bundle:
 ```text
 ~/Library/Application Support/PhotoBooth/
 ├── config.ini
+├── audio/
 ├── templates/
 ├── PhotoExports/
 ├── gdrive_accounts.json

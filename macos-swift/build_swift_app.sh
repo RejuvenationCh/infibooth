@@ -306,6 +306,12 @@ PY
   sign_quiet --force --sign - "$GPHOTO_DST/bin/gphoto2"
 fi
 
+APP_VERSION="$(sed -n 's/.*appVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$SCRIPT_DIR/Sources/InfiBoothCore/AppPaths.swift" | head -n 1)"
+if [[ -z "$APP_VERSION" ]]; then
+  echo "[ERROR] Could not read AppPaths.appVersion from Sources/InfiBoothCore/AppPaths.swift" >&2
+  exit 1
+fi
+
 OAUTH_PLIST_KEYS=""
 if [[ -f "$SCRIPT_DIR/.oauth.env" ]]; then
   # shellcheck disable=SC1091
@@ -327,8 +333,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>InfiBooth</string>
   <key>CFBundleIdentifier</key><string>local.photobooth.app</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>3.0.0</string>
-  <key>CFBundleVersion</key><string>3.0.0</string>
+  <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
+  <key>CFBundleVersion</key><string>${APP_VERSION}</string>
   <key>CFBundleIconFile</key><string>InfiBooth.icns</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

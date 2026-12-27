@@ -27,6 +27,59 @@ public enum PhotoFilterPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Thread-safe face bounding box cache for throttled Vision detection across live preview and clip frames.
+public final class BeautyFaceCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private let detectEveryFrames: Int
+    private let maxAgeSeconds: Double
+    private var framesSinceDetect: Int = 0
+    private var lastDetectTime: Double = 0
+    private var cachedFaces: [CGRect]?
+    private var _visionRunCount: Int = 0
+
+    public init(detectEveryFrames: Int = 6, maxAgeSeconds: Double = 0.35) {
+        self.detectEveryFrames = max(1, detectEveryFrames)
+        self.maxAgeSeconds = max(0, maxAgeSeconds)
+    }
+
+    public func resolveFaces(
+        now: Double = CFAbsoluteTimeGetCurrent(),
+        detect: () -> [CGRect]
+    ) -> [CGRect] {
+        lock.lock()
+        let expired = maxAgeSeconds > 0 && (now - lastDetectTime) >= maxAgeSeconds
+        if let cached = cachedFaces, framesSinceDetect < detectEveryFrames, !expired {
+            framesSinceDetect += 1
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let fresh = detect()
+        lock.lock()
+        cachedFaces = fresh
+        framesSinceDetect = 1
+        lastDetectTime = now
+        _visionRunCount += 1
+        lock.unlock()
+        return fresh
+    }
+
+    public func reset() {
+        lock.lock()
+        cachedFaces = nil
+        framesSinceDetect = 0
+        lastDetectTime = 0
+        lock.unlock()
+    }
+
+    public var visionRunCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _visionRunCount
+    }
+}
+
 /// Pure, thread-safe CoreImage + ImageIO pipeline for WYSIWYG mirror, photo filters, and looping GIF exports.
 public enum PhotoProcessor {
     // CIContext is documented thread-safe by Apple for concurrent rendering.
@@ -95,7 +148,8 @@ public enum PhotoProcessor {
         beautyEnabled: Bool = false,
         beautyStrength: Double = 0.55,
         filter: PhotoFilterPreset,
-        filterStrength: Double = 1.0
+        filterStrength: Double = 1.0,
+        faceCache: BeautyFaceCache? = nil
     ) -> CGImage {
         let needsBeauty = beautyEnabled && beautyStrength > 0.01
         let needsColor = filter != .none && filterStrength > 0.01
@@ -107,7 +161,8 @@ public enum PhotoProcessor {
             beautyEnabled: needsBeauty,
             beautyStrength: beautyStrength,
             filter: filter,
-            filterStrength: filterStrength
+            filterStrength: filterStrength,
+            faceCache: faceCache
         )
         let rect = output.extent.integral
         guard rect.width > 0, rect.height > 0,
@@ -233,17 +288,29 @@ public enum PhotoProcessor {
             )
             decoded.append(filtered)
         }
-        guard decoded.count >= 2 else { return nil }
+        return exportAnimatedGIF(from: decoded, frameDelay: frameDelay, maxPixelSize: limit)
+    }
 
-        let targetW = max(1, decoded[0].width)
-        let targetH = max(1, decoded[0].height)
+    /// Encodes an infinite-loop animated GIF directly from already-processed CGImages without re-decoding or re-filtering.
+    public static func exportAnimatedGIF(
+        from images: [CGImage],
+        frameDelay: Double = 0.65,
+        maxPixelSize: Int = 900
+    ) -> Data? {
+        guard images.count >= 2 else { return nil }
+        let limit = CGFloat(max(64, maxPixelSize))
+        let first = images[0]
+        let longest = CGFloat(max(1, max(first.width, first.height)))
+        let scale = min(1.0, limit / longest)
+        let targetW = max(1, Int(round(CGFloat(first.width) * scale)))
+        let targetH = max(1, Int(round(CGFloat(first.height) * scale)))
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         let outData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
             outData,
             UTType.gif.identifier as CFString,
-            decoded.count,
+            images.count,
             nil
         ) else {
             return nil
@@ -264,7 +331,7 @@ public enum PhotoProcessor {
             ],
         ]
 
-        for cg in decoded {
+        for cg in images {
             let normalized = normalizeFrame(cg, width: targetW, height: targetH, colorSpace: colorSpace) ?? cg
             CGImageDestinationAddImage(dest, normalized, frameProps as CFDictionary)
         }
@@ -280,7 +347,8 @@ public enum PhotoProcessor {
         beautyEnabled: Bool,
         beautyStrength: Double,
         filter: PhotoFilterPreset,
-        filterStrength: Double
+        filterStrength: Double,
+        faceCache: BeautyFaceCache? = nil
     ) -> CIImage {
         var img = input
         // Translate origin to (0, 0) so transforms stay strictly positive and predictable.
@@ -298,7 +366,7 @@ public enum PhotoProcessor {
         if beautyEnabled {
             let clampedBeauty = max(0.0, min(1.0, beautyStrength))
             if clampedBeauty > 0.01 {
-                img = applyBeauty(to: img, strength: clampedBeauty)
+                img = applyBeauty(to: img, strength: clampedBeauty, faceCache: faceCache)
             }
         }
 
@@ -315,7 +383,7 @@ public enum PhotoProcessor {
     }
 
     /// Face-aware native Vision + CoreImage beauty pass: smooths skin texture while keeping eyes, hair, and clothes sharp.
-    private static func applyBeauty(to image: CIImage, strength: Double) -> CIImage {
+    private static func applyBeauty(to image: CIImage, strength: Double, faceCache: BeautyFaceCache? = nil) -> CIImage {
         let extent = image.extent
         let minDim = Double(min(extent.width, extent.height))
         guard minDim >= 16 else { return image }
@@ -357,7 +425,7 @@ public enum PhotoProcessor {
         }
 
         // Restrict full smoothing primarily to Vision-detected faces; fall back to gentle global polish when 0 faces.
-        if let faceMask = detectFaceFeatheredMask(for: image) {
+        if let faceMask = detectFaceFeatheredMask(for: image, faceCache: faceCache) {
             let baseGlow = blend(overlay: smooth, over: image, alpha: CGFloat(0.22 * strength))
             if let maskBlend = CIFilter(name: "CIBlendWithMask") {
                 maskBlend.setValue(smooth, forKey: kCIInputImageKey)
@@ -371,10 +439,10 @@ public enum PhotoProcessor {
         return blend(overlay: smooth, over: image, alpha: CGFloat(0.35 + 0.50 * strength))
     }
 
-    private static func detectFaceFeatheredMask(for image: CIImage) -> CIImage? {
+    private static func detectFaceBoundingBoxes(for image: CIImage) -> [CGRect] {
         let extent = image.extent
         let longest = max(extent.width, extent.height)
-        guard longest >= 48 else { return nil }
+        guard longest >= 48 else { return [] }
 
         // Downscale proxy to <= 480px so Vision face detection completes in a few milliseconds even on 24MP stills.
         let proxyImage: CIImage = {
@@ -390,13 +458,20 @@ public enum PhotoProcessor {
         do {
             try handler.perform([request])
         } catch {
-            return nil
+            return []
         }
-        guard let faces = request.results, !faces.isEmpty else { return nil }
+        return (request.results ?? []).map(\.boundingBox)
+    }
+
+    private static func detectFaceFeatheredMask(for image: CIImage, faceCache: BeautyFaceCache? = nil) -> CIImage? {
+        let extent = image.extent
+        guard max(extent.width, extent.height) >= 48 else { return nil }
+        let boxes = faceCache?.resolveFaces { detectFaceBoundingBoxes(for: image) }
+            ?? detectFaceBoundingBoxes(for: image)
+        guard !boxes.isEmpty else { return nil }
 
         var combinedMask = CIImage(color: .clear).cropped(to: extent)
-        for face in faces {
-            let bb = face.boundingBox
+        for bb in boxes {
             let cx = extent.minX + (bb.midX * extent.width)
             let cy = extent.minY + (bb.midY * extent.height)
             let rx = max(12.0, bb.width * extent.width * 0.64)

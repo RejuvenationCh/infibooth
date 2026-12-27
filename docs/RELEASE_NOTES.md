@@ -2,12 +2,13 @@
 
 ## 3.0.0: Native Swift 6 / SwiftUI macOS Studio App
 
-- Rebuilt InfiBooth as a native macOS 14.0+ arm64 SwiftUI application in `macos-swift/` (`InfiBoothCore` + `InfiBoothApp`, ~7.4 MB `.app` bundle via `macos-swift/build_swift_app.sh`).
+- Rebuilt InfiBooth as a native macOS 14.0+ arm64 Swift 6 / SwiftUI application in `macos-swift/` (`InfiBoothCore` + `InfiBoothApp`, ~27 MB `.app` with bundled relocatable `gphoto2` runtime via `setup.sh` / `macos-swift/build_swift_app.sh` and DMG packager `macos-swift/build_dmg.sh`).
 - Preserves the existing `~/Library/Application Support/PhotoBooth/` data root, `config.ini`, v3 layered `templates/*.json`, and `DCIM/events/` session archive.
-- Adds startup Event Launcher with event-scoped frames, responsive centered navigation across `Capture`, `Frames`, `Events`, `Sessions`, `Sharing`, `Camera`, and `Settings`, unified single-row titlebar alignment with native drag and double-click-to-zoom (`d5a296a`).
-- Implements direct `gphoto2` USB DSLR live preview (`--capture-preview`), automatic macOS `PTPCamera` claim release, and full-resolution still capture (`--capture-image-and-download`), plus explicit `AVFoundation` webcam / capture card selection without silent fallback.
-- Adds multi-account Google Drive OAuth (`drive.file`), 1-click `Create Event Folder`, interactive folder browser, Watchlist auto-uploader (with optional `raw/` subfolder), live printable Guest QR station, and `PRIVACY.md` for Google OAuth branding verification.
-- Verified with `cd macos-swift && swift test -Xswiftc -warnings-as-errors` (`5/5` tests passing, 0 warnings) and `plutil -lint dist/InfiBooth.app/Contents/Info.plist`. Local builds remain ad-hoc signed; Developer ID signing and notarization remain pending external credentials.
+- Adds startup Event Launcher with event-scoped frames, responsive centered navigation across `Capture`, `Frames`, `Events`, `Sessions`, `Sharing`, `Camera`, and `Settings`, unified single-row titlebar alignment with native drag and double-click-to-zoom.
+- Implements persistent in-process `libgphoto2` USB DSLR live preview (~25 FPS) and fast full-resolution shutter capture (~1.4s verified on physical Sony A7C 24 MP stills), automatic macOS `PTPCamera` lock release, USB auto-reconnect, and explicit `AVFoundation` webcam / capture card mode without silent fallback.
+- Adds offline Vision + CoreImage face-aware Beauty Filter (`Photo -> Beauty -> Color`) with per-event operator strength sliders, 6 color filters with visual swatches, Visitor Review Sheet, Google Motion Photo `.jpg` (`MVIMG_`) packing and inline `LIVE` playback, animated GIF export, and customizable audio cues.
+- Adds multi-account Google Drive OAuth (`drive.file`), 1-click `Create Event Folder`, interactive folder browser, configurable Drive folder layouts, Watchlist auto-uploader, live printable Guest QR station, and `PRIVACY.md`.
+- Verified with `swift test -Xswiftc -warnings-as-errors` (32/32 unit tests passing, 0 warnings), live Sony A7C E2E hardware test (`INFIBOOTH_HARDWARE_TEST=1`), `plutil -lint`, and strict `codesign --verify`. Local builds remain ad-hoc signed; Developer ID signing and notarization remain pending external credentials.
 
 ## 2.2.0: Studio Stone UI overhaul, customizable dockable workspace & Google Drive
 

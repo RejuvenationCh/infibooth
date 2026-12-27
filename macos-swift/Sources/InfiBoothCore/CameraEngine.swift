@@ -422,8 +422,8 @@ public final class CameraEngine: NSObject {
     @ObservationIgnored private nonisolated static let streamDecodeQueue = DispatchQueue(label: "infibooth.camera.streamDecode", qos: .userInitiated)
     @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let previewGate = PreviewGate()
+    @ObservationIgnored private let previewFaceCache = BeautyFaceCache(detectEveryFrames: 6, maxAgeSeconds: 0.35)
     @ObservationIgnored private let liveRingBuffer = LiveMotionRingBuffer(maxFrames: 64)
-    @ObservationIgnored private var latestFrame: NSImage?
 
     @ObservationIgnored private var libGPhotoConfig: GPhotoLibraryConfig?
     @ObservationIgnored private var libGPhotoSession: LibGPhotoSession?
@@ -455,6 +455,7 @@ public final class CameraEngine: NSObject {
     public func setMirrorPhotos(_ enabled: Bool) {
         guard enabled != mirrorPhotos else { return }
         mirrorPhotos = enabled
+        previewFaceCache.reset()
         previewGate.setRenderConfig(mirror: enabled)
     }
 
@@ -467,6 +468,9 @@ public final class CameraEngine: NSObject {
     public func setActiveBeautyEnabled(_ enabled: Bool) {
         guard enabled != activeBeautyEnabled else { return }
         activeBeautyEnabled = enabled
+        if !enabled {
+            previewFaceCache.reset()
+        }
         previewGate.setRenderConfig(beautyEnabled: enabled)
     }
 
@@ -633,6 +637,7 @@ public final class CameraEngine: NSObject {
         connectGeneration += 1
         previewGate.setGeneration(connectGeneration)
         previewGate.setLatestRawCG(nil)
+        previewFaceCache.reset()
         liveRingBuffer.reset()
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = nil
@@ -660,9 +665,32 @@ public final class CameraEngine: NSObject {
         }
         captureSession = nil
         videoOutput = nil
-        latestFrame = nil
         previewImage = nil
         detectedSensorSize = nil
+    }
+
+    /// Bounded synchronous shutdown called on app termination so an open USB handle closes before exit.
+    public func shutdownForTermination(timeoutSeconds: TimeInterval = 1.2) {
+        let activeLibSession = libGPhotoSession
+        let activeStream = gphotoMovieStream
+        let avSession = captureSession
+        libGPhotoSession = nil
+        gphotoMovieStream = nil
+        captureSession = nil
+        stop()
+
+        let sem = DispatchSemaphore(value: 0)
+        Self.processQueue.async {
+            activeLibSession?.close()
+            activeStream?.stopGracefully(timeoutSeconds: 0.6)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + max(0.2, timeoutSeconds))
+        if let avSession {
+            videoQueue.async {
+                avSession.stopRunning()
+            }
+        }
     }
 
     /// Synchronous fallback capture (for AVFoundation / tests).
@@ -682,7 +710,7 @@ public final class CameraEngine: NSObject {
             return CollageRenderer.jpegData(from: processed, quality: 0.94)
         }
         guard bakeFilter else { return nil }
-        if let frame = latestFrame ?? previewImage {
+        if let frame = previewImage {
             return CollageRenderer.jpegData(from: frame, quality: 0.94)
         }
         return nil
@@ -760,9 +788,7 @@ public final class CameraEngine: NSObject {
             guard connectGeneration == gen else { return captured.data }
             if let data = captured.data {
                 if let cg = captured.previewCG {
-                    let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                    latestFrame = img
-                    previewImage = img
+                    previewImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 }
                 if captured.sensorSize.width > 0 && captured.sensorSize.height > 0 {
                     detectedSensorSize = captured.sensorSize
@@ -831,9 +857,7 @@ public final class CameraEngine: NSObject {
         guard connectGeneration == gen else { return captured?.0 }
         if let (data, cg, sensorSize) = captured {
             if let cg {
-                let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                latestFrame = img
-                previewImage = img
+                previewImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }
             if sensorSize.width > 0 && sensorSize.height > 0 {
                 detectedSensorSize = sensorSize
@@ -892,6 +916,7 @@ public final class CameraEngine: NSObject {
                     continue
                 }
                 let gate = self.previewGate
+                let faceCache = self.previewFaceCache
                 let ring = self.liveRingBuffer
                 let step: (data: Data?, errorCode: Int32) = await Self.runOnProcessQueue {
                     session.capturePreviewJPEG()
@@ -910,9 +935,7 @@ public final class CameraEngine: NSObject {
                                   !self.isCapturingStill,
                                   !self.isPreviewPaused else { return }
                             let size = NSSize(width: processed.width, height: processed.height)
-                            let img = NSImage(cgImage: processed, size: size)
-                            self.latestFrame = img
-                            self.previewImage = img
+                            self.previewImage = NSImage(cgImage: processed, size: size)
                             if self.detectedSensorSize == nil {
                                 self.detectedSensorSize = size
                             }
@@ -928,7 +951,8 @@ public final class CameraEngine: NSObject {
                                 beautyEnabled: cfg.beautyEnabled,
                                 beautyStrength: cfg.beautyStrength,
                                 filter: cfg.filter,
-                                filterStrength: cfg.filterStrength
+                                filterStrength: cfg.filterStrength,
+                                faceCache: faceCache
                             )
                             Task { @MainActor in
                                 deliverPreview(processed)
@@ -967,7 +991,7 @@ public final class CameraEngine: NSObject {
         gphotoPreviewTask = nil
         gphotoRuntime = nil
         gphotoPreferMovieStream = true
-        latestFrame = nil
+        previewFaceCache.reset()
         previewImage = nil
         detectedSensorSize = nil
         status = CameraStatusSnapshot(
@@ -999,6 +1023,7 @@ public final class CameraEngine: NSObject {
                     let stream = GPhotoMovieStreamSession()
                     self.gphotoMovieStream = stream
                     let gate = self.previewGate
+                    let faceCache = self.previewFaceCache
                     let ring = self.liveRingBuffer
                     let deliverPreview: @MainActor @Sendable (CGImage) -> Void = { [weak self] processed in
                         guard let self,
@@ -1006,9 +1031,7 @@ public final class CameraEngine: NSObject {
                               !self.isCapturingStill,
                               !self.isPreviewPaused else { return }
                         let size = NSSize(width: processed.width, height: processed.height)
-                        let img = NSImage(cgImage: processed, size: size)
-                        self.latestFrame = img
-                        self.previewImage = img
+                        self.previewImage = NSImage(cgImage: processed, size: size)
                         if self.detectedSensorSize == nil {
                             self.detectedSensorSize = size
                         }
@@ -1032,7 +1055,8 @@ public final class CameraEngine: NSObject {
                                     beautyEnabled: cfg.beautyEnabled,
                                     beautyStrength: cfg.beautyStrength,
                                     filter: cfg.filter,
-                                    filterStrength: cfg.filterStrength
+                                    filterStrength: cfg.filterStrength,
+                                    faceCache: faceCache
                                 )
                                 Task { @MainActor in
                                     deliverPreview(processed)
@@ -1087,7 +1111,7 @@ public final class CameraEngine: NSObject {
                         let backend = self.status.backend
                         self.gphotoRuntime = nil
                         self.gphotoPreferMovieStream = true
-                        self.latestFrame = nil
+                        self.previewFaceCache.reset()
                         self.previewImage = nil
                         self.detectedSensorSize = nil
                         self.status = CameraStatusSnapshot(
@@ -1104,6 +1128,7 @@ public final class CameraEngine: NSObject {
                 // Fallback path for older cameras that only support single-frame --capture-preview.
                 let cfg = self.previewGate.renderConfig()
                 let gate = self.previewGate
+                let faceCache = self.previewFaceCache
                 let ring = self.liveRingBuffer
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
                     guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime) else { return nil }
@@ -1118,16 +1143,15 @@ public final class CameraEngine: NSObject {
                         beautyEnabled: cfg.beautyEnabled,
                         beautyStrength: cfg.beautyStrength,
                         filter: cfg.filter,
-                        filterStrength: cfg.filterStrength
+                        filterStrength: cfg.filterStrength,
+                        faceCache: faceCache
                     )
                 }
                 if Task.isCancelled || self.connectGeneration != generation { break }
                 if let cg = decodedCG {
                     consecutiveFallbackFailures = 0
                     let size = NSSize(width: cg.width, height: cg.height)
-                    let img = NSImage(cgImage: cg, size: size)
-                    self.latestFrame = img
-                    self.previewImage = img
+                    self.previewImage = NSImage(cgImage: cg, size: size)
                     if self.detectedSensorSize == nil {
                         self.detectedSensorSize = size
                     }
@@ -1139,7 +1163,7 @@ public final class CameraEngine: NSObject {
                         let backend = self.status.backend
                         self.gphotoRuntime = nil
                         self.gphotoPreferMovieStream = true
-                        self.latestFrame = nil
+                        self.previewFaceCache.reset()
                         self.previewImage = nil
                         self.detectedSensorSize = nil
                         self.status = CameraStatusSnapshot(
@@ -1487,7 +1511,8 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
             beautyEnabled: cfg.beautyEnabled,
             beautyStrength: cfg.beautyStrength,
             filter: cfg.filter,
-            filterStrength: cfg.filterStrength
+            filterStrength: cfg.filterStrength,
+            faceCache: previewFaceCache
         )
         let size = CGSize(width: cg.width, height: cg.height)
         Task { @MainActor [weak self] in
@@ -1495,9 +1520,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
                   self.connectGeneration == frameGen,
                   self.status.backend == .webcam,
                   !self.isPreviewPaused else { return }
-            let img = NSImage(cgImage: cg, size: size)
-            self.latestFrame = img
-            self.previewImage = img
+            self.previewImage = NSImage(cgImage: cg, size: size)
             if self.detectedSensorSize != size {
                 self.detectedSensorSize = size
             }

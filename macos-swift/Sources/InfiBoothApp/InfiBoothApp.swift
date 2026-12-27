@@ -20,7 +20,7 @@ struct InfiBoothMainApp: App {
                 .controlSize(state.effectiveControlSize)
                 .preferredColorScheme(state.palette.isDark ? .dark : .light)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    state.flushPendingPreferences()
+                    state.prepareForTermination()
                 }
         }
         .windowStyle(.hiddenTitleBar)

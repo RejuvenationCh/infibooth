@@ -203,6 +203,46 @@ public final class LiveMotionRingBuffer: @unchecked Sendable {
 public enum LiveVideoExporter {
     private static let exportQueue = DispatchQueue(label: "infibooth.livevideo.export", qos: .userInitiated)
 
+    /// Pre-decodes and filters each slot's live burst once (with throttled Vision face caching) so strip and raw Motion Photos share the same frames.
+    public static func prepareProcessedClips(
+        slotClips: [[LiveMotionFrame]],
+        photoFilters: [PhotoFilterPreset] = [],
+        photoBeauties: [Bool] = [],
+        beautyStrength: Double = 0.55,
+        filterStrength: Double = 1.0,
+        mirrorClips: Bool = false,
+        maxFramesPerSlot: Int = 30,
+        maxPixelSize: Int = 960
+    ) -> [[CGImage]] {
+        let frameCap = max(1, maxFramesPerSlot)
+        let pxCap = max(240, maxPixelSize)
+        return slotClips.enumerated().map { slot, rawClip in
+            guard !rawClip.isEmpty else { return [] }
+            let preset = slot < photoFilters.count ? photoFilters[slot] : .none
+            let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
+            let faceCache = beauty ? BeautyFaceCache(detectEveryFrames: 6, maxAgeSeconds: 0) : nil
+            let targetCount = min(rawClip.count, frameCap)
+            var out: [CGImage] = []
+            out.reserveCapacity(targetCount)
+            for k in 0..<targetCount {
+                let srcIdx = targetCount == 1 ? (rawClip.count - 1) : Int(round(Double(k) * Double(rawClip.count - 1) / Double(targetCount - 1)))
+                if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: pxCap) {
+                    let processed = PhotoProcessor.process(
+                        cgImage: base,
+                        mirror: mirrorClips,
+                        beautyEnabled: beauty,
+                        beautyStrength: beautyStrength,
+                        filter: preset,
+                        filterStrength: filterStrength,
+                        faceCache: faceCache
+                    )
+                    out.append(processed)
+                }
+            }
+            return out
+        }
+    }
+
     /// Life4Cut-style moving strip: PNG frame overlay stays crisp on top while every photo slot plays its live clip,
     /// landing cleanly on the high-resolution still photos for the final hold.
     public static func exportMovingStripMP4(
@@ -214,6 +254,8 @@ public enum LiveVideoExporter {
         beautyStrength: Double = 0.55,
         filterStrength: Double = 1.0,
         mirrorClips: Bool = false,
+        preProcessedStills: [CGImage?]? = nil,
+        preProcessedClips: [[CGImage]]? = nil,
         outputURL: URL,
         maxDimension: Int = 1080,
         fps: Int = 15,
@@ -227,11 +269,16 @@ public enum LiveVideoExporter {
         let outH = evenDimension(Int(round(Double(document.page.height) * scale)))
         let renderScale = CGFloat(outW) / max(1.0, CGFloat(document.page.width))
 
-        let slotCount = max(document.captureCount, finalStills.count)
+        let slotCount = max(document.captureCount, max(finalStills.count, preProcessedStills?.count ?? 0))
         guard slotCount > 0 else { return false }
 
-        // Pre-decode final high-res stills once (already mirrored when captured).
+        // Reuse pre-processed stills when supplied; otherwise decode and filter once.
         let decodedStills: [CGImage?] = (0..<slotCount).map { idx in
+            if let pre = preProcessedStills, idx < pre.count, let cg = pre[idx] {
+                let l = CGFloat(max(cg.width, cg.height))
+                let limit = CGFloat(max(240, maxDimension))
+                return (l > limit ? CollageRenderer.downscaleCGImage(cg, scale: limit / l) : nil) ?? cg
+            }
             guard idx < finalStills.count,
                   let base = PhotoProcessor.decodeOrientedCGImage(from: finalStills[idx], maxPixelSize: maxDimension) else {
                 return nil
@@ -248,41 +295,26 @@ public enum LiveVideoExporter {
             )
         }
 
-        // Pre-decode and filter each slot's live clip frames once (subsampled to target motion frame count).
+        // Reuse pre-processed slot clips when supplied; otherwise decode once with throttled Vision face caching.
         let motionFrameCount = max(1, Int(round(motionDurationSeconds * Double(clampedFPS))))
         let holdFrameCount = max(1, Int(round(stillHoldSeconds * Double(clampedFPS))))
         let slotDecodeCap = max(480, Int(ceil(Double(maxDimension) * 0.75)))
 
+        let prepared: [[CGImage]] = preProcessedClips ?? prepareProcessedClips(
+            slotClips: slotClips,
+            photoFilters: photoFilters,
+            photoBeauties: photoBeauties,
+            beautyStrength: beautyStrength,
+            filterStrength: filterStrength,
+            mirrorClips: mirrorClips,
+            maxFramesPerSlot: motionFrameCount,
+            maxPixelSize: slotDecodeCap
+        )
         let decodedClips: [[CGImage]] = (0..<slotCount).map { slot in
-            let preset = slot < photoFilters.count ? photoFilters[slot] : .none
-            let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
-            let rawClip = slot < slotClips.count ? slotClips[slot] : []
-            guard !rawClip.isEmpty else {
-                if let still = decodedStills[slot] { return [still] }
-                return []
-            }
-            // Pick at most `motionFrameCount` evenly spaced source frames so decoding stays fast.
-            let targetCount = min(rawClip.count, motionFrameCount)
-            var out: [CGImage] = []
-            out.reserveCapacity(targetCount)
-            for k in 0..<targetCount {
-                let srcIdx = targetCount == 1 ? (rawClip.count - 1) : Int(round(Double(k) * Double(rawClip.count - 1) / Double(targetCount - 1)))
-                if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: slotDecodeCap) {
-                    let processed = PhotoProcessor.process(
-                        cgImage: base,
-                        mirror: mirrorClips,
-                        beautyEnabled: beauty,
-                        beautyStrength: beautyStrength,
-                        filter: preset,
-                        filterStrength: filterStrength
-                    )
-                    out.append(processed)
-                }
-            }
-            if out.isEmpty, let still = decodedStills[slot] {
-                out.append(still)
-            }
-            return out
+            let clip = slot < prepared.count ? prepared[slot] : []
+            if !clip.isEmpty { return clip }
+            if let still = decodedStills[slot] { return [still] }
+            return []
         }
 
         let hasAnyMotion = decodedClips.contains { $0.count >= 2 }
@@ -317,6 +349,8 @@ public enum LiveVideoExporter {
         filter: PhotoFilterPreset = .none,
         filterStrength: Double = 1.0,
         mirrorClip: Bool = false,
+        preProcessedStill: CGImage? = nil,
+        preProcessedClip: [CGImage]? = nil,
         outputURL: URL,
         maxDimension: Int = 960,
         fps: Int = 15,
@@ -331,6 +365,8 @@ public enum LiveVideoExporter {
             beautyStrength: beautyStrength,
             filterStrength: filterStrength,
             mirrorClips: mirrorClip,
+            preProcessedStills: preProcessedStill.map { [$0] },
+            preProcessedClips: preProcessedClip.map { [$0] },
             outputURL: outputURL,
             maxDimension: maxDimension,
             fps: fps,
@@ -348,6 +384,8 @@ public enum LiveVideoExporter {
         beautyStrength: Double = 0.55,
         filterStrength: Double = 1.0,
         mirrorClips: Bool = false,
+        preProcessedStills: [CGImage?]? = nil,
+        preProcessedClips: [[CGImage]]? = nil,
         outputURL: URL,
         maxDimension: Int = 1080,
         fps: Int = 15,
@@ -355,10 +393,17 @@ public enum LiveVideoExporter {
         perShotHoldSeconds: Double = 0.8
     ) async -> Bool {
         let clampedFPS = max(6, min(30, fps))
-        guard !finalStills.isEmpty else { return false }
+        let shotCount = max(finalStills.count, preProcessedStills?.count ?? 0)
+        guard shotCount > 0 else { return false }
 
-        let decodedStills: [CGImage] = finalStills.enumerated().compactMap { idx, data in
-            guard let base = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: maxDimension) else { return nil }
+        let decodedStills: [CGImage] = (0..<shotCount).compactMap { idx in
+            if let pre = preProcessedStills, idx < pre.count, let cg = pre[idx] {
+                let l = CGFloat(max(cg.width, cg.height))
+                let limit = CGFloat(max(240, maxDimension))
+                return (l > limit ? CollageRenderer.downscaleCGImage(cg, scale: limit / l) : nil) ?? cg
+            }
+            guard idx < finalStills.count,
+                  let base = PhotoProcessor.decodeOrientedCGImage(from: finalStills[idx], maxPixelSize: maxDimension) else { return nil }
             let preset = idx < photoFilters.count ? photoFilters[idx] : .none
             let beauty = idx < photoBeauties.count ? photoBeauties[idx] : false
             return PhotoProcessor.process(
@@ -380,39 +425,35 @@ public enum LiveVideoExporter {
         let motionFramesPerShot = max(1, Int(round(perShotMotionSeconds * Double(clampedFPS))))
         let holdFramesPerShot = max(1, Int(round(perShotHoldSeconds * Double(clampedFPS))))
 
+        let prepared: [[CGImage]] = preProcessedClips ?? prepareProcessedClips(
+            slotClips: slotClips,
+            photoFilters: photoFilters,
+            photoBeauties: photoBeauties,
+            beautyStrength: beautyStrength,
+            filterStrength: filterStrength,
+            mirrorClips: mirrorClips,
+            maxFramesPerSlot: motionFramesPerShot,
+            maxPixelSize: maxDimension
+        )
+
         var timeline: [CGImage] = []
         let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         for (slot, stillCG) in decodedStills.enumerated() {
-            let preset = slot < photoFilters.count ? photoFilters[slot] : .none
-            let beauty = slot < photoBeauties.count ? photoBeauties[slot] : false
-            let rawClip = slot < slotClips.count ? slotClips[slot] : []
-
-            if !rawClip.isEmpty {
-                let targetCount = min(rawClip.count, motionFramesPerShot)
-                var decoded: [CGImage] = []
-                decoded.reserveCapacity(targetCount)
-                for k in 0..<targetCount {
-                    let srcIdx = targetCount == 1 ? (rawClip.count - 1) : Int(round(Double(k) * Double(rawClip.count - 1) / Double(targetCount - 1)))
-                    if let base = rawClip[srcIdx].decodeCGImage(maxPixelSize: maxDimension) {
-                        let filtered = PhotoProcessor.process(
-                            cgImage: base,
-                            mirror: mirrorClips,
-                            beautyEnabled: beauty,
-                            beautyStrength: beautyStrength,
-                            filter: preset,
-                            filterStrength: filterStrength
-                        )
-                        if let fitted = renderAspectFill(filtered, width: outW, height: outH, colorSpace: cs) {
-                            decoded.append(fitted)
-                        }
+            let slotFrames = slot < prepared.count ? prepared[slot] : []
+            if !slotFrames.isEmpty {
+                var fittedFrames: [CGImage] = []
+                fittedFrames.reserveCapacity(slotFrames.count)
+                for frame in slotFrames {
+                    if let fitted = renderAspectFill(frame, width: outW, height: outH, colorSpace: cs) {
+                        fittedFrames.append(fitted)
                     }
                 }
-                if !decoded.isEmpty {
+                if !fittedFrames.isEmpty {
                     for f in 0..<motionFramesPerShot {
                         let u = motionFramesPerShot > 1 ? Double(f) / Double(motionFramesPerShot - 1) : 1.0
-                        let idx = min(decoded.count - 1, Int(round(u * Double(decoded.count - 1))))
-                        timeline.append(decoded[idx])
+                        let idx = min(fittedFrames.count - 1, Int(round(u * Double(fittedFrames.count - 1))))
+                        timeline.append(fittedFrames[idx])
                     }
                 }
             }
@@ -568,6 +609,28 @@ public enum LiveVideoExporter {
 public enum MotionPhotoPacker {
     private static let xmpPrefix = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
     private static let ftypMagic = Data("ftyp".utf8)
+
+    public static var previewTempDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("infibooth-motion-preview", isDirectory: true)
+    }
+
+    public static func previewTempURL(forSessionID sessionID: String) -> URL {
+        let safe = sessionID
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        return previewTempDirectory.appendingPathComponent("\(safe).mp4")
+    }
+
+    /// Removes one extracted preview clip or clears the entire temporary preview cache folder.
+    public static func cleanupPreviewTempFiles(sessionID: String? = nil) {
+        let fm = FileManager.default
+        if let sessionID {
+            try? fm.removeItem(at: previewTempURL(forSessionID: sessionID))
+        } else {
+            try? fm.removeItem(at: previewTempDirectory)
+        }
+    }
 
     /// Injects dual Motion Photo v2 (`Container:Directory`) + legacy MicroVideo (`GCamera:MicroVideo`) XMP into a JPEG
     /// while preserving EXIF/ICC segments verbatim, and appends `mp4Data` cleanly after JPEG EOI (`FF D9`).
