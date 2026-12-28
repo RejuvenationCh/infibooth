@@ -15,7 +15,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check shell scripts syntax
-        run: bash -n setup.sh macos-swift/build_swift_app.sh macos-swift/build_dmg.sh
+        run: |
+          for script in setup.sh macos-swift/build_swift_app.sh macos-swift/build_dmg.sh; do
+            bash -n "$script"
+          done
 
       - name: Run Swift core tests (warnings as errors)
         working-directory: macos-swift

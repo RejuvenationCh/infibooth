@@ -6,6 +6,10 @@ extension StudioAppState {
     // MARK: - Async Proof Rendering & Capture Pipeline
     public func refreshProofImageAsync() {
         proofRenderTask?.cancel()
+        proofRenderGeneration &+= 1
+        let renderGen = proofRenderGeneration
+        let expectedEventID = selectedEventID
+        let expectedSeqGen = captureSequenceGeneration
         let doc = editor.document
         let rawJPEGs = capturedRawJPEGs
         let filters = capturedPhotoFilters
@@ -25,7 +29,12 @@ extension StudioAppState {
                     scale: hasPhotos ? 0.4 : 0.32
                 )
             }.value
-            guard let self, !Task.isCancelled else { return }
+            // M3: Drop stale proof renders if guest, sequence, event, or a newer proof superseded this one.
+            guard let self,
+                  !Task.isCancelled,
+                  self.proofRenderGeneration == renderGen,
+                  self.selectedEventID == expectedEventID,
+                  self.captureSequenceGeneration == expectedSeqGen else { return }
             if let cg {
                 let ns = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 self.proofImage = ns
@@ -180,27 +189,32 @@ extension StudioAppState {
 
         var finalCollage = collageJPEG
         var stripMotionFailed = false
-        if mode.embedsMotionInStrip && slotClips.contains(where: { $0.count >= 2 }) {
-            let stripURL = tempDir.appendingPathComponent("strip.mp4")
-            let ok = await LiveVideoExporter.exportMovingStripMP4(
-                document: document,
-                slotClips: slotClips,
-                finalStills: rawSourceStills,
-                photoFilters: photoFilters,
-                photoBeauties: photoBeauties,
-                beautyStrength: beautyStrength,
-                filterStrength: filterStrength,
-                mirrorClips: mirrorClips,
-                preProcessedStills: processedStills,
-                preProcessedClips: preparedClips,
-                outputURL: stripURL,
-                motionDurationSeconds: 2.0,
-                stillHoldSeconds: 1.0
-            )
-            if ok, let mp4Bytes = try? Data(contentsOf: stripURL),
-               let packed = MotionPhotoPacker.pack(jpegData: collageJPEG, mp4Data: mp4Bytes, presentationTimestampUs: 2_000_000) {
-                finalCollage = packed
+        if mode.embedsMotionInStrip {
+            if slotClips.contains(where: { $0.count >= 2 }) {
+                let stripURL = tempDir.appendingPathComponent("strip.mp4")
+                let ok = await LiveVideoExporter.exportMovingStripMP4(
+                    document: document,
+                    slotClips: slotClips,
+                    finalStills: rawSourceStills,
+                    photoFilters: photoFilters,
+                    photoBeauties: photoBeauties,
+                    beautyStrength: beautyStrength,
+                    filterStrength: filterStrength,
+                    mirrorClips: mirrorClips,
+                    preProcessedStills: processedStills,
+                    preProcessedClips: preparedClips,
+                    outputURL: stripURL,
+                    motionDurationSeconds: 2.0,
+                    stillHoldSeconds: 1.0
+                )
+                if ok, let mp4Bytes = try? Data(contentsOf: stripURL),
+                   let packed = MotionPhotoPacker.pack(jpegData: collageJPEG, mp4Data: mp4Bytes, presentationTimestampUs: 2_000_000) {
+                    finalCollage = packed
+                } else {
+                    stripMotionFailed = true
+                }
             } else {
+                // H14: Always report unavailable Motion Strip when requested but fewer than 2 live frames were captured.
                 stripMotionFailed = true
             }
         }
@@ -212,7 +226,10 @@ extension StudioAppState {
             await withTaskGroup(of: (Int, Data?, Bool).self) { group in
                 for idx in 0..<rawCount {
                     let clip = idx < slotClips.count ? slotClips[idx] : []
-                    guard clip.count >= 2 else { continue }
+                    guard clip.count >= 2 else {
+                        rawMotionFailedCount += 1
+                        continue
+                    }
                     let stillData = rawSourceStills[idx]
                     let preStill = idx < processedStills.count ? processedStills[idx] : nil
                     let preClip = idx < preparedClips.count ? preparedClips[idx] : nil
@@ -254,16 +271,42 @@ extension StudioAppState {
         return (finalCollage, finalRaws, stripMotionFailed, rawMotionFailedCount)
     }
 
-    /// Commits the pending reviewed session: bakes Photo -> Beauty -> Color into collage, GIF, Motion Photo .jpg, and originals once.
+    /// Commits the pending reviewed session (or retries a failed auto-save) through the shared protected commit pipeline.
     public func savePendingSession() {
-        guard !isSavingPendingSession, !isCapturingSequence, !isRunningDryRun, !isPhysicalShutterInFlight else { return }
+        Task { @MainActor [weak self] in
+            _ = await self?.savePendingSessionAsync()
+        }
+    }
+
+    @discardableResult
+    public func savePendingSessionAsync() async -> Bool {
+        await commitCurrentSession(
+            existingSessionID: currentSessionID,
+            clearCaptureBuffersOnSuccess: isReviewEnabledForActiveEvent
+        )
+    }
+
+    /// Unified, non-cancellable session commit path shared by automatic save and visitor review (H4, L1, UX-06).
+    @discardableResult
+    func commitCurrentSession(
+        existingSessionID: String?,
+        clearCaptureBuffersOnSuccess: Bool
+    ) async -> Bool {
+        guard !isSavingPendingSession, !isRunningDryRun, !isPhysicalShutterInFlight else { return false }
+        guard let ev = activeEvent else {
+            let msg = "Create or select an event before saving a session."
+            pendingReviewError = msg
+            statusMessage = msg
+            return false
+        }
         guard isTemplateReadyForActiveEvent else {
-            reportError("Frame is still loading for this event. Wait a moment before saving.")
-            return
+            let msg = "Frame is not ready for \"\(ev.name)\". Retry loading or choose a frame before saving."
+            pendingReviewError = msg
+            statusMessage = msg
+            return false
         }
         let needed = max(1, editor.document.captureCount)
-        guard capturedRawJPEGs.count >= needed,
-              let ev = events.first(where: { $0.id == selectedEventID }) else { return }
+        guard capturedRawJPEGs.count >= needed else { return false }
 
         savePendingGeneration &+= 1
         let gen = savePendingGeneration
@@ -276,7 +319,7 @@ extension StudioAppState {
             idx < capturedSlotMirrors.count ? capturedSlotMirrors[idx] : camera.mirrorPhotos
         }
         let chosenFilters: [PhotoFilterPreset] = (0..<needed).map { idx in
-            idx < capturedPhotoFilters.count ? capturedPhotoFilters[idx] : .none
+            (ev.settings.filters && idx < capturedPhotoFilters.count) ? capturedPhotoFilters[idx] : .none
         }
         let chosenBeauties: [Bool] = (0..<needed).map { idx in
             (ev.settings.beautyFilters && idx < capturedPhotoBeauties.count) ? capturedPhotoBeauties[idx] : false
@@ -288,144 +331,187 @@ extension StudioAppState {
         let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
         let liveMode = ev.settings.liveVideoMode
         let mirrorClips = camera.mirrorPhotos
-        let existingID = currentSessionID
+        let delayHook = saveDelayHook
+        if let delayHook {
+            await delayHook()
+        }
 
-        Task { [weak self] in
-            guard let self else { return }
-            let saved: (SessionSummary, CGImage?, [String])? = await Task.detached(priority: .userInitiated) {
-                // Single-pass decode + Photo -> Beauty -> Color shared across collage, originals, GIF, and Motion Photos.
-                let processedStills: [CGImage?] = rawDatas.enumerated().map { idx, data in
-                    guard let base = PhotoProcessor.decodeOrientedCGImage(from: data) else { return nil }
-                    return PhotoProcessor.process(
-                        cgImage: base,
-                        mirror: false,
-                        beautyEnabled: chosenBeauties[idx],
-                        beautyStrength: beautyStrength,
-                        filter: chosenFilters[idx],
-                        filterStrength: filterStrength
-                    )
-                }
-                // H13: Never commit a collage with a missing/gray slot if any required still failed to decode.
-                guard processedStills.allSatisfy({ $0 != nil }),
-                      let finalCG = CollageRenderer.renderCGImage(
-                        document: docSnapshot,
-                        photoCGImages: processedStills,
-                        scale: 1.0
-                      ),
-                      let baseCollageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
-                    return nil
-                }
-                var filteredPhotos: [Data] = []
-                filteredPhotos.reserveCapacity(rawDatas.count)
-                for (idx, data) in rawDatas.enumerated() {
-                    let needsBeauty = chosenBeauties[idx] && beautyStrength > 0.01
-                    let needsColor = chosenFilters[idx] != .none && filterStrength > 0.01
-                    if needsBeauty || needsColor {
-                        guard let processedCG = processedStills[idx],
-                              let encoded = CollageRenderer.jpegData(from: processedCG, quality: 0.94) else {
-                            return nil
-                        }
-                        filteredPhotos.append(encoded)
-                    } else {
-                        filteredPhotos.append(data)
-                    }
-                }
-                var warnings: [String] = []
-                let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(
-                    from: processedStills.compactMap { $0 },
-                    frameDelay: ev.settings.gifFrameDelay
-                ) : nil
-                if wantsGIF && gifData == nil {
-                    warnings.append("Animated GIF could not be generated")
-                }
-                let packed = await Self.packMotionPhotosIfNeeded(
-                    mode: liveMode,
-                    document: docSnapshot,
-                    slotClips: clipDatas,
-                    rawSourceStills: rawDatas,
-                    processedStills: processedStills,
-                    processedRawPhotos: filteredPhotos,
-                    collageJPEG: baseCollageData,
-                    photoFilters: chosenFilters,
-                    photoBeauties: chosenBeauties,
+        // Run inside an unstructured Task so cancelling capture countdown or switching tabs never drops an active commit.
+        let commitJob = Task.detached(priority: .userInitiated) { () -> (SessionSummary, CGImage?, String, [String])? in
+            let processedStills: [CGImage?] = rawDatas.enumerated().map { idx, data in
+                guard let base = PhotoProcessor.decodeOrientedCGImage(from: data) else { return nil }
+                // H13: Use checked processing so a failed edit never silently saves an unprocessed original.
+                return PhotoProcessor.processChecked(
+                    cgImage: base,
+                    mirror: false,
+                    beautyEnabled: chosenBeauties[idx],
                     beautyStrength: beautyStrength,
-                    filterStrength: filterStrength,
-                    mirrorClips: mirrorClips,
-                    slotMirrors: slotMirrors
+                    filter: chosenFilters[idx],
+                    filterStrength: filterStrength
                 )
-                if packed.stripMotionFailed {
-                    warnings.append("Motion Photo strip video could not be embedded")
-                }
-                if packed.rawMotionFailedCount > 0 {
-                    warnings.append("\(packed.rawMotionFailedCount) raw Motion Photo video(s) could not be embedded")
-                }
-                guard let summary = try? storeCopy.saveCompletedSession(
-                    event: ev,
-                    captureImages: packed.rawPhotos,
-                    collageJPEG: packed.collageJPEG,
-                    animatedGIF: gifData,
-                    existingSessionID: existingID
-                ) else {
-                    return nil
-                }
-                let proofCG = CollageRenderer.downscaleCGImage(finalCG, scale: 0.4)
-                return (summary, proofCG, warnings)
-            }.value
-
-            if self.savePendingGeneration == gen {
-                self.isSavingPendingSession = false
             }
-
-            guard let (summary, proofCG, warnings) = saved else {
-                if self.savePendingGeneration == gen {
-                    let msg = "Could not save session. Check disk space or retake any corrupted photo, then retry."
-                    self.pendingReviewError = msg
-                    self.reportError(msg)
-                }
-                return
+            guard processedStills.allSatisfy({ $0 != nil }),
+                  let finalCG = CollageRenderer.renderCGImage(
+                    document: docSnapshot,
+                    photoCGImages: processedStills,
+                    scale: 1.0
+                  ),
+                  let baseCollageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
+                return nil
             }
-
-            // Always refresh event stats & sessions once disk write succeeded, even if navigation changed.
-            self.refreshEventStats()
-            self.refreshSessionsAsync()
-
-            if self.savePendingGeneration == gen {
-                self.proofRenderTask?.cancel()
-                self.showVisitorReviewSheet = false
-                self.isReviewingPendingSession = false
-                self.pendingReviewError = nil
-                self.returnToReviewSheetAfterRetake = false
-                self.selectedRetakeSlotIndex = nil
-                self.currentSessionID = nil
-                self.capturedPhotos.removeAll()
-                self.capturedRawJPEGs.removeAll()
-                self.capturedLiveClips.removeAll()
-                self.capturedSlotMirrors.removeAll()
-                self.capturedPhotoFilters.removeAll()
-                self.capturedPhotoBeauties.removeAll()
-                self.filterSwatchesBySlot.removeAll()
-                if let proofCG {
-                    let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
-                    self.lastProofImage = ns
-                    self.proofImage = ns
-                }
-                var extras: [String] = []
-                if summary.hasMotionPhoto { extras.append("Motion Photo") }
-                if summary.gifURL != nil { extras.append("GIF") }
-                let suffix = extras.isEmpty ? "" : " + " + extras.joined(separator: " + ")
-                self.statusMessage = "Saved session \(summary.id.prefix(8).uppercased())\(suffix)"
-                if !warnings.isEmpty {
-                    self.reportError("Saved session \(summary.id.prefix(8).uppercased()), with warning: \(warnings.joined(separator: "; ")).")
+            var filteredPhotos: [Data] = []
+            filteredPhotos.reserveCapacity(rawDatas.count)
+            for (idx, data) in rawDatas.enumerated() {
+                let needsBeauty = chosenBeauties[idx] && beautyStrength > 0.01
+                let needsColor = chosenFilters[idx] != .none && filterStrength > 0.01
+                if needsBeauty || needsColor {
+                    guard let processedCG = processedStills[idx],
+                          let encoded = CollageRenderer.jpegData(from: processedCG, quality: 0.94) else {
+                        return nil
+                    }
+                    filteredPhotos.append(encoded)
+                } else {
+                    filteredPhotos.append(data)
                 }
             }
+            var warnings: [String] = []
+            let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(
+                from: processedStills.compactMap { $0 },
+                frameDelay: ev.settings.gifFrameDelay
+            ) : nil
+            if wantsGIF && gifData == nil {
+                warnings.append("Animated GIF could not be generated")
+            }
+            let packed = await Self.packMotionPhotosIfNeeded(
+                mode: liveMode,
+                document: docSnapshot,
+                slotClips: clipDatas,
+                rawSourceStills: rawDatas,
+                processedStills: processedStills,
+                processedRawPhotos: filteredPhotos,
+                collageJPEG: baseCollageData,
+                photoFilters: chosenFilters,
+                photoBeauties: chosenBeauties,
+                beautyStrength: beautyStrength,
+                filterStrength: filterStrength,
+                mirrorClips: mirrorClips,
+                slotMirrors: slotMirrors
+            )
+            if packed.stripMotionFailed {
+                warnings.append("Motion Photo strip video could not be embedded")
+            }
+            if packed.rawMotionFailedCount > 0 {
+                warnings.append("\(packed.rawMotionFailedCount) raw Motion Photo video(s) could not be embedded")
+            }
+            guard let summary = try? storeCopy.saveCompletedSession(
+                event: ev,
+                captureImages: packed.rawPhotos,
+                collageJPEG: packed.collageJPEG,
+                animatedGIF: gifData,
+                existingSessionID: existingSessionID
+            ) else {
+                return nil
+            }
+            let proofCG = CollageRenderer.downscaleCGImage(finalCG, scale: 0.4)
+            let revisionSHA = SessionWatchlistScanner.dataSHA256Hex(packed.collageJPEG)
+            return (summary, proofCG, revisionSHA, warnings)
+        }
 
-            // Decouple Google Drive network sync from `isSavingPendingSession` so the booth is immediately ready.
-            if self.driveAutoUpload {
-                Task { [weak self] in
-                    await self?.runWatchlistScanOnce()
-                }
+        let saved = await commitJob.value
+        if savePendingGeneration == gen {
+            isSavingPendingSession = false
+        }
+
+        guard let (summary, proofCG, revisionSHA, warnings) = saved else {
+            if savePendingGeneration == gen {
+                let msg = "Couldn't save to this Mac. Your \(needed) photo\(needed == 1 ? "" : "s") are still here. Check storage and permissions, then retry."
+                isReviewingPendingSession = true
+                pendingReviewError = msg
+                statusMessage = msg
+            }
+            return false
+        }
+
+        refreshEventStats()
+        refreshSessionsAsync()
+
+        if savePendingGeneration == gen {
+            proofRenderTask?.cancel()
+            showVisitorReviewSheet = false
+            isReviewingPendingSession = false
+            isRetakePendingSave = false
+            pendingReviewError = nil
+            activeErrorBanner = nil
+            returnToReviewSheetAfterRetake = false
+            selectedRetakeSlotIndex = nil
+            currentSessionID = summary.id
+            currentSessionRevisionSHA256 = revisionSHA
+            latestGuestDelivery = nil
+            lastUploadedShareURL = nil
+            lastSavedReceipt = SavedSessionReceipt(
+                sessionID: summary.id,
+                eventID: ev.id,
+                eventName: ev.name,
+                savedAt: Date(),
+                hasMotionPhoto: summary.hasMotionPhoto,
+                hasGIF: summary.gifURL != nil,
+                finalFileURL: summary.fullImageURL ?? summary.previewImageURL,
+                revisionSHA256: revisionSHA
+            )
+            if clearCaptureBuffersOnSuccess {
+                capturedPhotos.removeAll()
+                capturedRawJPEGs.removeAll()
+                capturedLiveClips.removeAll()
+                capturedSlotMirrors.removeAll()
+                capturedPhotoFilters.removeAll()
+                capturedPhotoBeauties.removeAll()
+                filterSwatchesBySlot.removeAll()
+            }
+            if let proofCG {
+                let ns = NSImage(cgImage: proofCG, size: NSSize(width: proofCG.width, height: proofCG.height))
+                lastProofImage = ns
+                proofImage = ns
+            }
+            var extras: [String] = []
+            if summary.hasMotionPhoto { extras.append("Motion Photo") }
+            if summary.gifURL != nil { extras.append("GIF") }
+            let suffix = extras.isEmpty ? "" : " + " + extras.joined(separator: " + ")
+            let verb = existingSessionID != nil ? "Updated" : "Saved"
+            statusMessage = "\(verb) session \(summary.id.prefix(4).uppercased())\(suffix)"
+            if !warnings.isEmpty {
+                reportError("\(verb) session \(summary.id.prefix(4).uppercased()), with warning: \(warnings.joined(separator: "; ")).")
             }
         }
+
+        if driveAutoUpload && autoTriggerUploadOnCommit {
+            Task { [weak self] in
+                await self?.runWatchlistScanOnce()
+            }
+        }
+        return true
+    }
+
+    public func startNextGuest() {
+        guard !isSavingPendingSession, !isCapturingSequence else { return }
+        resetPendingReviewState()
+        selectedRetakeSlotIndex = nil
+        currentSessionID = nil
+        currentSessionRevisionSHA256 = nil
+        isRetakePendingSave = false
+        lastSavedReceipt = nil
+        latestGuestDelivery = nil
+        lastUploadedShareURL = nil
+        pendingReviewError = nil
+        activeErrorBanner = nil
+        capturedPhotos.removeAll()
+        capturedRawJPEGs.removeAll()
+        capturedLiveClips.removeAll()
+        capturedSlotMirrors.removeAll()
+        capturedPhotoFilters.removeAll()
+        capturedPhotoBeauties.removeAll()
+        filterSwatchesBySlot.removeAll()
+        lastProofImage = nil
+        refreshProofImageAsync()
     }
 
     public func discardPendingSession() {
@@ -443,23 +529,16 @@ extension StudioAppState {
         selectedRetakeSlotIndex = (selectedRetakeSlotIndex == index) ? nil : index
     }
 
+    /// UX-03 / M4: Reversible retake targeting the most recent captured slot without deleting its bytes before a replacement succeeds.
     public func retakeLastPhoto() {
         guard !isCapturingSequence, !isSavingPendingSession, !isPhysicalShutterInFlight, countdownValue == nil, !capturedPhotos.isEmpty else { return }
-        let removedIndex = capturedPhotos.count - 1
-        capturedPhotos.removeLast()
-        if !capturedRawJPEGs.isEmpty { capturedRawJPEGs.removeLast() }
-        if !capturedLiveClips.isEmpty { capturedLiveClips.removeLast() }
-        if !capturedSlotMirrors.isEmpty { capturedSlotMirrors.removeLast() }
-        if !capturedPhotoFilters.isEmpty { capturedPhotoFilters.removeLast() }
-        if !capturedPhotoBeauties.isEmpty { capturedPhotoBeauties.removeLast() }
-        filterSwatchesBySlot.removeValue(forKey: removedIndex)
-        resetPendingReviewState()
-        if let sel = selectedRetakeSlotIndex, sel >= capturedPhotos.count {
-            selectedRetakeSlotIndex = nil
+        guard isCameraAvailableForBooth else {
+            pendingReviewError = "Camera unavailable. Reconnect your camera before retaking."
+            return
         }
-        lastProofImage = nil
-        playSkippedCue()
-        refreshProofImageAsync()
+        pendingReviewError = nil
+        selectedRetakeSlotIndex = capturedPhotos.count - 1
+        startCaptureSequence()
     }
 
     public func clearCaptureSession() {
@@ -468,6 +547,11 @@ extension StudioAppState {
         resetPendingReviewState()
         selectedRetakeSlotIndex = nil
         currentSessionID = nil
+        currentSessionRevisionSHA256 = nil
+        isRetakePendingSave = false
+        lastSavedReceipt = nil
+        latestGuestDelivery = nil
+        lastUploadedShareURL = nil
         capturedPhotos.removeAll()
         capturedRawJPEGs.removeAll()
         capturedLiveClips.removeAll()
@@ -490,6 +574,7 @@ extension StudioAppState {
         isShutterFlashVisible = false
         camera.setLiveMotionCaptureEnabled(false)
         countdownValue = nil
+        activeCaptureShotNumber = nil
         isWaitingForShutter = false
         isCapturingSequence = false
         if playCue && wasActive {
@@ -507,15 +592,23 @@ extension StudioAppState {
 
 
     public func startCaptureSequence() {
-        guard camera.status.available, !isCapturingSequence, countdownValue == nil, !isRunningDryRun, !isSavingPendingSession, !isPhysicalShutterInFlight else { return }
+        guard isCameraAvailableForBooth, !isCapturingSequence, countdownValue == nil, !isRunningDryRun, !isSavingPendingSession, !isPhysicalShutterInFlight else { return }
+        // UX-02: Require a real event and ready frame at the capture action boundary.
+        guard let activeEv = activeEvent else {
+            let msg = "Create or select an event before capturing guest photos."
+            pendingReviewError = msg
+            statusMessage = msg
+            return
+        }
         guard isTemplateReadyForActiveEvent else {
-            reportError("Frame is still loading for this event. Wait a moment before capturing.")
+            let msg = "Frame is not ready for \"\(activeEv.name)\". Wait for loading to finish or choose a frame."
+            pendingReviewError = msg
+            statusMessage = msg
             return
         }
         let needed = max(1, editor.document.captureCount)
-        let activeEv = events.first(where: { $0.id == selectedEventID })
-        let countdownSeconds = max(1, activeEv?.settings.countdown ?? 3)
-        let betweenDelay = max(0, activeEv?.settings.betweenShotDelay ?? 1)
+        let countdownSeconds = max(1, activeEv.settings.countdown)
+        let betweenDelay = max(0, activeEv.settings.betweenShotDelay)
         let useColorReview = isFiltersAllowedForActiveEvent
         let useBeautyReview = isBeautyAllowedForActiveEvent
         let useReview = useColorReview || useBeautyReview
@@ -523,14 +616,13 @@ extension StudioAppState {
         let defaultBeauty = useBeautyReview ? camera.activeBeautyEnabled : false
         let beautyStrength = activeBeautyStrength
         let filterStrength = activeFilterStrength
-        let liveMode = activeEv?.settings.liveVideoMode ?? .off
+        let liveMode = activeEv.settings.liveVideoMode
         let wantsLiveVideo = liveMode.recordsLiveMotion
-        let mirrorClips = camera.mirrorPhotos
         let docSnapshot = editor.document
-        let storeCopy = store
         let startedBackend = camera.status.backend
+        let startedConnectionID = camera.activeConnectionID
 
-        // If the operator tapped a specific slot thumbnail, retake ONLY that slot.
+        // If the operator tapped a specific slot thumbnail or pressed R, retake ONLY that slot without losing the old JPEG.
         let retakeSlot: Int? = {
             guard let sel = selectedRetakeSlotIndex,
                   sel >= 0,
@@ -554,12 +646,14 @@ extension StudioAppState {
         let seqGen = captureSequenceGeneration
         captureTask?.cancel()
         isCapturingSequence = true
+        pendingReviewError = nil
         camera.setLiveMotionCaptureEnabled(wantsLiveVideo)
         captureTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.captureSequenceGeneration == seqGen {
                     self.countdownValue = nil
+                    self.activeCaptureShotNumber = nil
                     self.isWaitingForShutter = false
                     self.isCapturingSequence = false
                     self.camera.setLiveMotionCaptureEnabled(false)
@@ -574,6 +668,11 @@ extension StudioAppState {
                 if startIndex == 0 {
                     self.resetPendingReviewState()
                     self.currentSessionID = nil
+                    self.currentSessionRevisionSHA256 = nil
+                    self.isRetakePendingSave = false
+                    self.lastSavedReceipt = nil
+                    self.latestGuestDelivery = nil
+                    self.lastUploadedShareURL = nil
                     self.lastProofImage = nil
                     if !self.capturedPhotos.isEmpty {
                         self.capturedPhotos.removeAll()
@@ -592,8 +691,9 @@ extension StudioAppState {
 
             for (offset, take) in targetSlots.enumerated() {
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
+                self.activeCaptureShotNumber = take + 1
                 if offset > 0 && betweenDelay > 0 {
-                    try? await Task.sleep(nanoseconds: UInt64(betweenDelay) * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(betweenDelay) * self.countdownTickNanoseconds)
                 }
                 if wantsLiveVideo {
                     self.camera.clearLiveBurst()
@@ -602,7 +702,7 @@ extension StudioAppState {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                     self.countdownValue = sec
                     self.playCountdownCue(secondsRemaining: sec, countdownTotal: countdownSeconds, shotOffset: offset)
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: self.countdownTickNanoseconds)
                 }
                 if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
                 self.countdownValue = nil
@@ -610,20 +710,28 @@ extension StudioAppState {
                 let shotMirror = self.camera.mirrorPhotos
                 let shotLiveClip = wantsLiveVideo ? self.camera.snapshotLiveBurst(windowSeconds: 2.0) : []
 
+                // H12: Recheck cancellation and connection identity immediately before firing shutter.
+                if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
+                if self.shutterOverride == nil && (self.camera.status.backend != startedBackend || self.camera.activeConnectionID != startedConnectionID) { return }
+
+                // M10: Shutter cue / visual flash fires when shutter is triggered; Photo Taken cue plays only after download succeeds.
+                self.triggerShutterFeedback()
+
                 var didCaptureShot = false
-                // H12: Keep physical shutter busy through completion even if cancelled mid-exposure.
                 self.isPhysicalShutterInFlight = true
-                // Non-destructive when review is enabled: keep clean mirrored color so guests can toggle beauty & filters freely.
-                let capturedJPEG = await self.camera.captureStillJPEGAsync(bakeFilter: !useReview)
+                let capturedJPEG: Data?
+                if let override = self.shutterOverride {
+                    capturedJPEG = await override(!useReview)
+                } else {
+                    capturedJPEG = await self.camera.captureStillJPEGAsync(bakeFilter: !useReview)
+                }
                 self.isPhysicalShutterInFlight = false
                 if self.captureSequenceGeneration == seqGen {
                     self.isWaitingForShutter = false
                 }
-                if self.camera.status.backend != startedBackend { return }
+                if self.shutterOverride == nil && (self.camera.status.backend != startedBackend || self.camera.activeConnectionID != startedConnectionID) { return }
                 if let jpeg = capturedJPEG {
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
-                    self.triggerShutterFeedback()
-                    self.playPhotoTakenCue()
                     let slotBeauty = (take < self.capturedPhotoBeauties.count) ? self.capturedPhotoBeauties[take] : defaultBeauty
                     let decoded: (CGImage?, [PhotoFilterPreset: CGImage]) = await Task.detached(priority: .userInitiated) {
                         let thumb = PhotoProcessor.decodeOrientedCGImage(from: jpeg, maxPixelSize: 640)
@@ -637,9 +745,11 @@ extension StudioAppState {
                         return (thumb, swatches)
                     }.value
                     if Task.isCancelled || self.captureSequenceGeneration != seqGen { return }
+                    if self.shutterOverride == nil && self.camera.activeConnectionID != startedConnectionID { return }
                     let img = decoded.0.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
                         ?? NSImage(data: jpeg)
                     if let img {
+                        self.playPhotoTakenCue()
                         didCaptureShot = true
                         didCaptureAny = true
                         if take < self.capturedPhotos.count && take < self.capturedRawJPEGs.count {
@@ -658,6 +768,11 @@ extension StudioAppState {
                             }
                             if take >= self.capturedPhotoBeauties.count {
                                 self.capturedPhotoBeauties.append(defaultBeauty)
+                            }
+                            if self.currentSessionID != nil {
+                                self.isRetakePendingSave = true
+                                self.latestGuestDelivery = nil
+                                self.lastUploadedShareURL = nil
                             }
                         } else {
                             self.capturedPhotos.append(img)
@@ -685,7 +800,7 @@ extension StudioAppState {
                     self.playSkippedCue()
                     let hint = CameraEngine.shutterFailureHint(for: self.camera.status.backend)
                     let errMsg = retakeSlot != nil
-                        ? "Retake failed. \(hint)"
+                        ? "Retake failed. Previous photo kept. \(hint)"
                         : "Capture failed on Photo \(take + 1). \(hint)"
                     self.statusMessage = errMsg
                     self.pendingReviewError = errMsg
@@ -727,7 +842,7 @@ extension StudioAppState {
             }
 
             if Task.isCancelled || self.captureSequenceGeneration != seqGen || !didCaptureAny { return }
-            if self.capturedRawJPEGs.count >= needed, let ev = activeEv {
+            if self.capturedRawJPEGs.count >= needed {
                 if useReview {
                     self.isReviewingPendingSession = true
                     if self.filterReviewStyle == .sheet || self.returnToReviewSheetAfterRetake {
@@ -738,91 +853,18 @@ extension StudioAppState {
                     return
                 }
 
-                // Filters & Beauty disabled for this event: keep instant auto-save behavior.
-                let rawDatas = Array(self.capturedRawJPEGs.prefix(needed))
-                let clipDatas = Array(self.capturedLiveClips.prefix(needed))
-                let slotMirrors: [Bool] = (0..<needed).map { idx in
-                    idx < self.capturedSlotMirrors.count ? self.capturedSlotMirrors[idx] : mirrorClips
+                // Clear capturing flag before launching the non-cancellable unified commit.
+                if self.captureSequenceGeneration == seqGen {
+                    self.countdownValue = nil
+                    self.isWaitingForShutter = false
+                    self.isCapturingSequence = false
+                    self.camera.setLiveMotionCaptureEnabled(false)
                 }
-                let wantsGIF = ev.settings.generateGIF && rawDatas.count >= 2
-                // M4: Preserve existing session ID across both slot retakes and R-key replacements.
                 let existingID = self.currentSessionID
-                let saved: (SessionSummary, [String])? = await Task.detached(priority: .userInitiated) {
-                    let decodedStills: [CGImage?] = rawDatas.map { PhotoProcessor.decodeOrientedCGImage(from: $0) }
-                    guard decodedStills.allSatisfy({ $0 != nil }),
-                          let finalCG = CollageRenderer.renderCGImage(document: docSnapshot, photoCGImages: decodedStills, scale: 1.0),
-                          let baseCollageData = CollageRenderer.jpegData(from: finalCG, quality: 0.92) else {
-                        return nil
-                    }
-                    var warnings: [String] = []
-                    let gifData = wantsGIF ? PhotoProcessor.exportAnimatedGIF(
-                        from: decodedStills.compactMap { $0 },
-                        frameDelay: ev.settings.gifFrameDelay
-                    ) : nil
-                    if wantsGIF && gifData == nil {
-                        warnings.append("Animated GIF could not be generated")
-                    }
-                    let packed = await Self.packMotionPhotosIfNeeded(
-                        mode: liveMode,
-                        document: docSnapshot,
-                        slotClips: clipDatas,
-                        rawSourceStills: rawDatas,
-                        processedStills: decodedStills,
-                        processedRawPhotos: rawDatas,
-                        collageJPEG: baseCollageData,
-                        photoFilters: Array(repeating: .none, count: rawDatas.count),
-                        photoBeauties: Array(repeating: false, count: rawDatas.count),
-                        beautyStrength: beautyStrength,
-                        filterStrength: filterStrength,
-                        mirrorClips: mirrorClips,
-                        slotMirrors: slotMirrors
-                    )
-                    if packed.stripMotionFailed {
-                        warnings.append("Motion Photo strip video could not be embedded")
-                    }
-                    if packed.rawMotionFailedCount > 0 {
-                        warnings.append("\(packed.rawMotionFailedCount) raw Motion Photo video(s) could not be embedded")
-                    }
-                    guard let summary = try? storeCopy.saveCompletedSession(
-                        event: ev,
-                        captureImages: packed.rawPhotos,
-                        collageJPEG: packed.collageJPEG,
-                        animatedGIF: gifData,
-                        existingSessionID: existingID
-                    ) else {
-                        return nil
-                    }
-                    return (summary, warnings)
-                }.value
-
-                if !Task.isCancelled, self.captureSequenceGeneration == seqGen {
-                    if let (saved, warnings) = saved {
-                        self.resetPendingReviewState()
-                        self.currentSessionID = saved.id
-                        var extras: [String] = []
-                        if saved.hasMotionPhoto { extras.append("Motion Photo") }
-                        if saved.gifURL != nil { extras.append("GIF") }
-                        let suffix = extras.isEmpty ? "" : " + " + extras.joined(separator: " + ")
-                        let verb = existingID != nil ? "Updated" : "Saved"
-                        self.statusMessage = "\(verb) session \(saved.id.prefix(8).uppercased())\(suffix)"
-                        if !warnings.isEmpty {
-                            self.reportError("\(verb) session \(saved.id.prefix(8).uppercased()), with warning: \(warnings.joined(separator: "; ")).")
-                        }
-                        self.refreshEventStats()
-                        self.refreshSessionsAsync()
-                        if self.driveAutoUpload {
-                            Task { [weak self] in
-                                await self?.runWatchlistScanOnce()
-                            }
-                        }
-                    } else {
-                        // C3: Never silently lose captured photos when disk save fails; keep them pending for Retry/Discard.
-                        let msg = "Could not save session to disk (check free space and folder permissions). Retry Save or Discard."
-                        self.isReviewingPendingSession = true
-                        self.pendingReviewError = msg
-                        self.reportError(msg)
-                    }
-                }
+                _ = await self.commitCurrentSession(
+                    existingSessionID: existingID,
+                    clearCaptureBuffersOnSuccess: false
+                )
             }
         }
     }

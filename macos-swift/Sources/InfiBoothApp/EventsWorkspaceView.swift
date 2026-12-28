@@ -6,6 +6,7 @@ import SwiftUI
 struct EventsWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
     @State private var searchText: String = ""
+    @State private var showCreateSheet: Bool = false
     @State private var pendingDeleteEvent: EventRecord?
     @State private var pendingDeleteFrame: (filename: String, url: URL, name: String)?
     @State private var savedBannerVisible: Bool = false
@@ -25,18 +26,7 @@ struct EventsWorkspaceView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 6) {
                     Button {
-                        let ev = EventRecord(
-                            name: "New Event \(state.events.count + 1)",
-                            branding: EventBranding(
-                                title: state.studioName.isEmpty ? "Photo Booth" : state.studioName,
-                                subtitle: "Tap to start your session",
-                                accentColor: state.palette.accent
-                            )
-                        )
-                        try? state.store.saveEvent(ev)
-                        state.events.insert(ev, at: 0)
-                        state.selectedEventID = ev.id
-                        state.refreshEventStats()
+                        showCreateSheet = true
                     } label: {
                         Label("New Event", systemImage: "plus")
                     }
@@ -61,43 +51,63 @@ struct EventsWorkspaceView: View {
 
                 if filteredEvents.isEmpty {
                     ContentUnavailableView {
-                        Label(searchText.isEmpty ? "No Events" : "No Matching Events", systemImage: "calendar.badge.plus")
+                        Label(searchText.isEmpty ? "No Events" : "No Matching Events", systemImage: searchText.isEmpty ? "calendar.badge.plus" : "magnifyingglass")
                     } description: {
-                        Text(searchText.isEmpty ? "Create an event to organize strips, branding, countdowns, and sharing." : "Try another search term.")
+                        Text(searchText.isEmpty ? "Create an event to organize strips, branding, countdowns, and sharing." : "No events match \"\(searchText)\".")
+                    } actions: {
+                        if !searchText.isEmpty {
+                            Button("Clear Search") {
+                                searchText = ""
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(filteredEvents) { ev in
                         let sel = state.selectedEventID == ev.id
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(Color(studioHex: ev.branding.accentColor))
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ev.name)
-                                    .font(.callout.weight(sel ? .semibold : .regular))
-                                    .lineLimit(1)
-                                Text("\(state.eventStats[ev.id]?.frames ?? 0) frames · Updated \(ev.updatedAt.prefix(10))")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                        let isDirty = state.hasUnsavedEventEdits(for: ev.id)
+                        Button {
+                            state.requestSelectEvent(id: ev.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(Color(studioHex: ev.branding.accentColor))
+                                    .frame(width: 8, height: 8)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(ev.name)
+                                            .font(.callout.weight(sel ? .semibold : .regular))
+                                            .foregroundStyle(Color(studioHex: p.text))
+                                            .lineLimit(1)
+                                        if isDirty {
+                                            Text("Edited")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(Color(studioHex: p.warning))
+                                        }
+                                    }
+                                    Text("\(state.eventStats[ev.id]?.frames ?? 0) frames · Updated \(ev.updatedAt.prefix(10))")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
                             }
-                            Spacer()
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(sel ? Color(studioHex: p.selected) : .clear)
+                            )
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(sel ? Color(studioHex: p.selected) : .clear)
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture { state.selectedEventID = ev.id }
+                        .buttonStyle(.plain)
                         .contextMenu {
                             Button("Duplicate Event") {
                                 if let copy = try? state.store.duplicateEvent(ev) {
                                     state.reloadLibraryAsync()
-                                    state.selectedEventID = copy.id
+                                    state.requestSelectEvent(id: copy.id)
                                 }
                             }
                             Divider()
@@ -106,6 +116,7 @@ struct EventsWorkspaceView: View {
                             }
                         }
                         .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(sel ? .isSelected : [])
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
@@ -126,7 +137,14 @@ struct EventsWorkspaceView: View {
                         Text(state.events[idx].name)
                             .font(.headline)
                             .lineLimit(1)
-                        if savedBannerVisible {
+                        if state.hasUnsavedEventEdits(for: state.events[idx].id) {
+                            Text("Edited")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color(studioHex: p.warning))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(studioHex: p.warning).opacity(0.14), in: Capsule())
+                        } else if savedBannerVisible {
                             Label("Saved", systemImage: "checkmark.circle.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color(studioHex: p.success))
@@ -138,7 +156,7 @@ struct EventsWorkspaceView: View {
                                 Button("Duplicate") {
                                     if let copy = try? state.store.duplicateEvent(state.events[idx]) {
                                         state.reloadLibraryAsync()
-                                        state.selectedEventID = copy.id
+                                        state.requestSelectEvent(id: copy.id)
                                     }
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
@@ -148,9 +166,8 @@ struct EventsWorkspaceView: View {
                                 }
                                 .studioButton(p, variant: .destructive, compact: true)
 
-                                Button("Open in Capture") {
-                                    saveEventAsync(state.events[idx])
-                                    state.activeTab = .capture
+                                Button("Save & Open in Capture") {
+                                    saveEventAsync(state.events[idx], openCaptureOnSuccess: true)
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
 
@@ -162,14 +179,13 @@ struct EventsWorkspaceView: View {
 
                             HStack(spacing: 6) {
                                 Menu {
-                                    Button("Open in Capture") {
-                                        saveEventAsync(state.events[idx])
-                                        state.activeTab = .capture
+                                    Button("Save & Open in Capture") {
+                                        saveEventAsync(state.events[idx], openCaptureOnSuccess: true)
                                     }
                                     Button("Duplicate Event") {
                                         if let copy = try? state.store.duplicateEvent(state.events[idx]) {
                                             state.reloadLibraryAsync()
-                                            state.selectedEventID = copy.id
+                                            state.requestSelectEvent(id: copy.id)
                                         }
                                     }
                                     Divider()
@@ -220,7 +236,7 @@ struct EventsWorkspaceView: View {
 
                             TextField("Event Name (Internal)", text: $state.events[idx].name)
                             TextField("Guest Display Title", text: $state.events[idx].branding.title)
-                            TextField("Guest Subtitle / Prompt", text: $state.events[idx].branding.subtitle)
+                            TextField("Guest Ready Prompt (shown on Capture)", text: $state.events[idx].branding.subtitle)
 
                             LabeledContent("Event Accent Color") {
                                 HStack(spacing: 8) {
@@ -473,6 +489,11 @@ struct EventsWorkspaceView: View {
 
                             Toggle("Generate Animated GIF", isOn: $state.events[idx].settings.generateGIF)
                             if state.events[idx].settings.generateGIF {
+                                if state.editor.document.captureCount < 2 {
+                                    Text("Requires a frame with 2+ photo slots. Single-shot frames still save normal photos.")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color(studioHex: p.warning))
+                                }
                                 GIFSpeedPreviewBar(
                                     frameDelay: $state.events[idx].settings.gifFrameDelay,
                                     palette: p
@@ -502,6 +523,10 @@ struct EventsWorkspaceView: View {
                 .background(Color(studioHex: p.bgApp))
             }
         }
+        .sheet(isPresented: $showCreateSheet) {
+            CreateEventSheet()
+                .environment(state)
+        }
         .alert("Move Event to Trash?", isPresented: Binding(
             get: { pendingDeleteEvent != nil },
             set: { if !$0 { pendingDeleteEvent = nil } }
@@ -515,10 +540,11 @@ struct EventsWorkspaceView: View {
             }
         } message: {
             if let ev = pendingDeleteEvent {
-                let stats = state.eventStats[ev.id]
-                let sessions = stats?.sessions ?? 0
-                let frames = stats?.frames ?? 0
-                Text("Moves \"\(ev.name)\" to macOS Trash, including \(sessions) saved session\(sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(frames) event frame\(frames == 1 ? "" : "s").")
+                if let stats = state.eventStats[ev.id] {
+                    Text("Moves \"\(ev.name)\" to macOS Trash, including \(stats.sessions) saved session\(stats.sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(stats.frames) event frame\(stats.frames == 1 ? "" : "s"). If Trash is unavailable, nothing is deleted.")
+                } else {
+                    Text("Moves \"\(ev.name)\" to macOS Trash, including all saved sessions (count still loading), originals, collages, GIFs, Motion Photos, and event frames. If Trash is unavailable, nothing is deleted.")
+                }
             }
         }
         .confirmationDialog(
@@ -543,21 +569,19 @@ struct EventsWorkspaceView: View {
         }
     }
 
-    private func saveEventAsync(_ ev: EventRecord) {
-        let storeCopy = state.store
+    private func saveEventAsync(_ ev: EventRecord, openCaptureOnSuccess: Bool = false) {
         Task {
-            let result: Result<Void, Error> = await Task.detached(priority: .utility) {
-                Result { try storeCopy.saveEvent(ev) }
-            }.value
-            switch result {
-            case .success:
-                state.statusMessage = "Saved event \(ev.name)"
-                savedBannerVisible = true
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let ok = await state.saveEventAsync(ev)
+            if ok {
+                if openCaptureOnSuccess {
+                    state.activeTab = .capture
+                } else {
+                    savedBannerVisible = true
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    savedBannerVisible = false
+                }
+            } else {
                 savedBannerVisible = false
-            case .failure(let error):
-                savedBannerVisible = false
-                state.reportError("Could not save event \"\(ev.name)\": \(error.localizedDescription)")
             }
         }
     }

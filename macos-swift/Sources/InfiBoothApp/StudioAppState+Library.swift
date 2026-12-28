@@ -12,12 +12,22 @@ extension StudioAppState {
         activeTab = openTab
         isLoadingActiveTemplate = true
         loadedTemplateEventID = nil
+        templateLoadState = .loading
         proofImage = nil
         lastProofImage = nil
         suppressSelectionReload = false
         hydrateDriveFolderForSelectedEvent()
         reloadTemplatesForActiveEventAsync()
         refreshSessionsAsync()
+    }
+
+    public func retryLoadActiveTemplate() {
+        guard selectedEventID != nil else {
+            templateLoadState = .noEvent
+            isLoadingActiveTemplate = false
+            return
+        }
+        reloadTemplatesForActiveEventAsync()
     }
 
     public func returnToEventLauncher() {
@@ -35,22 +45,44 @@ extension StudioAppState {
         libraryLoadTask = Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
                 storeCopy.cleanupInterruptedStaging()
-                let evs = storeCopy.listEvents()
+                let evScan = storeCopy.scanEvents()
                 var stats: [String: (frames: Int, sessions: Int)] = [:]
-                for ev in evs {
+                for ev in evScan.events {
                     stats[ev.id] = (
                         frames: storeCopy.countTemplates(forEventID: ev.id),
                         sessions: storeCopy.countSessions(eventID: ev.id)
                     )
                 }
                 let shared = storeCopy.listTemplates()
-                return (evs, stats, shared)
+                return (evScan.events, evScan.unreadableCount, stats, shared)
             }.value
             guard let self, !Task.isCancelled else { return }
             self.suppressSelectionReload = true
-            self.events = loaded.0
-            self.eventStats = loaded.1
-            self.sharedTemplates = loaded.2
+            // UX-07 / H10: Preserve any dirty in-memory event drafts across library reloads while updating clean snapshots.
+            var mergedEvents: [EventRecord] = []
+            mergedEvents.reserveCapacity(loaded.0.count)
+            for diskEv in loaded.0 {
+                if self.hasUnsavedEventEdits(for: diskEv.id),
+                   let draft = self.events.first(where: { $0.id == diskEv.id }) {
+                    var preserved = draft
+                    // Keep any freshly persisted Drive/watch folder from disk if draft didn't diverge on it.
+                    if let oldSnap = self.savedEventSnapshots[diskEv.id],
+                       draft.settings.driveFolderURL == oldSnap.settings.driveFolderURL {
+                        preserved.settings.driveFolderURL = diskEv.settings.driveFolderURL
+                    }
+                    mergedEvents.append(preserved)
+                } else {
+                    mergedEvents.append(diskEv)
+                }
+                self.savedEventSnapshots[diskEv.id] = diskEv
+            }
+            self.events = mergedEvents
+            self.unreadableEventsCount = loaded.1
+            self.eventStats = loaded.2
+            self.sharedTemplates = loaded.3
+            if loaded.1 > 0 {
+                self.reportError("Skipped \(loaded.1) unreadable or mismatched event folder\(loaded.1 == 1 ? "" : "s") on disk.")
+            }
             if self.selectedEventID == nil || !self.events.contains(where: { $0.id == self.selectedEventID }) {
                 self.selectedEventID = self.events.first?.id
             }
@@ -98,6 +130,7 @@ extension StudioAppState {
             activeTemplateURL = nil
             loadedTemplateEventID = nil
             isLoadingActiveTemplate = false
+            templateLoadState = .noEvent
             var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
             _ = eng.addPhotoLayer()
             eng.isDirty = false
@@ -107,6 +140,7 @@ extension StudioAppState {
             return
         }
         isLoadingActiveTemplate = true
+        templateLoadState = .loading
         let storeCopy = store
         let currentActive = activeTemplateURL
         templateLoadTask = Task { [weak self] in
@@ -118,6 +152,7 @@ extension StudioAppState {
             if let active = currentActive, list.contains(where: { $0.url == active }) {
                 if self.loadedTemplateEventID == eventID {
                     self.isLoadingActiveTemplate = false
+                    self.templateLoadState = .ready(eventID: eventID)
                     return
                 }
                 self.loadTemplate(url: active)
@@ -131,6 +166,7 @@ extension StudioAppState {
                 self.activeTemplateURL = nil
                 self.loadedTemplateEventID = eventID
                 self.isLoadingActiveTemplate = false
+                self.templateLoadState = .ready(eventID: eventID)
                 self.selectedRetakeSlotIndex = nil
                 self.currentSessionID = nil
                 var eng = LayoutEditorEngine(document: LayoutDocument(name: "Untitled 2x6 Strip", page: LayoutPage(width: 600, height: 1800)))
@@ -190,6 +226,7 @@ extension StudioAppState {
         let targetURL = url
         isLoadingActiveTemplate = true
         loadedTemplateEventID = nil
+        templateLoadState = .loading
         proofImage = nil
         lastProofImage = nil
         activeTemplateLoadTask = Task { [weak self] in
@@ -211,8 +248,14 @@ extension StudioAppState {
                 self.activeTemplateURL = targetURL
                 self.loadedTemplateEventID = expectedEventID
                 self.isLoadingActiveTemplate = false
+                if let expectedEventID {
+                    self.templateLoadState = .ready(eventID: expectedEventID)
+                } else {
+                    self.templateLoadState = .noEvent
+                }
                 self.selectedRetakeSlotIndex = nil
                 self.currentSessionID = nil
+                self.isRetakePendingSave = false
                 self.lastProofImage = nil
                 self.trimCapturesToActiveTemplate()
                 self.statusMessage = "Loaded \(doc.name)"
@@ -221,13 +264,16 @@ extension StudioAppState {
                 self.isLoadingActiveTemplate = false
                 self.loadedTemplateEventID = nil
                 self.activeTemplateURL = nil
-                self.reportError("Could not load frame \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)")
+                let msg = "Could not load frame \"\(targetURL.lastPathComponent)\": \(error.localizedDescription)"
+                self.templateLoadState = .failed(msg)
+                self.reportError(msg)
             }
         }
     }
 
     @discardableResult
     public func createNewTemplate(name: String, width: Int, height: Int, dpi: Int = 300) -> URL? {
+        templateLoadTask?.cancel()
         activeTemplateLoadTask?.cancel()
         templateLoadGeneration &+= 1
         var engine = LayoutEditorEngine(document: LayoutDocument(name: name, page: LayoutPage(width: width, height: height, dpi: dpi)))
@@ -237,6 +283,11 @@ extension StudioAppState {
         activeTemplateURL = nil
         loadedTemplateEventID = selectedEventID
         isLoadingActiveTemplate = false
+        if let evID = selectedEventID {
+            templateLoadState = .ready(eventID: evID)
+        } else {
+            templateLoadState = .noEvent
+        }
         saveCurrentTemplate(asCopy: true)
         refreshProofImageAsync()
         return activeTemplateURL
@@ -275,8 +326,149 @@ extension StudioAppState {
         }
     }
 
+    /// UX-07 / H10: Persists an event record off-main, merging any pending Drive/watch edits and updating the saved snapshot on success.
+    @discardableResult
+    public func saveEventAsync(_ event: EventRecord) async -> Bool {
+        if pendingEventDriveSave?.id == event.id {
+            eventDriveSaveTask?.cancel()
+            eventDriveSaveTask = nil
+            pendingEventDriveSave = nil
+        }
+        let storeCopy = store
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try storeCopy.saveEvent(event) }
+        }.value
+        switch result {
+        case .success:
+            savedEventSnapshots[event.id] = event
+            if let idx = events.firstIndex(where: { $0.id == event.id }) {
+                events[idx] = event
+            }
+            statusMessage = "Saved event \(event.name)"
+            return true
+        case .failure(let error):
+            // Leave draft editable in memory on save failure (H10).
+            reportError("Could not save event \"\(event.name)\": \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveActiveEventAsync() async -> Bool {
+        guard let ev = activeEvent else { return false }
+        return await saveEventAsync(ev)
+    }
+
+    /// UX-18: Single unified event creation path shared by Launcher and Events; selects only after persistence succeeds.
+    @discardableResult
+    public func createEventWithStarter(
+        name: String,
+        guestTitle: String = "",
+        subtitle: String = "",
+        accentHex: String? = nil,
+        countdown: Int = 5,
+        starterPreset: EventStarterPreset = .strip2x6ThreeShot,
+        openTab: StudioTab = .frames
+    ) async -> EventRecord? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eventName = trimmedName.isEmpty ? "New Event \(events.count + 1)" : trimmedName
+        let trimmedTitle = guestTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ev = EventRecord(
+            name: eventName,
+            settings: EventSettings(countdown: max(1, min(15, countdown))),
+            branding: EventBranding(
+                title: trimmedTitle.isEmpty ? eventName : trimmedTitle,
+                subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                accentColor: accentHex ?? palette.accent
+            )
+        )
+        let storeCopy = store
+        let saveRes: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try storeCopy.saveEvent(ev) }
+        }.value
+        if case .failure(let error) = saveRes {
+            reportError("Could not create event \"\(eventName)\": \(error.localizedDescription)")
+            return nil
+        }
+
+        savedEventSnapshots[ev.id] = ev
+        events.insert(ev, at: 0)
+        enterEvent(ev, openTab: openTab)
+
+        if let dims = starterPreset.dimensions {
+            _ = await createStarterTemplateAsync(
+                name: "\(eventName) \(starterPreset.shortSuffix)",
+                width: dims.width,
+                height: dims.height,
+                slotCount: max(1, starterPreset.shotCount)
+            )
+        }
+        refreshEventStats()
+        return ev
+    }
+
+    @discardableResult
+    public func createStarterTemplateAsync(
+        name: String,
+        width: Int,
+        height: Int,
+        slotCount: Int = 3,
+        dpi: Int = 300
+    ) async -> URL? {
+        templateLoadTask?.cancel()
+        activeTemplateLoadTask?.cancel()
+        templateLoadGeneration &+= 1
+        var doc = LayoutDocument(name: name, page: LayoutPage(width: width, height: height, dpi: dpi))
+        let count = max(1, min(6, slotCount))
+        let margin = max(24.0, round(Double(min(width, height)) * 0.06))
+        let footerReserve = count >= 2 ? max(120.0, round(Double(height) * 0.14)) : max(80.0, round(Double(height) * 0.10))
+        let gap = max(16.0, round(Double(height) * 0.015))
+        let slotW = Double(width) - margin * 2
+        let slotH = max(60.0, floor((Double(height) - margin - footerReserve - Double(count - 1) * gap) / Double(count)))
+        for idx in 0..<count {
+            doc.layers.append(LayoutLayer(
+                type: .photo,
+                name: "Photo \(idx + 1)",
+                x: margin,
+                y: margin + Double(idx) * (slotH + gap),
+                width: slotW,
+                height: slotH,
+                source: idx,
+                crop: LayoutCrop()
+            ))
+        }
+        var engine = LayoutEditorEngine(document: doc)
+        engine.isUntouchedStarter = true
+        editor = engine
+        activeTemplateURL = nil
+        loadedTemplateEventID = selectedEventID
+        isLoadingActiveTemplate = false
+        if let evID = selectedEventID {
+            templateLoadState = .ready(eventID: evID)
+        } else {
+            templateLoadState = .noEvent
+        }
+        _ = await saveCurrentTemplateAsync(asCopy: true)
+        refreshProofImageAsync()
+        return activeTemplateURL
+    }
+
     @discardableResult
     public func saveCurrentTemplateAsync(asCopy: Bool = false) async -> Bool {
+        // H2: Block persistence while a frame is still loading or after a failed decode so stale/starter docs never overwrite disk.
+        if isLoadingActiveTemplate {
+            let msg = "Wait for the frame to finish loading before saving."
+            reportError(msg)
+            postEditorToast(msg)
+            return false
+        }
+        if selectedEventID != nil, !isTemplateReadyForActiveEvent {
+            let msg = "Frame did not load cleanly. Retry loading or create a new frame before saving."
+            reportError(msg)
+            postEditorToast(msg)
+            return false
+        }
+
         let baseDir: URL
         let eventID = selectedEventID
         if let eventID {
@@ -285,7 +477,9 @@ extension StudioAppState {
             baseDir = paths.templatesDir
         }
         let filename: String
-        if asCopy || activeTemplateURL == nil || activeTemplateURL?.deletingLastPathComponent() != baseDir {
+        let activeParent = activeTemplateURL?.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let expectedParent = baseDir.resolvingSymlinksInPath().standardizedFileURL
+        if asCopy || activeTemplateURL == nil || activeParent != expectedParent {
             let safe = editor.document.name
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: "..", with: "-")
@@ -296,43 +490,62 @@ extension StudioAppState {
         }
         let target = baseDir.appendingPathComponent(filename)
         let docSnapshot = editor.document
+        let expectedDocID = docSnapshot.id
         let storeCopy = store
+        activeTemplateSaveToken &+= 1
+        let saveToken = activeTemplateSaveToken
         statusMessage = "Saving \(docSnapshot.name)…"
 
-        let result: Result<[(filename: String, url: URL, name: String)], Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-                try docSnapshot.save(to: target)
-                let updatedList = eventID != nil ? storeCopy.listTemplates(forEventID: eventID!) : storeCopy.listTemplates()
-                return .success(updatedList)
-            } catch {
-                return .failure(error)
+        // H9: Serialize overlapping saves sequentially so an older save can never overwrite a newer edit out of order.
+        let previousSave = inFlightTemplateSaveTask
+        let currentTask = Task<Bool, Never> { @MainActor [weak self] in
+            if let previousSave {
+                _ = await previousSave.value
             }
-        }.value
+            guard let self else { return false }
+            let result: Result<[(filename: String, url: URL, name: String)], Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                    try docSnapshot.save(to: target)
+                    let updatedList = eventID != nil ? storeCopy.listTemplates(forEventID: eventID!) : storeCopy.listTemplates()
+                    return .success(updatedList)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
 
-        switch result {
-        case .success(let updatedList):
-            if self.selectedEventID == eventID {
-                self.templates = updatedList
-                self.activeTemplateURL = target
-                self.loadedTemplateEventID = eventID
-                self.editor.markSaved(docSnapshot)
+            switch result {
+            case .success(let updatedList):
+                // H2: Acknowledge save ONLY if the same event, document ID, and latest save token are still active.
+                if self.selectedEventID == eventID {
+                    self.templates = updatedList
+                    if self.editor.document.id == expectedDocID && self.activeTemplateSaveToken == saveToken {
+                        self.activeTemplateURL = target
+                        self.loadedTemplateEventID = eventID
+                        if let eventID {
+                            self.templateLoadState = .ready(eventID: eventID)
+                        }
+                        self.editor.markSaved(docSnapshot)
+                    }
+                }
+                self.templateThumbnailRevision &+= 1
+                if eventID != nil { self.refreshEventStats() }
+                let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
+                self.statusMessage = msg
+                self.postEditorToast(msg)
+                if self.activeTemplateURL == target {
+                    self.refreshProofImageAsync()
+                }
+                return true
+            case .failure(let error):
+                let msg = "Save failed: \(error.localizedDescription)"
+                self.reportError(msg)
+                self.postEditorToast(msg)
+                return false
             }
-            self.templateThumbnailRevision &+= 1
-            if eventID != nil { self.refreshEventStats() }
-            let msg = asCopy ? "Saved copy of \(docSnapshot.name)" : "Saved \(docSnapshot.name)"
-            self.statusMessage = msg
-            self.postEditorToast(msg)
-            if self.activeTemplateURL == target {
-                self.refreshProofImageAsync()
-            }
-            return true
-        case .failure(let error):
-            let msg = "Save failed: \(error.localizedDescription)"
-            self.reportError(msg)
-            self.postEditorToast(msg)
-            return false
         }
+        inFlightTemplateSaveTask = currentTask
+        return await currentTask.value
     }
 
     public func importSharedTemplate(url: URL) {
@@ -528,6 +741,7 @@ extension StudioAppState {
         dryRunGeneration &+= 1
         let gen = dryRunGeneration
         let startedBackend = camera.status.backend
+        let startedConnectionID = camera.activeConnectionID
         dryRunTask?.cancel()
         dryRunPreviewImage = nil
         isRunningDryRun = true
@@ -544,7 +758,8 @@ extension StudioAppState {
             guard let shot = await self.camera.captureDryRunTestShot(),
                   !Task.isCancelled,
                   self.dryRunGeneration == gen,
-                  self.camera.status.backend == startedBackend else {
+                  self.camera.status.backend == startedBackend,
+                  self.camera.activeConnectionID == startedConnectionID else {
                 if !Task.isCancelled && self.dryRunGeneration == gen {
                     self.dryRunMetadataText = "Test shot failed. \(CameraEngine.shutterFailureHint(for: self.camera.status.backend))"
                 }
@@ -553,7 +768,9 @@ extension StudioAppState {
             let cg: CGImage? = await Task.detached(priority: .userInitiated) {
                 PhotoProcessor.decodeOrientedCGImage(from: shot.imageData, maxPixelSize: 1600)
             }.value
-            guard !Task.isCancelled, self.dryRunGeneration == gen else { return }
+            guard !Task.isCancelled,
+                  self.dryRunGeneration == gen,
+                  self.camera.activeConnectionID == startedConnectionID else { return }
             let preview = cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
                 ?? NSImage(data: shot.imageData)
             self.dryRunPreviewImage = preview
@@ -579,17 +796,28 @@ extension StudioAppState {
         let filterID = sessionsEventFilterID
         let limit = max(200, sessionsDisplayLimit)
         let storeCopy = store
+        let scannerCopy = watchlistScanner
+        let activeEventID = selectedEventID
         Task.detached(priority: .userInitiated) {
-            let loaded = storeCopy.listSessions(eventID: filterID, limit: limit)
-            let total = max(loaded.count, storeCopy.totalSessionCount(eventID: filterID))
+            let report = storeCopy.scanSessions(eventID: filterID, limit: limit)
+            var eventIDs = Set(report.sessions.map(\.eventID))
+            if let activeEventID { eventIDs.insert(activeEventID) }
+            var ledgers: [String: [String: WatchlistLedgerEntry]] = [:]
+            for eid in eventIDs {
+                ledgers[eid] = scannerCopy.loadLedger(forEventID: eid)
+            }
             await MainActor.run { [weak self] in
                 guard let self,
                       self.sessionsLoadGeneration == gen,
                       self.sessionsEventFilterID == filterID else { return }
-                self.sessions = loaded
-                self.totalSessionsCount = total
-                if self.selectedSessionID == nil || !loaded.contains(where: { $0.id == self.selectedSessionID }) {
-                    self.selectedSessionID = loaded.first?.id
+                self.sessions = report.sessions
+                self.totalSessionsCount = report.totalCommitted
+                self.unreadableSessionsCount = report.unreadableCount
+                for (eid, ledger) in ledgers {
+                    self.sessionLedgerByEventID[eid] = ledger
+                }
+                if self.selectedSessionID == nil || !report.sessions.contains(where: { $0.id == self.selectedSessionID }) {
+                    self.selectedSessionID = report.sessions.first?.id
                 }
             }
         }
@@ -645,20 +873,19 @@ extension StudioAppState {
 
     public func exportFilteredSessions() {
         guard !isExportingSessions, !sessions.isEmpty else { return }
+        let filterID = sessionsEventFilterID
+        let eventName = events.first(where: { $0.id == filterID })?.name ?? "All Events"
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Export Here"
-        panel.message = "Choose a folder to export final collages and animated GIFs for client handoff."
+        panel.message = "Export \(totalSessionsCount) committed session\(totalSessionsCount == 1 ? "" : "s") from \"\(eventName)\" (collages, GIFs, and Motion Photos)."
         if FileManager.default.fileExists(atPath: paths.exportsDir.path) {
             panel.directoryURL = paths.exportsDir
         }
         guard panel.runModal() == .OK, let destinationParent = panel.url else { return }
-
-        let filterID = sessionsEventFilterID
-        let eventName = events.first(where: { $0.id == filterID })?.name ?? "All Events"
         let storeCopy = store
         isExportingSessions = true
         statusMessage = "Exporting sessions..."

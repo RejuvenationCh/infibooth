@@ -36,6 +36,16 @@ struct SettingsWorkspaceView: View {
                     Text("Settings")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
+                    if state.hasEnteredEvent {
+                        Button {
+                            state.closeSettings()
+                        } label: {
+                            Label("Done", systemImage: "xmark")
+                                .labelStyle(.titleOnly)
+                        }
+                        .studioButton(p, variant: .secondary, compact: true)
+                        .help("Return to \(state.previousTabBeforeSettings.rawValue)")
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -44,25 +54,32 @@ struct SettingsWorkspaceView: View {
 
                 List(SettingsSection.allCases) { section in
                     let active = selectedSection == section
-                    HStack(spacing: 8) {
-                        Image(systemName: section.symbol)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(active ? Color(studioHex: p.accent) : .secondary)
-                            .frame(width: 18)
-                            .accessibilityHidden(true)
-                        Text(section.rawValue)
-                            .font(.callout.weight(active ? .semibold : .regular))
-                        Spacer()
+                    Button {
+                        selectedSection = section
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: section.symbol)
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(active ? Color(studioHex: p.accent) : .secondary)
+                                .frame(width: 18)
+                                .accessibilityHidden(true)
+                            Text(section.rawValue)
+                                .font(.callout.weight(active ? .semibold : .regular))
+                                .foregroundStyle(Color(studioHex: p.text))
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(active ? Color(studioHex: p.selected) : .clear)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(active ? Color(studioHex: p.selected) : .clear)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectedSection = section }
+                    .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
@@ -134,6 +151,8 @@ struct SettingsWorkspaceView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 4)
@@ -158,6 +177,7 @@ struct SettingsWorkspaceView: View {
                         .buttonStyle(.plain)
                         .help(swatch.name)
                         .accessibilityLabel("\(swatch.name) accent")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
 
                     Spacer()
@@ -174,23 +194,38 @@ struct SettingsWorkspaceView: View {
 
                 HStack {
                     TextField("Hex code (#D9462F)", text: $hexInput)
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
                     Button("Apply") {
                         state.applyTheme(state.themeID, accent: hexInput)
                         pickerColor = Color(studioHex: state.palette.accent)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .primary, compact: true)
 
                     Button("Reset") {
                         state.applyTheme(state.themeID, accent: "")
                         hexInput = ""
                         pickerColor = Color(studioHex: state.palette.accent)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .studioButton(p, variant: .secondary, compact: true)
                 }
+
+                // UX-22: Real accented button contrast preview using the computed WCAG foreground.
+                let ratio = StudioPalette.contrastRatio(p.accentForegroundHex, p.accent)
+                HStack(spacing: 10) {
+                    Text("Start 3 Photos")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color(studioHex: p.accentForegroundHex))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(studioHex: p.accent), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Text("Button contrast \(String(format: "%.1f", ratio)):1 (WCAG AA)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.top, 2)
             }
         }
     }
@@ -218,7 +253,7 @@ struct SettingsWorkspaceView: View {
                     }
                 }
 
-                Text("Scales text, buttons, toolbars, and panels across the entire app.")
+                Text("Adjusts text size, controls, and panel density while preserving larger macOS system text settings.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -241,8 +276,8 @@ struct SettingsWorkspaceView: View {
                 .padding(.vertical, 2)
             }
 
-            Section("Capture, Audio & Filter Review") {
-                Toggle("Master Booth Audio", isOn: $state.countdownAudioEnabled)
+            Section("Capture, Booth Sounds & Review") {
+                Toggle("Booth Sounds", isOn: $state.countdownAudioEnabled)
                 Toggle("Screen Flash on Capture", isOn: $state.shutterFlashEnabled)
 
                 if state.countdownAudioEnabled {

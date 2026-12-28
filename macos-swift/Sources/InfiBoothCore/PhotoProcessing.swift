@@ -159,8 +159,8 @@ public enum PhotoProcessor {
         return (w, h)
     }
 
-    /// Processes a CGImage in order: mirror -> optional Beauty filter -> optional Color filter.
-    public static func process(
+    /// Strict processing variant for saved media: returns nil on render failure instead of silently returning an unprocessed original (H13).
+    public static func processChecked(
         cgImage: CGImage,
         mirror: Bool,
         beautyEnabled: Bool = false,
@@ -168,7 +168,7 @@ public enum PhotoProcessor {
         filter: PhotoFilterPreset,
         filterStrength: Double = 1.0,
         faceCache: BeautyFaceCache? = nil
-    ) -> CGImage {
+    ) -> CGImage? {
         let needsBeauty = beautyEnabled && beautyStrength > 0.01
         let needsColor = filter != .none && filterStrength > 0.01
         guard mirror || needsBeauty || needsColor else { return cgImage }
@@ -183,15 +183,33 @@ public enum PhotoProcessor {
             faceCache: faceCache
         )
         let rect = output.extent.integral
-        guard rect.width > 0, rect.height > 0,
-              let rendered = sharedContext.createCGImage(output, from: rect) else {
-            return cgImage
-        }
-        return rendered
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        return sharedContext.createCGImage(output, from: rect)
     }
 
-    /// Processes JPEG/PNG bytes honoring EXIF orientation BEFORE mirror -> Beauty -> Color filter.
-    public static func processJPEGData(
+    /// Processes a CGImage in order: mirror -> optional Beauty filter -> optional Color filter (live preview resilient fallback).
+    public static func process(
+        cgImage: CGImage,
+        mirror: Bool,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filter: PhotoFilterPreset,
+        filterStrength: Double = 1.0,
+        faceCache: BeautyFaceCache? = nil
+    ) -> CGImage {
+        processChecked(
+            cgImage: cgImage,
+            mirror: mirror,
+            beautyEnabled: beautyEnabled,
+            beautyStrength: beautyStrength,
+            filter: filter,
+            filterStrength: filterStrength,
+            faceCache: faceCache
+        ) ?? cgImage
+    }
+
+    /// Strict JPEG processing variant for saved stills: returns nil if decode, transform, or encode fails (H13).
+    public static func processJPEGDataChecked(
         _ data: Data,
         mirror: Bool,
         beautyEnabled: Bool = false,
@@ -199,12 +217,15 @@ public enum PhotoProcessor {
         filter: PhotoFilterPreset,
         filterStrength: Double = 1.0,
         quality: CGFloat = 0.94
-    ) -> Data {
+    ) -> Data? {
+        guard !data.isEmpty else { return nil }
         let needsBeauty = beautyEnabled && beautyStrength > 0.01
         let needsColor = filter != .none && filterStrength > 0.01
-        guard mirror || needsBeauty || needsColor else { return data }
+        if !(mirror || needsBeauty || needsColor) {
+            return decodeOrientedCGImage(from: data, maxPixelSize: 64) != nil ? data : nil
+        }
         guard let input = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
-            return data
+            return nil
         }
         let output = applyPipeline(
             to: input,
@@ -218,9 +239,30 @@ public enum PhotoProcessor {
         guard rect.width > 0, rect.height > 0,
               let cg = sharedContext.createCGImage(output, from: rect),
               let encoded = CollageRenderer.jpegData(from: cg, quality: quality) else {
-            return data
+            return nil
         }
         return encoded
+    }
+
+    /// Processes JPEG/PNG bytes honoring EXIF orientation BEFORE mirror -> Beauty -> Color filter.
+    public static func processJPEGData(
+        _ data: Data,
+        mirror: Bool,
+        beautyEnabled: Bool = false,
+        beautyStrength: Double = 0.55,
+        filter: PhotoFilterPreset,
+        filterStrength: Double = 1.0,
+        quality: CGFloat = 0.94
+    ) -> Data {
+        processJPEGDataChecked(
+            data,
+            mirror: mirror,
+            beautyEnabled: beautyEnabled,
+            beautyStrength: beautyStrength,
+            filter: filter,
+            filterStrength: filterStrength,
+            quality: quality
+        ) ?? data
     }
 
     /// Generates small visual preview swatches for all filter presets from a single captured photo.

@@ -127,8 +127,10 @@ private final class PreviewGate: @unchecked Sendable {
     private var filter: PhotoFilterPreset = .none
     private var filterStrength: Double = 1.0
     private var generation: Int = 0
+    private var activeConnectionID: UInt64 = 0
     private var latestRawCG: CGImage?
     private var latestRawTimestamp: CFAbsoluteTime = 0
+    private var latestRawConnectionID: UInt64 = 0
 
     func setPaused(_ value: Bool) {
         lock.lock()
@@ -187,16 +189,48 @@ private final class PreviewGate: @unchecked Sendable {
         return generation
     }
 
-    func setLatestRawCG(_ cg: CGImage?) {
+    /// Bumps the active connection identity and clears any cached raw preview frame atomically (H1, H12).
+    @discardableResult
+    func advanceConnectionID() -> UInt64 {
         lock.lock()
+        defer { lock.unlock() }
+        activeConnectionID &+= 1
+        latestRawCG = nil
+        latestRawTimestamp = 0
+        latestRawConnectionID = 0
+        return activeConnectionID
+    }
+
+    func currentConnectionID() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeConnectionID
+    }
+
+    func isActiveConnection(_ id: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return id != 0 && id == activeConnectionID
+    }
+
+    /// Stores a decoded preview frame ONLY if its connection identity is still active.
+    @discardableResult
+    func setLatestRawCG(_ cg: CGImage?, connectionID: UInt64? = nil) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cid = connectionID, cid != activeConnectionID {
+            return false
+        }
         latestRawCG = cg
         latestRawTimestamp = cg != nil ? CFAbsoluteTimeGetCurrent() : 0
-        lock.unlock()
+        latestRawConnectionID = cg != nil ? activeConnectionID : 0
+        return true
     }
 
     func snapshotRawCGAndConfig() -> (
         cg: CGImage?,
         timestamp: CFAbsoluteTime,
+        connectionID: UInt64,
         mirror: Bool,
         beautyEnabled: Bool,
         beautyStrength: Double,
@@ -205,7 +239,9 @@ private final class PreviewGate: @unchecked Sendable {
     ) {
         lock.lock()
         defer { lock.unlock() }
-        return (latestRawCG, latestRawTimestamp, mirror, beautyEnabled, beautyStrength, filter, filterStrength)
+        let validCG = (latestRawConnectionID == activeConnectionID) ? latestRawCG : nil
+        let validTS = (latestRawConnectionID == activeConnectionID) ? latestRawTimestamp : 0
+        return (validCG, validTS, activeConnectionID, mirror, beautyEnabled, beautyStrength, filter, filterStrength)
     }
 
     func setRenderConfig(
@@ -236,14 +272,34 @@ private final class PreviewGate: @unchecked Sendable {
         return (mirror, beautyEnabled, beautyStrength, filter, filterStrength)
     }
 
-    func shouldEmitFrame(minInterval: CFAbsoluteTime = 1.0 / 24.0) -> Bool {
+    func shouldEmitFrame(for connectionID: UInt64, minInterval: CFAbsoluteTime = 1.0 / 24.0) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if paused { return false }
+        if paused || connectionID == 0 || connectionID != activeConnectionID { return false }
         let now = CFAbsoluteTimeGetCurrent()
         if now - lastFrameTime < minInterval { return false }
         lastFrameTime = now
         return true
+    }
+}
+
+/// Immutable per-connection AVFoundation delegate so queued frames from a prior session/device are rejected immediately (H1).
+private final class BoundAVSampleBufferDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let connectionID: UInt64
+    private let handler: @Sendable (UInt64, CMSampleBuffer) -> Void
+
+    init(connectionID: UInt64, handler: @escaping @Sendable (UInt64, CMSampleBuffer) -> Void) {
+        self.connectionID = connectionID
+        self.handler = handler
+        super.init()
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        handler(connectionID, sampleBuffer)
     }
 }
 
@@ -417,9 +473,14 @@ public final class CameraEngine: NSObject {
     public var filterStrength: Double = 1.0
     public var isPreviewPaused: Bool = false
     public var detectedSensorSize: CGSize?
+    /// Monotonic token incremented when a new camera connection delivers frames so live swatches refresh cleanly (M3).
+    public var previewFrameRevision: UInt64 = 0
+    /// Immutable identity of the current camera connection; bumped on connect, stop, disconnect, or interruption (H1, H12).
+    public var activeConnectionID: UInt64 { previewGate.currentConnectionID() }
 
     @ObservationIgnored private var captureSession: AVCaptureSession?
     @ObservationIgnored private var videoOutput: AVCaptureVideoDataOutput?
+    @ObservationIgnored private var boundSampleDelegate: BoundAVSampleBufferDelegate?
     @ObservationIgnored private var avSessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "infibooth.camera.video")
     @ObservationIgnored private nonisolated static let processQueue = DispatchQueue(label: "infibooth.camera.process", qos: .userInitiated)
@@ -613,6 +674,7 @@ public final class CameraEngine: NSObject {
         stop()
         connectGeneration += 1
         let gen = connectGeneration
+        let connID = previewGate.advanceConnectionID()
         previewGate.setGeneration(gen)
         status = CameraStatusSnapshot(
             available: false, connecting: true, model: "",
@@ -620,7 +682,7 @@ public final class CameraEngine: NSObject {
         )
         switch backend {
         case .webcam:
-            startAVFoundation()
+            startAVFoundation(connectionID: connID)
         case .auto, .gphoto2:
             // Respect the strict no-webcam-substitution rule when Auto or gPhoto2 is selected.
             Task { [weak self] in
@@ -630,7 +692,7 @@ public final class CameraEngine: NSObject {
                     let opened = Self.openLibGPhotoProbingFirst(libConfig: libCfg, runtime: resolved)
                     return (libCfg, opened.session, resolved, opened.model)
                 }
-                guard let self, self.connectGeneration == gen else {
+                guard let self, self.connectGeneration == gen, self.activeConnectionID == connID else {
                     if let staleSession = result.session {
                         Self.processQueue.async { staleSession.close() }
                     }
@@ -646,7 +708,7 @@ public final class CameraEngine: NSObject {
                         backend: backend,
                         message: "USB DSLR connected via persistent libgphoto2."
                     )
-                    self.startLibGPhotoPreviewLoop(session: session, generation: gen)
+                    self.startLibGPhotoPreviewLoop(session: session, generation: gen, connectionID: connID)
                 } else if let runtime = result.runtime, let detected = result.model {
                     self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
@@ -654,7 +716,7 @@ public final class CameraEngine: NSObject {
                         backend: backend,
                         message: "USB DSLR connected via gPhoto2."
                     )
-                    self.startGPhotoPreviewLoop(runtime: runtime, generation: gen)
+                    self.startGPhotoPreviewLoop(runtime: runtime, generation: gen, connectionID: connID)
                 } else if result.libConfig == nil && result.runtime == nil {
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
@@ -676,7 +738,7 @@ public final class CameraEngine: NSObject {
     public func stop() {
         connectGeneration += 1
         previewGate.setGeneration(connectGeneration)
-        previewGate.setLatestRawCG(nil)
+        _ = previewGate.advanceConnectionID()
         previewFaceCache.reset()
         liveRingBuffer.reset()
         gphotoPreviewTask?.cancel()
@@ -709,6 +771,7 @@ public final class CameraEngine: NSObject {
         avSessionObservers.removeAll()
         captureSession = nil
         videoOutput = nil
+        boundSampleDelegate = nil
         previewImage = nil
         detectedSensorSize = nil
     }
@@ -743,14 +806,14 @@ public final class CameraEngine: NSObject {
         if let rawCG = snap.cg, Self.isPreviewFrameFresh(timestamp: snap.timestamp) {
             let effectiveBeauty = bakeFilter && snap.beautyEnabled
             let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
-            let processed = PhotoProcessor.process(
+            guard let processed = PhotoProcessor.processChecked(
                 cgImage: rawCG,
                 mirror: snap.mirror,
                 beautyEnabled: effectiveBeauty,
                 beautyStrength: snap.beautyStrength,
                 filter: effectiveFilter,
                 filterStrength: snap.filterStrength
-            )
+            ) else { return nil }
             return CollageRenderer.jpegData(from: processed, quality: 0.94)
         }
         return nil
@@ -760,25 +823,31 @@ public final class CameraEngine: NSObject {
     /// when tethered, or encodes the live AVFoundation frame off-main when using a webcam/capture card.
     /// Pass `bakeFilter: false` to keep clean mirrored color for non-destructive post-capture per-photo beauty + filter review.
     public func captureStillJPEGAsync(bakeFilter: Bool = true) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        let startedConnID = activeConnectionID
         if status.backend == .webcam {
             guard status.available else { return nil }
             let snap = previewGate.snapshotRawCGAndConfig()
-            guard let rawCG = snap.cg, Self.isPreviewFrameFresh(timestamp: snap.timestamp) else {
+            guard let rawCG = snap.cg,
+                  snap.connectionID == startedConnID,
+                  Self.isPreviewFrameFresh(timestamp: snap.timestamp) else {
                 return nil
             }
             let effectiveBeauty = bakeFilter && snap.beautyEnabled
             let effectiveFilter: PhotoFilterPreset = bakeFilter ? snap.filter : .none
-            return await Self.runOnProcessQueue {
-                let processed = PhotoProcessor.process(
+            let data: Data? = await Self.runOnProcessQueue {
+                guard let processed = PhotoProcessor.processChecked(
                     cgImage: rawCG,
                     mirror: snap.mirror,
                     beautyEnabled: effectiveBeauty,
                     beautyStrength: snap.beautyStrength,
                     filter: effectiveFilter,
                     filterStrength: snap.filterStrength
-                )
+                ) else { return nil }
                 return CollageRenderer.jpegData(from: processed, quality: 0.94)
             }
+            guard !Task.isCancelled, activeConnectionID == startedConnID else { return nil }
+            return data
         }
         // Strict no-webcam-substitution rule: never fall back to preview/webcam frames on non-webcam backends.
         if let session = libGPhotoSession {
@@ -795,7 +864,7 @@ public final class CameraEngine: NSObject {
                 guard let rawData = res.data else {
                     return (nil, nil, .zero, res.errorCode)
                 }
-                let processed = PhotoProcessor.processJPEGData(
+                guard let processed = PhotoProcessor.processJPEGDataChecked(
                     rawData,
                     mirror: cfg.mirror,
                     beautyEnabled: effectiveBeauty,
@@ -803,7 +872,9 @@ public final class CameraEngine: NSObject {
                     filter: effectiveFilter,
                     filterStrength: cfg.filterStrength,
                     quality: 0.94
-                )
+                ) else {
+                    return (nil, nil, .zero, -1)
+                }
                 let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
                 let basePreview = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
                 let previewCG = basePreview.map {
@@ -826,7 +897,8 @@ public final class CameraEngine: NSObject {
             if stillCaptureGeneration == capGen {
                 isCapturingStill = false
             }
-            guard connectGeneration == gen else { return captured.data }
+            // H12: Never accept bytes from a stale or disconnected camera connection.
+            guard !Task.isCancelled, connectGeneration == gen, activeConnectionID == startedConnID else { return nil }
             if let data = captured.data {
                 if let cg = captured.previewCG {
                     previewImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -859,20 +931,27 @@ public final class CameraEngine: NSObject {
         await stopActiveMovieStreamAsync()
         await pendingPreview?.value
 
+        // H12: Recheck cancellation and active connection right before firing the physical CLI shutter.
+        guard !Task.isCancelled, connectGeneration == gen, activeConnectionID == startedConnID else {
+            if stillCaptureGeneration == capGen { isCapturingStill = false }
+            return nil
+        }
+
         let cfg = previewGate.renderConfig()
         let effectiveBeauty = bakeFilter && cfg.beautyEnabled
         let effectiveFilter: PhotoFilterPreset = bakeFilter ? cfg.filter : .none
         let captured: (Data, CGImage?, CGSize)? = await Self.runOnProcessQueue {
-            guard let rawData = Self.captureGPhotoStill(runtime: runtime) else { return nil }
-            let processed = PhotoProcessor.processJPEGData(
-                rawData,
-                mirror: cfg.mirror,
-                beautyEnabled: effectiveBeauty,
-                beautyStrength: cfg.beautyStrength,
-                filter: effectiveFilter,
-                filterStrength: cfg.filterStrength,
-                quality: 0.94
-            )
+            guard let rawData = Self.captureGPhotoStill(runtime: runtime),
+                  LibGPhotoSession.isValidCompleteJPEG(rawData),
+                  let processed = PhotoProcessor.processJPEGDataChecked(
+                    rawData,
+                    mirror: cfg.mirror,
+                    beautyEnabled: effectiveBeauty,
+                    beautyStrength: cfg.beautyStrength,
+                    filter: effectiveFilter,
+                    filterStrength: cfg.filterStrength,
+                    quality: 0.94
+                  ) else { return nil }
             let dims = PhotoProcessor.orientedPixelDimensions(of: processed)
             let basePreview = PhotoProcessor.decodeOrientedCGImage(from: processed, maxPixelSize: 1600)
             let previewCG = basePreview.map {
@@ -895,7 +974,7 @@ public final class CameraEngine: NSObject {
         if stillCaptureGeneration == capGen {
             isCapturingStill = false
         }
-        guard connectGeneration == gen else { return captured?.0 }
+        guard !Task.isCancelled, connectGeneration == gen, activeConnectionID == startedConnID else { return nil }
         if let (data, cg, sensorSize) = captured {
             if let cg {
                 previewImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -904,12 +983,12 @@ public final class CameraEngine: NSObject {
                 detectedSensorSize = sensorSize
             }
             if status.available, gphotoRuntime != nil {
-                startGPhotoPreviewLoop(runtime: runtime, generation: gen)
+                startGPhotoPreviewLoop(runtime: runtime, generation: gen, connectionID: startedConnID)
             }
             return data
         }
         if status.available, gphotoRuntime != nil {
-            startGPhotoPreviewLoop(runtime: runtime, generation: gen)
+            startGPhotoPreviewLoop(runtime: runtime, generation: gen, connectionID: startedConnID)
         }
         // Honest failure: never silently substitute a stale low-res preview frame when DSLR shutter fails.
         return nil
@@ -944,14 +1023,15 @@ public final class CameraEngine: NSObject {
     }
 
     // MARK: - Persistent In-Process libgphoto2 Live View Loop (Zero-Lag Shutter Handoff)
-    private func startLibGPhotoPreviewLoop(session: LibGPhotoSession, generation: Int) {
+    private func startLibGPhotoPreviewLoop(session: LibGPhotoSession, generation: Int, connectionID: UInt64) {
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
             var consecutiveFailures = 0
+            var didBumpRevision = false
             while !Task.isCancelled {
-                guard let self, self.connectGeneration == generation else { break }
+                guard let self, self.connectGeneration == generation, self.activeConnectionID == connectionID else { break }
                 if self.isCapturingStill || self.isPreviewPaused {
                     try? await Task.sleep(nanoseconds: 45_000_000)
                     continue
@@ -962,17 +1042,18 @@ public final class CameraEngine: NSObject {
                 let step: (data: Data?, errorCode: Int32) = await Self.runOnProcessQueue {
                     session.capturePreviewJPEG()
                 }
-                if Task.isCancelled || self.connectGeneration != generation { break }
+                if Task.isCancelled || self.connectGeneration != generation || self.activeConnectionID != connectionID { break }
 
                 if let jpegData = step.data {
                     consecutiveFailures = 0
-                    if gate.isLiveMotionEnabled() {
+                    if gate.isActiveConnection(connectionID) && gate.isLiveMotionEnabled() {
                         ring.append(frame: .jpeg(jpegData))
                     }
                     if gate.tryBeginStreamDecode(minInterval: 1.0 / 24.0) {
                         let deliverPreview: @MainActor @Sendable (CGImage) -> Void = { [weak self] processed in
                             guard let self,
                                   self.connectGeneration == generation,
+                                  self.activeConnectionID == connectionID,
                                   !self.isCapturingStill,
                                   !self.isPreviewPaused else { return }
                             let size = NSSize(width: processed.width, height: processed.height)
@@ -980,11 +1061,16 @@ public final class CameraEngine: NSObject {
                             if self.detectedSensorSize == nil {
                                 self.detectedSensorSize = size
                             }
+                            if !didBumpRevision {
+                                didBumpRevision = true
+                                self.previewFrameRevision &+= 1
+                            }
                         }
                         Self.streamDecodeQueue.async {
                             defer { gate.endStreamDecode() }
-                            guard let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600) else { return }
-                            gate.setLatestRawCG(rawCG)
+                            guard gate.isActiveConnection(connectionID),
+                                  let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600),
+                                  gate.setLatestRawCG(rawCG, connectionID: connectionID) else { return }
                             let cfg = gate.renderConfig()
                             let processed = PhotoProcessor.process(
                                 cgImage: rawCG,
@@ -1016,6 +1102,7 @@ public final class CameraEngine: NSObject {
 
     private func transitionToGPhotoReconnect(generation: Int, resetUSB: GPhotoRuntime? = nil) {
         guard connectGeneration == generation, !isCapturingStill else { return }
+        _ = previewGate.advanceConnectionID()
         let backend = status.backend
         let libCfg = libGPhotoConfig
         let cliRuntime = gphotoRuntime
@@ -1033,6 +1120,7 @@ public final class CameraEngine: NSObject {
         gphotoRuntime = nil
         gphotoPreferMovieStream = true
         previewFaceCache.reset()
+        liveRingBuffer.reset()
         previewImage = nil
         detectedSensorSize = nil
         status = CameraStatusSnapshot(
@@ -1044,16 +1132,17 @@ public final class CameraEngine: NSObject {
     }
 
     // MARK: - gPhoto2 CLI Fallback Movie Stream, Preview & Auto-Reconnect
-    private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int) {
+    private func startGPhotoPreviewLoop(runtime: GPhotoRuntime, generation: Int, connectionID: UInt64) {
         gphotoReconnectTask?.cancel()
         gphotoReconnectTask = nil
         gphotoPreviewTask?.cancel()
         gphotoPreviewTask = Task { [weak self] in
             var consecutiveFallbackFailures = 0
             var streamDrops = 0
+            var didBumpRevision = false
 
             while !Task.isCancelled {
-                guard let self, self.connectGeneration == generation else { break }
+                guard let self, self.connectGeneration == generation, self.activeConnectionID == connectionID else { break }
                 if self.isCapturingStill || self.isPreviewPaused {
                     await self.stopActiveMovieStreamAsync()
                     try? await Task.sleep(nanoseconds: 160_000_000)
@@ -1069,6 +1158,7 @@ public final class CameraEngine: NSObject {
                     let deliverPreview: @MainActor @Sendable (CGImage) -> Void = { [weak self] processed in
                         guard let self,
                               self.connectGeneration == generation,
+                              self.activeConnectionID == connectionID,
                               !self.isCapturingStill,
                               !self.isPreviewPaused else { return }
                         let size = NSSize(width: processed.width, height: processed.height)
@@ -1076,19 +1166,24 @@ public final class CameraEngine: NSObject {
                         if self.detectedSensorSize == nil {
                             self.detectedSensorSize = size
                         }
+                        if !didBumpRevision {
+                            didBumpRevision = true
+                            self.previewFrameRevision &+= 1
+                        }
                     }
 
                     let launched = await Self.runOnProcessQueue {
                         stream.start(runtime: runtime) { jpegData in
-                            guard jpegData.count > 512 else { return }
+                            guard jpegData.count > 512, gate.isActiveConnection(connectionID) else { return }
                             if gate.isLiveMotionEnabled() {
                                 ring.append(frame: .jpeg(jpegData))
                             }
                             guard gate.tryBeginStreamDecode(minInterval: 1.0 / 24.0) else { return }
                             Self.streamDecodeQueue.async {
                                 defer { gate.endStreamDecode() }
-                                guard let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600) else { return }
-                                gate.setLatestRawCG(rawCG)
+                                guard gate.isActiveConnection(connectionID),
+                                      let rawCG = PhotoProcessor.decodeOrientedCGImage(from: jpegData, maxPixelSize: 1600),
+                                      gate.setLatestRawCG(rawCG, connectionID: connectionID) else { return }
                                 let cfg = gate.renderConfig()
                                 let processed = PhotoProcessor.process(
                                     cgImage: rawCG,
@@ -1115,7 +1210,7 @@ public final class CameraEngine: NSObject {
                     var shouldReconnect = false
                     while !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 200_000_000)
-                        guard self.connectGeneration == generation else { break }
+                        guard self.connectGeneration == generation, self.activeConnectionID == connectionID else { break }
                         if self.isCapturingStill || self.isPreviewPaused {
                             break
                         }
@@ -1146,13 +1241,15 @@ public final class CameraEngine: NSObject {
                     }
 
                     await self.stopActiveMovieStreamAsync()
-                    if Task.isCancelled || self.connectGeneration != generation { break }
+                    if Task.isCancelled || self.connectGeneration != generation || self.activeConnectionID != connectionID { break }
 
                     if shouldReconnect, !self.isCapturingStill, !self.isPreviewPaused {
+                        _ = self.previewGate.advanceConnectionID()
                         let backend = self.status.backend
                         self.gphotoRuntime = nil
                         self.gphotoPreferMovieStream = true
                         self.previewFaceCache.reset()
+                        self.liveRingBuffer.reset()
                         self.previewImage = nil
                         self.detectedSensorSize = nil
                         self.status = CameraStatusSnapshot(
@@ -1172,12 +1269,14 @@ public final class CameraEngine: NSObject {
                 let faceCache = self.previewFaceCache
                 let ring = self.liveRingBuffer
                 let decodedCG: CGImage? = await Self.runOnProcessQueue {
-                    guard let data = Self.captureGPhotoPreviewFrame(runtime: runtime) else { return nil }
+                    guard gate.isActiveConnection(connectionID),
+                          let data = Self.captureGPhotoPreviewFrame(runtime: runtime),
+                          gate.isActiveConnection(connectionID) else { return nil }
                     if gate.isLiveMotionEnabled() {
                         ring.append(frame: .jpeg(data))
                     }
-                    guard let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600) else { return nil }
-                    gate.setLatestRawCG(cg)
+                    guard let cg = PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 1600),
+                          gate.setLatestRawCG(cg, connectionID: connectionID) else { return nil }
                     return PhotoProcessor.process(
                         cgImage: cg,
                         mirror: cfg.mirror,
@@ -1188,7 +1287,7 @@ public final class CameraEngine: NSObject {
                         faceCache: faceCache
                     )
                 }
-                if Task.isCancelled || self.connectGeneration != generation { break }
+                if Task.isCancelled || self.connectGeneration != generation || self.activeConnectionID != connectionID { break }
                 if let cg = decodedCG {
                     consecutiveFallbackFailures = 0
                     let size = NSSize(width: cg.width, height: cg.height)
@@ -1196,15 +1295,21 @@ public final class CameraEngine: NSObject {
                     if self.detectedSensorSize == nil {
                         self.detectedSensorSize = size
                     }
+                    if !didBumpRevision {
+                        didBumpRevision = true
+                        self.previewFrameRevision &+= 1
+                    }
                     try? await Task.sleep(nanoseconds: 60_000_000)
                 } else {
                     consecutiveFallbackFailures += 1
                     if Self.shouldTransitionToReconnect(consecutiveFailures: consecutiveFallbackFailures),
                        !self.isCapturingStill, !self.isPreviewPaused {
+                        _ = self.previewGate.advanceConnectionID()
                         let backend = self.status.backend
                         self.gphotoRuntime = nil
                         self.gphotoPreferMovieStream = true
                         self.previewFaceCache.reset()
+                        self.liveRingBuffer.reset()
                         self.previewImage = nil
                         self.detectedSensorSize = nil
                         self.status = CameraStatusSnapshot(
@@ -1246,6 +1351,7 @@ public final class CameraEngine: NSObject {
                     break
                 }
                 if let session = attempt.session, let detected = attempt.model {
+                    let newConnID = self.previewGate.advanceConnectionID()
                     self.libGPhotoSession = session
                     self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
@@ -1253,16 +1359,17 @@ public final class CameraEngine: NSObject {
                         backend: backend,
                         message: "USB DSLR connected via persistent libgphoto2."
                     )
-                    self.startLibGPhotoPreviewLoop(session: session, generation: generation)
+                    self.startLibGPhotoPreviewLoop(session: session, generation: generation, connectionID: newConnID)
                     break
                 } else if let runtime, let detected = attempt.model {
+                    let newConnID = self.previewGate.advanceConnectionID()
                     self.gphotoRuntime = runtime
                     self.status = CameraStatusSnapshot(
                         available: true, connecting: false, model: detected,
                         backend: backend,
                         message: "USB DSLR connected via gPhoto2."
                     )
-                    self.startGPhotoPreviewLoop(runtime: runtime, generation: generation)
+                    self.startGPhotoPreviewLoop(runtime: runtime, generation: generation, connectionID: newConnID)
                     break
                 }
             }
@@ -1474,10 +1581,10 @@ public final class CameraEngine: NSObject {
     }
 
     // MARK: - AVFoundation Webcam / Capture Card
-    private func startAVFoundation() {
+    private func startAVFoundation(connectionID: UInt64) {
         let auth = AVCaptureDevice.authorizationStatus(for: .video)
         if auth == .denied || auth == .restricted {
-            previewGate.setLatestRawCG(nil)
+            _ = previewGate.advanceConnectionID()
             previewImage = nil
             status = CameraStatusSnapshot(
                 available: false, connecting: false, model: "",
@@ -1500,7 +1607,7 @@ public final class CameraEngine: NSObject {
         guard let device,
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            previewGate.setLatestRawCG(nil)
+            _ = previewGate.advanceConnectionID()
             previewImage = nil
             status = CameraStatusSnapshot(
                 available: false, connecting: false, model: "",
@@ -1516,9 +1623,28 @@ public final class CameraEngine: NSObject {
         let output = AVCaptureVideoDataOutput()
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.alwaysDiscardsLateVideoFrames = true
-        output.setSampleBufferDelegate(self, queue: videoQueue)
+        let gate = previewGate
+        let faceCache = previewFaceCache
+        let ring = liveRingBuffer
+        let delegate = BoundAVSampleBufferDelegate(connectionID: connectionID) { [weak self] boundConnID, sampleBuffer in
+            guard gate.shouldEmitFrame(for: boundConnID),
+                  let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let extent = ciImage.extent
+            guard extent.width > 0, extent.height > 0,
+                  let rawCG = PhotoProcessor.makeCGImage(from: ciImage, rect: extent) else { return }
+            Self.processAndDeliverBoundPreviewFrame(
+                engine: self,
+                gate: gate,
+                faceCache: faceCache,
+                ring: ring,
+                connectionID: boundConnID,
+                rawCG: rawCG
+            )
+        }
+        output.setSampleBufferDelegate(delegate, queue: videoQueue)
         guard session.canAddOutput(output) else {
-            previewGate.setLatestRawCG(nil)
+            _ = previewGate.advanceConnectionID()
             previewImage = nil
             status = CameraStatusSnapshot(
                 available: false, connecting: false, model: "",
@@ -1530,11 +1656,12 @@ public final class CameraEngine: NSObject {
         session.addOutput(output)
         self.captureSession = session
         self.videoOutput = output
+        self.boundSampleDelegate = delegate
         let modelName = device.localizedName
         let deviceUID = device.uniqueID
         let gen = connectGeneration
 
-        // H1: Invalidate cached frame immediately if capture card unplugs or AVFoundation interrupts.
+        // H1: Bump connectionID and clear caches immediately if capture card unplugs or AVFoundation interrupts.
         let nc = NotificationCenter.default
         let disconnectObs = nc.addObserver(
             forName: AVCaptureDevice.wasDisconnectedNotification,
@@ -1543,9 +1670,10 @@ public final class CameraEngine: NSObject {
         ) { [weak self] note in
             let lostID = (note.object as? AVCaptureDevice)?.uniqueID
             Task { @MainActor [weak self] in
-                guard let self, self.connectGeneration == gen, self.status.backend == .webcam else { return }
+                guard let self, self.connectGeneration == gen, self.activeConnectionID == connectionID, self.status.backend == .webcam else { return }
                 if lostID == nil || lostID == deviceUID {
-                    self.previewGate.setLatestRawCG(nil)
+                    _ = self.previewGate.advanceConnectionID()
+                    self.liveRingBuffer.reset()
                     self.previewImage = nil
                     self.status = CameraStatusSnapshot(
                         available: false, connecting: false, model: "",
@@ -1561,8 +1689,9 @@ public final class CameraEngine: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.connectGeneration == gen, self.status.backend == .webcam else { return }
-                self.previewGate.setLatestRawCG(nil)
+                guard let self, self.connectGeneration == gen, self.activeConnectionID == connectionID, self.status.backend == .webcam else { return }
+                _ = self.previewGate.advanceConnectionID()
+                self.liveRingBuffer.reset()
                 self.previewImage = nil
                 self.status = CameraStatusSnapshot(
                     available: false, connecting: false, model: modelName,
@@ -1582,28 +1711,24 @@ public final class CameraEngine: NSObject {
             message: "Starting video stream from \(modelName)..."
         )
     }
-}
 
-extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
-    nonisolated public func captureOutput(
-        _ output: AVCaptureOutput,
-        didOutput sampleBuffer: CMSampleBuffer,
-        from connection: AVCaptureConnection
+    private nonisolated static func processAndDeliverBoundPreviewFrame(
+        engine: CameraEngine?,
+        gate: PreviewGate,
+        faceCache: BeautyFaceCache,
+        ring: LiveMotionRingBuffer,
+        connectionID: UInt64,
+        rawCG: CGImage
     ) {
-        guard previewGate.shouldEmitFrame(),
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let frameGen = previewGate.currentGeneration()
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let extent = ciImage.extent
-        guard extent.width > 0, extent.height > 0,
-              let rawCG = PhotoProcessor.makeCGImage(from: ciImage, rect: extent) else { return }
-        previewGate.setLatestRawCG(rawCG)
-        if previewGate.shouldRecordMotionFrame(minInterval: 1.0 / 16.0) {
+        guard gate.setLatestRawCG(rawCG, connectionID: connectionID) else { return }
+        if gate.isActiveConnection(connectionID) && gate.shouldRecordMotionFrame(minInterval: 1.0 / 16.0) {
             let longest = max(rawCG.width, rawCG.height)
             let motionCG: CGImage = (longest > 720 ? CollageRenderer.downscaleCGImage(rawCG, scale: 720.0 / CGFloat(longest)) : nil) ?? rawCG
-            liveRingBuffer.append(frame: .cgImage(motionCG))
+            if gate.isActiveConnection(connectionID) {
+                ring.append(frame: .cgImage(motionCG))
+            }
         }
-        let cfg = previewGate.renderConfig()
+        let cfg = gate.renderConfig()
         let cg = PhotoProcessor.process(
             cgImage: rawCG,
             mirror: cfg.mirror,
@@ -1611,25 +1736,58 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
             beautyStrength: cfg.beautyStrength,
             filter: cfg.filter,
             filterStrength: cfg.filterStrength,
-            faceCache: previewFaceCache
+            faceCache: faceCache
         )
         let size = CGSize(width: cg.width, height: cg.height)
-        Task { @MainActor [weak self] in
-            guard let self,
-                  self.connectGeneration == frameGen,
-                  self.status.backend == .webcam,
-                  !self.isPreviewPaused else { return }
-            self.previewImage = NSImage(cgImage: cg, size: size)
-            if !self.status.available {
-                self.status = CameraStatusSnapshot(
-                    available: true, connecting: false, model: self.status.model,
+        Task { @MainActor [weak engine] in
+            guard let engine,
+                  engine.activeConnectionID == connectionID,
+                  engine.status.backend == .webcam,
+                  !engine.isPreviewPaused else { return }
+            let wasAvailable = engine.status.available
+            engine.previewImage = NSImage(cgImage: cg, size: size)
+            if !wasAvailable {
+                engine.status = CameraStatusSnapshot(
+                    available: true, connecting: false, model: engine.status.model,
                     backend: .webcam,
                     message: "Live preview active via native AVFoundation."
                 )
+                engine.previewFrameRevision &+= 1
             }
-            if self.detectedSensorSize != size {
-                self.detectedSensorSize = size
+            if engine.detectedSensorSize != size {
+                engine.detectedSensorSize = size
             }
         }
+    }
+
+    // MARK: - Deterministic Connection Identity Test Seams (H1, H12)
+    /// Begins a synthetic webcam connection ID for isolated automated testing without touching real hardware.
+    @discardableResult
+    public func beginSyntheticConnectionForTesting(backend: CameraBackendMode = .webcam, model: String = "Synthetic Camera") -> UInt64 {
+        stop()
+        connectGeneration += 1
+        let connID = previewGate.advanceConnectionID()
+        previewGate.setGeneration(connectGeneration)
+        status = CameraStatusSnapshot(available: true, connecting: false, model: model, backend: backend, message: "Synthetic test connection.")
+        return connID
+    }
+
+    /// Simulates an AVFoundation / USB callback arriving with an explicit bound connectionID; returns false if dropped as stale.
+    @discardableResult
+    public nonisolated func ingestBoundFrameForTesting(connectionID: UInt64, rawCG: CGImage) -> Bool {
+        guard previewGate.isActiveConnection(connectionID) else { return false }
+        guard previewGate.setLatestRawCG(rawCG, connectionID: connectionID) else { return false }
+        if previewGate.isActiveConnection(connectionID) && previewGate.isLiveMotionEnabled() {
+            liveRingBuffer.append(frame: .cgImage(rawCG))
+        }
+        return true
+    }
+
+    /// Simulates a sudden device unplug / session interruption without changing backend.
+    public func simulateConnectionInterruptionForTesting() {
+        _ = previewGate.advanceConnectionID()
+        liveRingBuffer.reset()
+        previewImage = nil
+        status = CameraStatusSnapshot(available: false, connecting: false, model: "", backend: status.backend, message: "Simulated disconnect.")
     }
 }

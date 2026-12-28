@@ -41,6 +41,7 @@ struct AsyncTemplateCanvasThumb: View {
 struct LiveFilterSwatchGrid: View {
     let selected: PhotoFilterPreset
     let sourceCG: CGImage?
+    var sourceRevision: UInt64 = 0
     var beautyEnabled: Bool = false
     var beautyStrength: Double = 0.55
     var filterStrength: Double = 1.0
@@ -127,7 +128,7 @@ struct LiveFilterSwatchGrid: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .task(id: "\(sourceCG != nil):\(beautyEnabled):\(Int(round(beautyStrength * 100))):\(Int(round(filterStrength * 100)))") {
+        .task(id: "\(sourceRevision):\(sourceCG != nil):\(beautyEnabled):\(Int(round(beautyStrength * 100))):\(Int(round(filterStrength * 100)))") {
             let input = sourceCG ?? Self.fallbackSampleCG
             guard let input else { return }
             let bOn = beautyEnabled

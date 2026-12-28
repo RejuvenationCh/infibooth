@@ -43,34 +43,48 @@ final class InfiBoothAppDelegate: NSObject, NSApplicationDelegate {
             return response == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
         }
 
+        if state.hasAnyUnsavedEventEdits {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Unsaved Event Changes"
+            alert.informativeText = "You have unsaved edits to event settings. Quit without saving?"
+            alert.addButton(withTitle: "Cancel")
+            let quitBtn = alert.addButton(withTitle: "Quit Without Saving")
+            quitBtn.hasDestructiveAction = true
+            let response = alert.runModal()
+            return response == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        }
+
         return .terminateNow
     }
 }
 
-@main
-struct InfiBoothMainApp: App {
+public struct InfiBoothMainApp: App {
     @NSApplicationDelegateAdaptor(InfiBoothAppDelegate.self) private var appDelegate
     @State private var state = StudioAppState()
+
+    public init() {}
 
     private var isEditingText: Bool {
         NSApp.keyWindow?.firstResponder is NSTextView
     }
 
-    var body: some Scene {
+    public var body: some Scene {
         WindowGroup {
-            StudioRootView()
-                .environment(state)
-                .frame(minWidth: 680, minHeight: 520)
-                .tint(Color(studioHex: state.palette.accent))
-                .dynamicTypeSize(state.effectiveDynamicTypeSize)
-                .controlSize(state.effectiveControlSize)
-                .preferredColorScheme(state.palette.isDark ? .dark : .light)
-                .onAppear {
-                    appDelegate.state = state
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    state.prepareForTermination()
-                }
+            DynamicTypeAdaptiveRoot {
+                StudioRootView()
+            }
+            .environment(state)
+            .frame(minWidth: 680, minHeight: 520)
+            .tint(Color(studioHex: state.palette.accent))
+            .controlSize(state.effectiveControlSize)
+            .preferredColorScheme(state.palette.isDark ? .dark : .light)
+            .onAppear {
+                appDelegate.state = state
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                state.prepareForTermination()
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -111,11 +125,16 @@ struct InfiBoothMainApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 let inFrames = state.hasEnteredEvent && state.activeTab == .frames
-                Button("Save Frame") {
-                    state.commitAndSaveCurrentTemplate(asCopy: false)
+                let inEvents = state.hasEnteredEvent && state.activeTab == .events && state.activeEvent != nil
+                Button(inEvents ? "Save Event" : "Save Frame") {
+                    if inEvents {
+                        Task { _ = await state.saveActiveEventAsync() }
+                    } else if inFrames {
+                        state.commitAndSaveCurrentTemplate(asCopy: false)
+                    }
                 }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(!inFrames)
+                .disabled(!(inFrames || inEvents))
 
                 Button("Save Frame Copy") {
                     state.commitAndSaveCurrentTemplate(asCopy: true)
@@ -173,10 +192,7 @@ struct InfiBoothMainApp: App {
                 Divider()
                 ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { index, tab in
                     Button(tab.rawValue) {
-                        state.requestGuardedNavigation {
-                            state.hasEnteredEvent = true
-                            state.activeTab = tab
-                        }
+                        state.openWorkspaceTab(tab)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
@@ -342,11 +358,29 @@ struct StudioRootView: View {
         } message: {
             Text("Save changes to \"\(state.editor.document.name)\" before leaving the Frame Editor?")
         }
+        .alert("Unsaved Event Changes", isPresented: $state.showUnsavedEventAlert) {
+            Button("Save & Continue") {
+                state.confirmSaveAndContinueEventNavigation()
+            }
+            Button("Discard Changes", role: .destructive) {
+                state.confirmDiscardAndContinueEventNavigation()
+            }
+            Button("Stay", role: .cancel) {
+                state.cancelPendingEventNavigation()
+            }
+        } message: {
+            Text("You have unsaved changes to \"\(state.activeEvent?.name ?? "this event")\". Save before leaving?")
+        }
         .alert(state.unsavedSessionAlertTitle, isPresented: $state.showUnsavedSessionAlert) {
+            if state.showUnsavedSessionSaveOption {
+                Button("Save & Continue") {
+                    state.confirmSaveAndRunPendingSessionAction()
+                }
+            }
             Button("Discard & Continue", role: .destructive) {
                 state.confirmPendingSessionAction()
             }
-            Button("Cancel", role: .cancel) {
+            Button("Stay", role: .cancel) {
                 state.cancelPendingSessionAction()
             }
         } message: {
@@ -354,10 +388,17 @@ struct StudioRootView: View {
         }
     }
 
-    // True-centered navbar: workspace tabs mathematically centered; comfortable Back pill on left;
-    // Folder & Settings pinned to the far right edge.
+    // UX-08: Single measured non-overlapping navbar. Shows full 6-tab bar when space allows,
+    // collapsing cleanly into a single Workspace menu at compact widths (680x520..900x620) or high UI scale.
     private func unifiedTopNavbar(_ p: StudioPalette) -> some View {
-        ZStack {
+        let barHeight = max(40, round(38 * state.effectiveScaleFactor))
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let scale = state.effectiveScaleFactor
+            let showFullTabs = state.hasEnteredEvent && w >= round(900 * scale)
+            let compactCamera = w < round(840 * scale)
+            let maxEventPillWidth: CGFloat = showFullTabs ? 185 : max(110, min(190, w * 0.28))
+
             HStack(spacing: 8) {
                 if state.hasEnteredEvent || state.activeTab == .settings {
                     Button {
@@ -368,14 +409,15 @@ struct StudioRootView: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: "chevron.left")
                                 .font(.callout.weight(.semibold))
                             Text(state.activeEvent?.name ?? "All Events")
                                 .font(.callout.weight(.semibold))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        .frame(maxWidth: 220, alignment: .leading)
+                        .frame(maxWidth: maxEventPillWidth, alignment: .leading)
                     }
                     .studioButton(p, variant: .secondary, compact: true)
                     .help("Return to Event Launcher (⇧⌘E)")
@@ -383,6 +425,7 @@ struct StudioRootView: View {
                     HStack(spacing: 6) {
                         Text(state.studioName.isEmpty ? "InfiBooth" : state.studioName)
                             .font(.headline)
+                            .lineLimit(1)
                         if state.showVersionInToolbar {
                             Text("v\(AppPaths.appVersion)")
                                 .font(.caption.monospacedDigit())
@@ -392,31 +435,91 @@ struct StudioRootView: View {
                     .allowsHitTesting(false)
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 6)
+
+                if state.hasEnteredEvent {
+                    if showFullTabs {
+                        HStack(spacing: 2) {
+                            ForEach(StudioTab.primaryTabs) { tab in
+                                let active = state.activeTab == tab
+                                Button {
+                                    state.openWorkspaceTab(tab)
+                                } label: {
+                                    Text(tab.rawValue)
+                                        .font(.callout.weight(active ? .semibold : .medium))
+                                        .foregroundStyle(Color(studioHex: active ? p.text : p.text2))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(active ? Color(studioHex: p.bgPanel) : .clear)
+                                                .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 1, y: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(active ? .isSelected : [])
+                            }
+                        }
+                        .padding(3)
+                        .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+                        .fixedSize()
+                    } else {
+                        Menu {
+                            ForEach(Array(StudioTab.primaryTabs.enumerated()), id: \.element.id) { idx, tab in
+                                Button {
+                                    state.openWorkspaceTab(tab)
+                                } label: {
+                                    if state.activeTab == tab {
+                                        Label("\(tab.rawValue)  (⌘\(idx + 1))", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(tab.rawValue)  (⌘\(idx + 1))")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(state.activeTab == .settings ? "Settings" : state.activeTab.rawValue)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(Color(studioHex: p.text))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .studioMenuChrome(p)
+                        .fixedSize()
+                        .help("Switch workspace (⌘1–⌘6)")
+                        .accessibilityLabel("Workspace: \(state.activeTab.rawValue)")
+                    }
+
+                    Spacer(minLength: 6)
+                }
 
                 HStack(spacing: 6) {
                     if state.showCameraChipInToolbar {
                         Button {
-                            state.requestGuardedNavigation {
-                                state.hasEnteredEvent = true
-                                state.activeTab = .camera
-                            }
+                            state.openWorkspaceTab(.camera)
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Circle()
                                     .fill(Color(studioHex: state.camera.status.available ? p.success : (state.camera.status.connecting ? p.warning : p.error)))
                                     .frame(width: 7, height: 7)
                                     .accessibilityHidden(true)
                                 Text(
-                                    state.camera.status.available
-                                    ? state.camera.status.model
-                                    : (state.camera.status.connecting ? "Reconnecting…" : "Camera unavailable")
+                                    compactCamera
+                                    ? (state.camera.status.available ? "Camera" : (state.camera.status.connecting ? "Connecting…" : "Offline"))
+                                    : (state.camera.status.available ? state.camera.status.model : (state.camera.status.connecting ? "Reconnecting…" : "Camera unavailable"))
                                 )
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                             }
                         }
                         .studioButton(p, variant: .subtle, compact: true)
+                        .fixedSize()
                         .help("Open Camera settings")
                     }
 
@@ -434,15 +537,13 @@ struct StudioRootView: View {
 
                     Button {
                         if state.activeTab == .settings {
-                            state.activeTab = .capture
+                            state.closeSettings()
                         } else {
-                            state.requestGuardedNavigation {
-                                state.activeTab = .settings
-                            }
+                            state.openWorkspaceTab(.settings)
                         }
                     } label: {
-                        if state.showSettingsLabel {
-                            Label("Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                        if state.showSettingsLabel && !compactCamera {
+                            Label(state.activeTab == .settings ? "Done" : "Settings", systemImage: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
                                 .symbolRenderingMode(.hierarchical)
                         } else {
                             Image(systemName: state.activeTab == .settings ? "gearshape.fill" : "gearshape")
@@ -450,49 +551,42 @@ struct StudioRootView: View {
                         }
                     }
                     .studioButton(p, variant: state.activeTab == .settings ? .primary : .subtle, compact: true)
-                    .help("Open Settings (⌘,)")
-                    .accessibilityLabel("Settings")
+                    .help(state.activeTab == .settings ? "Return to \(state.previousTabBeforeSettings.rawValue)" : "Open Settings (⌘,)")
+                    .accessibilityLabel(state.activeTab == .settings ? "Close Settings and return to \(state.previousTabBeforeSettings.rawValue)" : "Settings")
                 }
+                .fixedSize()
             }
-            .padding(.leading, 80)
-            .padding(.trailing, 12)
-
-            if state.hasEnteredEvent {
-                HStack(spacing: 2) {
-                    ForEach(StudioTab.primaryTabs) { tab in
-                        let active = state.activeTab == tab
-                        Button {
-                            state.requestGuardedNavigation {
-                                state.activeTab = tab
-                            }
-                        } label: {
-                            Text(tab.rawValue)
-                                .font(.callout.weight(active ? .semibold : .medium))
-                                .foregroundStyle(Color(studioHex: active ? p.text : p.text2))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(active ? Color(studioHex: p.bgPanel) : .clear)
-                                        .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 1, y: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
-            }
+            .padding(.leading, 78)
+            .padding(.trailing, 10)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
         }
-        .padding(.vertical, 4)
-        .frame(minHeight: 38)
+        .frame(height: barHeight)
         .background {
             ZStack {
                 Color(studioHex: p.bgPanel)
                 WindowTitlebarGestureView()
             }
         }
+    }
+}
+
+/// M5: Respects macOS enlarged system text size while applying the operator's preferred UI scale.
+private struct DynamicTypeAdaptiveRoot<Content: View>: View {
+    @Environment(StudioAppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var systemSize
+    @ViewBuilder let content: () -> Content
+
+    private var resolvedDynamicTypeSize: DynamicTypeSize {
+        let preferred = state.effectiveDynamicTypeSize
+        if state.uiScale < 0.95 {
+            return preferred
+        }
+        return preferred > systemSize ? preferred : systemSize
+    }
+
+    var body: some View {
+        content()
+            .dynamicTypeSize(resolvedDynamicTypeSize)
     }
 }
 

@@ -16,6 +16,7 @@ struct CaptureWorkspaceView: View {
     @State private var inlineFilterTargetSlot: Int? = nil
     @State private var showFramePickerPopover: Bool = false
     @State private var showFilterPickerPopover: Bool = false
+    @State private var showMoreCaptureOptionsPopover: Bool = false
 
     private var proofKey: String {
         "\(state.editor.document.id):\(state.editor.document.layers.count):\(state.capturedPhotos.count):\(state.activeTemplateURL?.lastPathComponent ?? "")"
@@ -25,18 +26,28 @@ struct CaptureWorkspaceView: View {
         @Bindable var state = state
         let p = state.palette
         VStack(spacing: 0) {
+            // UX-08: Adaptive Capture context bar: full inline controls on wide screens,
+            // collapsing secondary controls cleanly into More ▾ before labels wrap or truncate.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    captureContextControls
+                HStack(spacing: 12) {
+                    captureFramePickerControl(p)
+                    captureSecondaryControlsInline(p)
                     Spacer(minLength: 8)
                     Text(state.isReviewingPendingSession
-                         ? "Enter: Save & Finish  ·  Click Photo: Filter or Retake"
+                         ? "Enter: Save & Finish  ·  Click Photo: Review"
                          : "Space: Capture  ·  R: Retake  ·  Esc: Cancel")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 HStack(spacing: 10) {
-                    captureContextControls
+                    captureFramePickerControl(p)
+                    captureSecondaryControlsInline(p)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    captureFramePickerControl(p)
+                    captureCompactModeAndMoreControls(p)
                     Spacer(minLength: 0)
                 }
             }
@@ -148,46 +159,12 @@ struct CaptureWorkspaceView: View {
     }
 
     @ViewBuilder
-    private var captureContextControls: some View {
-        @Bindable var state = state
-        let p = state.palette
-        HStack(spacing: 6) {
-            Text("Event")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Menu {
-                ForEach(state.events) { ev in
-                    Button(ev.name) {
-                        guard ev.id != state.selectedEventID else { return }
-                        state.requestSessionProtectedAction(
-                            title: "Switch Event?",
-                            message: "You have \(state.capturedPhotos.count) unsaved photos in Capture. Switching to \"\(ev.name)\" will discard them."
-                        ) {
-                            state.selectedEventID = ev.id
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(state.activeEvent?.name ?? "Select Event")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(Color(studioHex: p.text))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .studioMenuChrome(p)
-            .frame(maxWidth: 200, alignment: .leading)
-            .disabled(state.isSavingPendingSession || state.isCapturingSequence)
-        }
-
+    private func captureFramePickerControl(_ p: StudioPalette) -> some View {
         HStack(spacing: 6) {
             Text("Frame")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize()
             Button {
                 showFramePickerPopover.toggle()
             } label: {
@@ -203,7 +180,7 @@ struct CaptureWorkspaceView: View {
                 .studioMenuChrome(p)
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: 200, alignment: .leading)
+            .frame(minWidth: 110, maxWidth: 210, alignment: .leading)
             .disabled(state.isSavingPendingSession || state.isCapturingSequence)
             .help("Choose a frame visually for this event")
             .popover(isPresented: $showFramePickerPopover, arrowEdge: .bottom) {
@@ -229,11 +206,16 @@ struct CaptureWorkspaceView: View {
                 )
             }
         }
+    }
 
+    @ViewBuilder
+    private func captureSecondaryControlsInline(_ p: StudioPalette) -> some View {
+        @Bindable var state = state
         HStack(spacing: 6) {
             Text("Filter")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize()
             if state.isFiltersAllowedForActiveEvent {
                 Button {
                     showFilterPickerPopover.toggle()
@@ -250,7 +232,7 @@ struct CaptureWorkspaceView: View {
                     .studioMenuChrome(p)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: 145, alignment: .leading)
+                .fixedSize()
                 .help("Preview and pick a photo filter")
                 .popover(isPresented: $showFilterPickerPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -259,6 +241,7 @@ struct CaptureWorkspaceView: View {
                         LiveFilterSwatchGrid(
                             selected: state.camera.activeFilter,
                             sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                            sourceRevision: state.camera.previewFrameRevision,
                             beautyEnabled: state.camera.activeBeautyEnabled,
                             beautyStrength: state.activeBeautyStrength,
                             filterStrength: state.activeFilterStrength,
@@ -278,6 +261,7 @@ struct CaptureWorkspaceView: View {
                     state.enableFiltersForActiveEvent()
                 }
                 .studioButton(p, variant: .secondary, compact: true)
+                .fixedSize()
                 .help("Photo filters are turned off for this event; click to enable")
             }
         }
@@ -289,6 +273,7 @@ struct CaptureWorkspaceView: View {
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
+            .fixedSize()
             .help("Toggle face-aware skin smoothing and glow (strength set per event)")
         }
 
@@ -298,11 +283,13 @@ struct CaptureWorkspaceView: View {
         ))
         .toggleStyle(.switch)
         .controlSize(.small)
+        .fixedSize()
         .help("Mirrors both live preview and saved photos identically")
 
         Toggle("Auto", isOn: $state.captureModeAutomatic)
             .toggleStyle(.switch)
             .controlSize(.small)
+            .fixedSize()
 
         Button {
             state.showCaptureCropGuide.toggle()
@@ -321,8 +308,87 @@ struct CaptureWorkspaceView: View {
                 .symbolRenderingMode(.hierarchical)
         }
         .studioButton(p, variant: .subtle, compact: true)
-        .help(state.countdownAudioEnabled ? "Mute countdown & shutter sounds" : "Enable countdown & shutter sounds")
-        .accessibilityLabel(state.countdownAudioEnabled ? "Countdown sounds enabled" : "Countdown sounds muted")
+        .help(state.countdownAudioEnabled ? "Mute Booth Sounds" : "Enable Booth Sounds")
+        .accessibilityLabel(state.countdownAudioEnabled ? "Booth Sounds enabled" : "Booth Sounds muted")
+    }
+
+    @ViewBuilder
+    private func captureCompactModeAndMoreControls(_ p: StudioPalette) -> some View {
+        @Bindable var state = state
+        Toggle("Auto", isOn: $state.captureModeAutomatic)
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .fixedSize()
+
+        Button {
+            showMoreCaptureOptionsPopover.toggle()
+        } label: {
+            Label("More", systemImage: "slider.horizontal.3")
+        }
+        .studioButton(p, variant: .secondary, compact: true)
+        .fixedSize()
+        .help("Filter, Beauty, Mirror, Crop Guide, and Booth Sounds")
+        .popover(isPresented: $showMoreCaptureOptionsPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Booth Options")
+                    .font(.subheadline.weight(.semibold))
+
+                if state.isFiltersAllowedForActiveEvent {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Color Filter")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        LiveFilterSwatchGrid(
+                            selected: state.camera.activeFilter,
+                            sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                            sourceRevision: state.camera.previewFrameRevision,
+                            beautyEnabled: state.camera.activeBeautyEnabled,
+                            beautyStrength: state.activeBeautyStrength,
+                            filterStrength: state.activeFilterStrength,
+                            palette: p,
+                            onSelect: { preset in
+                                state.setPhotoFilter(preset)
+                            }
+                        )
+                    }
+                } else {
+                    HStack {
+                        Text("Color filters off for this event")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Enable") { state.enableFiltersForActiveEvent() }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
+
+                Divider()
+
+                if state.isBeautyAllowedForActiveEvent {
+                    Toggle("Beauty Filter", isOn: Binding(
+                        get: { state.camera.activeBeautyEnabled },
+                        set: { state.setBeautyEnabled($0) }
+                    ))
+                    .toggleStyle(.switch)
+                }
+
+                Toggle("Mirror Preview & Photos", isOn: Binding(
+                    get: { state.camera.mirrorPhotos },
+                    set: { state.setMirrorPhotos($0) }
+                ))
+                .toggleStyle(.switch)
+
+                Toggle("Frame Slot Crop Guide", isOn: $state.showCaptureCropGuide)
+                    .toggleStyle(.switch)
+
+                Toggle("Booth Sounds", isOn: $state.countdownAudioEnabled)
+                    .toggleStyle(.switch)
+            }
+            .padding(14)
+            .frame(width: 320)
+            .background(Color(studioHex: p.bgPanel))
+        }
     }
 
     private func monitorPane(_ p: StudioPalette) -> some View {
@@ -351,10 +417,11 @@ struct CaptureWorkspaceView: View {
                         Text(state.camera.status.message)
                             .foregroundStyle(.white.opacity(0.7))
                     } actions: {
+                        // UX-22: Use studio primary button with guaranteed WCAG contrast against dark preview backdrop.
                         Button("Open Camera Setup") {
-                            state.activeTab = .camera
+                            state.openWorkspaceTab(.camera)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .studioButton(p, variant: .primary, compact: false)
                     }
                     .frame(maxWidth: 460)
                 }
@@ -427,29 +494,50 @@ struct CaptureWorkspaceView: View {
                 }
 
                 if let count = state.countdownValue {
+                    let totalShots = max(1, state.editor.document.captureCount)
+                    let shotNum = state.activeCaptureShotNumber ?? min(totalShots, state.capturedPhotos.count + 1)
+                    let isRetaking = state.selectedRetakeSlotIndex != nil
                     ZStack {
                         Color.black.opacity(0.45)
                         VStack(spacing: 12) {
+                            // UX-16: Show exact shot number directly beside the countdown digit.
+                            Text(isRetaking ? "Retaking Photo \(shotNum) of \(totalShots)" : "Photo \(shotNum) of \(totalShots)")
+                                .font(.headline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .adaptiveGlassCapsule(
+                                    interactive: false,
+                                    clearOverMedia: true,
+                                    fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
+                                )
+
                             // True vector font size avoids bitmap blur from scaleEffect on large Retina digits.
                             Text("\(count)")
                                 .font(.system(size: countdownFontSize, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(.white)
                                 .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                                 .contentTransition(.numericText())
-                            Text("Press Esc to cancel")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.80))
+
+                            Button {
+                                state.cancelActiveCountdown()
+                            } label: {
+                                Label("Cancel (Esc)", systemImage: "xmark.circle")
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
                         }
                     }
                 } else if state.isWaitingForShutter {
+                    let totalShots = max(1, state.editor.document.captureCount)
+                    let shotNum = state.activeCaptureShotNumber ?? min(totalShots, state.capturedPhotos.count + 1)
                     VStack {
                         Spacer()
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
                                 .tint(.white)
-                            Text("Hold still · Capturing…")
-                                .font(.callout.weight(.semibold))
+                            Text("Hold still · Photo \(shotNum) of \(totalShots)")
+                                .font(.callout.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.white)
                         }
                         .padding(.horizontal, 16)
@@ -457,9 +545,38 @@ struct CaptureWorkspaceView: View {
                         .adaptiveGlassCapsule(
                             interactive: false,
                             clearOverMedia: true,
-                            fallbackColor: Color.black.opacity(0.76)
+                            fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
                         )
                         .padding(.bottom, 22)
+                    }
+                } else if let ev = state.activeEvent,
+                          !ev.branding.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !state.isCapturingSequence,
+                          !state.isReviewingPendingSession,
+                          state.camera.previewImage != nil {
+                    // UX-23: Display the event's Guest Ready Prompt cleanly when ready for the next guest.
+                    VStack {
+                        Spacer()
+                        VStack(spacing: 2) {
+                            if !ev.branding.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(ev.branding.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            Text(ev.branding.subtitle)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .adaptiveGlassRoundedRect(
+                            cornerRadius: 10,
+                            interactive: false,
+                            clearOverMedia: true,
+                            fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
+                        )
+                        .padding(.bottom, 16)
                     }
                 }
 
@@ -482,6 +599,13 @@ struct CaptureWorkspaceView: View {
                         .foregroundStyle(Color(studioHex: p.error))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
+                    if state.isReviewingPendingSession && state.canSavePendingCapturesNow {
+                        Button("Retry Save") {
+                            state.savePendingSession()
+                        }
+                        .studioButton(p, variant: .primary, compact: true)
+                        .disabled(state.isSavingPendingSession)
+                    }
                     Button("Dismiss") {
                         state.pendingReviewError = nil
                     }
@@ -625,25 +749,85 @@ struct CaptureWorkspaceView: View {
                 return sel
             }()
 
-            if state.isReviewingPendingSession && targetedSlot == nil {
+            if let receipt = state.lastSavedReceipt, !state.isReviewingPendingSession, !state.isCapturingSequence {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color(studioHex: p.success))
+                        Text("Saved on this Mac · \(receipt.shortCode)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Color(studioHex: p.text))
+                        Spacer()
+                    }
+                    Text(state.driveAutoUpload ? (state.isUploadingToDrive ? "Uploading to Drive…" : "Queued for Drive") : "Local only")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        state.startNextGuest()
+                    } label: {
+                        Label("Next Guest", systemImage: "person.badge.plus")
+                    }
+                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                    .disabled(state.isSavingPendingSession)
+                }
+                .padding(9)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+            }
+
+            if state.activeEvent == nil {
+                VStack(spacing: 8) {
+                    Text("No Event Selected")
+                        .font(.callout.weight(.semibold))
+                    Text("Choose or create an event before capturing guest photos.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Choose or Create Event") {
+                        state.returnToEventLauncher()
+                    }
+                    .studioButton(p, variant: .primary, compact: false, fullWidth: true)
+                }
+                .padding(10)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if case .failed(let loadErr) = state.templateLoadState {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(loadErr)
+                        .font(.caption)
+                        .foregroundStyle(Color(studioHex: p.error))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Button("Retry") { state.retryLoadActiveTemplate() }
+                            .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+                        Button("Choose Frame") { showFramePickerPopover = true }
+                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                    }
+                }
+                .padding(10)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if state.isReviewingPendingSession && targetedSlot == nil {
                 Button {
                     state.savePendingSession()
                 } label: {
                     Label(
-                        state.isSavingPendingSession ? "Saving…" : "Save & Finish",
+                        state.isSavingPendingSession
+                            ? "Saving…"
+                            : (state.pendingReviewError != nil ? "Retry Save" : "Save & Finish"),
                         systemImage: "checkmark.circle.fill"
                     )
                 }
                 .studioButton(p, variant: .primary, compact: false, fullWidth: true)
                 .disabled(state.isSavingPendingSession || state.isCapturingSequence || !state.isTemplateReadyForActiveEvent)
 
-                Button {
-                    state.showVisitorReviewSheet = true
-                } label: {
-                    Label("Open Review Sheet", systemImage: "rectangle.expand.vertical")
+                if state.isReviewEnabledForActiveEvent && state.filterReviewStyle != .inline {
+                    Button {
+                        state.showVisitorReviewSheet = true
+                    } label: {
+                        Label("Open Review Sheet", systemImage: "rectangle.expand.vertical")
+                    }
+                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                    .disabled(state.isSavingPendingSession || state.isCapturingSequence)
                 }
-                .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                .disabled(state.isSavingPendingSession || state.isCapturingSequence)
 
                 Button(role: .destructive) {
                     state.requestSessionProtectedAction(
@@ -660,29 +844,52 @@ struct CaptureWorkspaceView: View {
                 .controlSize(.small)
                 .disabled(state.isSavingPendingSession)
             } else {
+                let totalShots = max(1, state.editor.document.captureCount)
+                let nextShotNum = min(totalShots, state.capturedPhotos.count + 1)
+                let readyLabel: String = {
+                    if state.isCapturingSequence {
+                        return "Capturing…"
+                    }
+                    if state.isSavingPendingSession {
+                        return "Saving…"
+                    }
+                    if state.isLoadingActiveTemplate {
+                        return "Loading Frame…"
+                    }
+                    if let slot = targetedSlot {
+                        return "Retake Photo \(slot + 1)"
+                    }
+                    if state.captureModeAutomatic {
+                        return totalShots == 1 ? "Start 1 Photo" : "Start \(totalShots) Photos"
+                    }
+                    return "Take Photo \(nextShotNum) of \(totalShots)"
+                }()
+
                 Button {
                     state.startCaptureSequence()
                 } label: {
                     Label(
-                        state.isCapturingSequence
-                            ? "Capturing..."
-                            : (!state.isTemplateReadyForActiveEvent
-                               ? "Loading Frame..."
-                               : (targetedSlot.map { "Retake Photo \($0 + 1)" } ?? "Start Sequence")),
+                        readyLabel,
                         systemImage: targetedSlot != nil ? "arrow.counterclockwise.circle.fill" : "camera.shutter.button.fill"
                     )
                 }
                 .studioButton(p, variant: .primary, compact: false, fullWidth: true)
-                .disabled(!state.camera.status.available || state.isCapturingSequence || state.isRunningDryRun || state.isSavingPendingSession || state.isPhysicalShutterInFlight || !state.isTemplateReadyForActiveEvent)
+                .disabled(!state.isCameraAvailableForBooth || state.isCapturingSequence || state.isRunningDryRun || state.isSavingPendingSession || state.isPhysicalShutterInFlight || !state.isTemplateReadyForActiveEvent)
 
-                if targetedSlot != nil {
+                if state.isCapturingSequence {
+                    Button {
+                        state.cancelActiveCountdown()
+                    } label: {
+                        Label("Cancel Countdown", systemImage: "xmark.circle")
+                    }
+                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                } else if targetedSlot != nil {
                     Button {
                         state.selectedRetakeSlotIndex = nil
                     } label: {
                         Label("Cancel Retake Selection", systemImage: "xmark")
                     }
                     .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                    .disabled(state.isCapturingSequence)
                 } else {
                     Button {
                         state.retakeLastPhoto()
@@ -690,7 +897,7 @@ struct CaptureWorkspaceView: View {
                         Label("Retake Last Photo", systemImage: "arrow.counterclockwise")
                     }
                     .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                    .disabled(state.capturedPhotos.isEmpty || state.isCapturingSequence || state.isSavingPendingSession || state.isPhysicalShutterInFlight)
+                    .disabled(!state.isCameraAvailableForBooth || state.capturedPhotos.isEmpty || state.isCapturingSequence || state.isSavingPendingSession || state.isPhysicalShutterInFlight)
                 }
 
                 Button(role: .destructive) {
@@ -710,7 +917,7 @@ struct CaptureWorkspaceView: View {
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
-                .disabled((state.capturedPhotos.isEmpty && state.lastProofImage == nil && !state.isCapturingSequence) || state.isSavingPendingSession)
+                .disabled(state.capturedPhotos.isEmpty || state.isCapturingSequence || state.isSavingPendingSession)
             }
         }
         .padding(14)
@@ -728,25 +935,22 @@ struct CaptureWorkspaceView: View {
             return state.capturedPhotoFilters.allSatisfy({ $0 == first }) ? first : nil
         }()
 
-        let activeBeauty: Bool = {
-            if let slot = inlineFilterTargetSlot {
-                return state.beautyForCapturedSlot(slot)
-            }
-            return !state.capturedPhotoBeauties.isEmpty && state.capturedPhotoBeauties.allSatisfy { $0 }
-        }()
+        let beautyState = state.beautySelectionState(forSlot: inlineFilterTargetSlot)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Text(state.isFiltersAllowedForActiveEvent ? "Pick Filter" : "Beauty")
+                        Text(state.isFiltersAllowedForActiveEvent ? "Review" : "Beauty")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .fixedSize()
 
                         Button("All") {
                             inlineFilterTargetSlot = nil
                         }
                         .studioButton(p, variant: inlineFilterTargetSlot == nil ? .primary : .secondary, compact: true)
+                        .fixedSize()
                         .accessibilityAddTraits(inlineFilterTargetSlot == nil ? .isSelected : [])
 
                         ForEach(0..<state.capturedPhotos.count, id: \.self) { idx in
@@ -755,20 +959,41 @@ struct CaptureWorkspaceView: View {
                                 inlineFilterTargetSlot = idx
                             }
                             .studioButton(p, variant: isSelected ? .primary : .secondary, compact: true)
+                            .fixedSize()
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                 }
 
                 if state.isBeautyAllowedForActiveEvent {
-                    Button {
-                        state.setBeauty(!activeBeauty, forCapturedSlot: inlineFilterTargetSlot)
-                    } label: {
-                        Label(activeBeauty ? "Beauty On" : "Beauty Off", systemImage: activeBeauty ? "face.smiling.inverse" : "face.smiling")
+                    switch beautyState {
+                    case .mixed(let onCount, let total):
+                        Menu {
+                            Button("Apply Beauty to All (\(total))") {
+                                state.setBeauty(true, forCapturedSlot: nil)
+                            }
+                            Button("Remove Beauty from All") {
+                                state.setBeauty(false, forCapturedSlot: nil)
+                            }
+                        } label: {
+                            Text("Beauty \(onCount)/\(total)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Color(studioHex: p.text))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .studioMenuChrome(p)
+                        .fixedSize()
+                    case .allOn, .allOff:
+                        let isOn = (beautyState == .allOn)
+                        Button {
+                            state.setBeauty(!isOn, forCapturedSlot: inlineFilterTargetSlot)
+                        } label: {
+                            Label(isOn ? "Beauty On" : "Beauty Off", systemImage: isOn ? "face.smiling.inverse" : "face.smiling")
+                        }
+                        .studioButton(p, variant: isOn ? .primary : .secondary, compact: true)
+                        .disabled(state.isSavingPendingSession)
+                        .fixedSize()
                     }
-                    .studioButton(p, variant: activeBeauty ? .primary : .secondary, compact: true)
-                    .disabled(state.isSavingPendingSession)
-                    .fixedSize()
                 }
 
                 if let slot = inlineFilterTargetSlot, slot < state.capturedPhotos.count {
@@ -778,17 +1003,9 @@ struct CaptureWorkspaceView: View {
                         Label("Retake #\(slot + 1)", systemImage: "arrow.counterclockwise")
                     }
                     .studioButton(p, variant: .secondary, compact: true)
-                    .disabled(!state.camera.status.available || state.isSavingPendingSession || state.isCapturingSequence)
+                    .disabled(!state.isCameraAvailableForBooth || state.isSavingPendingSession || state.isCapturingSequence)
                     .fixedSize()
                 }
-
-                Button {
-                    state.showVisitorReviewSheet = true
-                } label: {
-                    Label("Visitor Sheet", systemImage: "rectangle.expand.vertical")
-                }
-                .studioButton(p, variant: .subtle, compact: true)
-                .fixedSize()
             }
 
             if state.isFiltersAllowedForActiveEvent {
@@ -836,13 +1053,11 @@ struct CaptureWorkspaceView: View {
     }
 }
 
-// MARK: - Distraction-Free Visitor Per-Photo Filter Review Sheet
-private struct VisitorFilterReviewSheet: View {
+// MARK: - Distraction-Free Visitor Photo Review Sheet (UX-09, UX-17)
+struct VisitorFilterReviewSheet: View {
     @Environment(StudioAppState.self) private var state
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .body) private var slotCardWidth: CGFloat = 78
-    @ScaledMetric(relativeTo: .body) private var slotCardHeight: CGFloat = 52
-    @ScaledMetric(relativeTo: .body) private var swatchHeight: CGFloat = 76
+    @ScaledMetric(relativeTo: .body) private var swatchHeight: CGFloat = 68
 
     private enum ReviewFocusTarget: Hashable {
         case allPhotos
@@ -850,7 +1065,7 @@ private struct VisitorFilterReviewSheet: View {
         case preset(PhotoFilterPreset)
     }
 
-    /// `nil` = Apply filter to all photos; `0..<count` = Apply filter to that single photo.
+    /// `nil` = Apply edits to all photos; `0..<count` = Apply edits to that single photo.
     @State private var selectedTargetSlot: Int? = nil
     @State private var showDiscardConfirm: Bool = false
     @FocusState private var focusedControl: ReviewFocusTarget?
@@ -870,29 +1085,37 @@ private struct VisitorFilterReviewSheet: View {
         return state.capturedPhotoFilters.allSatisfy({ $0 == first }) ? first : nil
     }
 
-    private var activeBeauty: Bool {
-        if let slot = selectedTargetSlot {
-            return state.beautyForCapturedSlot(slot)
-        }
-        return !state.capturedPhotoBeauties.isEmpty && state.capturedPhotoBeauties.allSatisfy { $0 }
-    }
-
     private var hasNonOriginalFilter: Bool {
         state.capturedPhotoFilters.contains { $0 != .none }
+    }
+
+    private var reviewSubtitle: String {
+        switch (state.isFiltersAllowedForActiveEvent, state.isBeautyAllowedForActiveEvent) {
+        case (true, true):
+            return "Check each photo, adjust Beauty or Color look, retake if needed, then save."
+        case (true, false):
+            return "Check each photo, pick a Color look, retake if needed, then save."
+        case (false, true):
+            return "Check each photo, adjust Beauty, retake if needed, then save."
+        case (false, false):
+            return "Review your captured photos, retake any shot if needed, then save."
+        }
     }
 
     var body: some View {
         let p = state.palette
         let swatches = state.filterSwatchesBySlot[previewSourceSlot] ?? [:]
+        let beautyState = state.beautySelectionState(forSlot: selectedTargetSlot)
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Choose Your Photo Filter")
+                    Text("Review your photos")
                         .font(.title3.weight(.semibold))
-                    Text("Pick one look for the whole strip, or select each photo individually before saving.")
+                    Text(reviewSubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
                 Spacer()
                 Button {
@@ -906,15 +1129,15 @@ private struct VisitorFilterReviewSheet: View {
                 .help("Minimize to Capture workspace (keeps unsaved photos)")
                 .accessibilityLabel("Close review sheet")
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(Color(studioHex: p.bgChrome))
 
             Divider()
 
             HStack(spacing: 0) {
                 // Left: Large Live Strip Proof
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(Color(studioHex: p.bgCanvas))
@@ -922,7 +1145,7 @@ private struct VisitorFilterReviewSheet: View {
                             Image(nsImage: proof)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .padding(16)
+                                .padding(12)
                                 .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
                         } else {
                             ProgressView()
@@ -936,15 +1159,15 @@ private struct VisitorFilterReviewSheet: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                .padding(14)
-                .frame(minWidth: 210, maxWidth: .infinity)
+                .padding(12)
+                .frame(minWidth: 180, maxWidth: .infinity)
                 .background(Color(studioHex: p.bgApp))
 
                 Divider()
 
-                // Right: Photo Selector + 6 Visual Filter Previews + Retake (scrollable for 140% UI scale)
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 14) {
+                // Right: Pinned wrapping target selector + Retake above scrollable optional looks (UX-09, UX-17).
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
                         if let err = state.pendingReviewError {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -965,200 +1188,221 @@ private struct VisitorFilterReviewSheet: View {
                             .background(Color(studioHex: p.error).opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("1. Select Photo")
+                        // Wrapping grid keeps All + Photo 1..3 reachable at 560x420 even at 140% scale!
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 6) {
+                            let allSel = selectedTargetSlot == nil
+                            let allFocused = focusedControl == .allPhotos
+                            Button {
+                                selectedTargetSlot = nil
+                            } label: {
+                                Text("All (\(state.capturedPhotos.count))")
+                                    .font(.caption.weight(allSel ? .semibold : .medium).monospacedDigit())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 6)
+                                    .foregroundStyle(Color(studioHex: allSel ? p.accentForegroundHex : p.text))
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(Color(studioHex: allSel ? p.accent : p.bgRaised))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .stroke((allSel || allFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: allFocused ? 2 : 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .focused($focusedControl, equals: .allPhotos)
+                            .accessibilityAddTraits(allSel ? .isSelected : [])
+
+                            ForEach(0..<state.capturedPhotos.count, id: \.self) { idx in
+                                let isSelected = selectedTargetSlot == idx
+                                let isFocused = focusedControl == .slot(idx)
+                                Button {
+                                    selectedTargetSlot = idx
+                                } label: {
+                                    Text("Photo \(idx + 1)")
+                                        .font(.caption.weight(isSelected ? .semibold : .medium).monospacedDigit())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .padding(.horizontal, 6)
+                                        .foregroundStyle(Color(studioHex: isSelected ? p.accentForegroundHex : p.text))
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(Color(studioHex: isSelected ? p.accent : p.bgRaised))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke((isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isFocused ? 2 : 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .focused($focusedControl, equals: .slot(idx))
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                        }
+
+                        // Pinned target status + Retake action directly discoverable beside selector
+                        HStack(spacing: 8) {
+                            Text(selectedTargetSlot.map { "Editing Photo \($0 + 1)" } ?? "Editing All Photos")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    let allFocused = focusedControl == .allPhotos
-                                    Button {
-                                        selectedTargetSlot = nil
-                                    } label: {
-                                        VStack(spacing: 4) {
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .fill(selectedTargetSlot == nil ? Color(studioHex: p.accent).opacity(0.14) : Color(studioHex: p.bgRaised))
-                                                .frame(width: slotCardWidth, height: slotCardHeight)
-                                                .overlay(
-                                                    VStack(spacing: 2) {
-                                                        Image(systemName: "photo.stack")
-                                                            .font(.callout)
-                                                        Text("All \(state.capturedPhotos.count)")
-                                                            .font(.caption2.weight(.semibold).monospacedDigit())
-                                                    }
-                                                    .foregroundStyle(selectedTargetSlot == nil ? Color(studioHex: p.accent) : Color(studioHex: p.text))
-                                                )
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                        .stroke(
-                                                            (selectedTargetSlot == nil || allFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
-                                                            lineWidth: (selectedTargetSlot == nil || allFocused) ? 2 : 1
-                                                        )
-                                                )
-                                            Text("All Photos")
-                                                .font(.caption2.weight(selectedTargetSlot == nil ? .semibold : .regular))
-                                                .foregroundStyle(selectedTargetSlot == nil ? Color(studioHex: p.accent) : .secondary)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .focused($focusedControl, equals: .allPhotos)
-                                    .accessibilityAddTraits(selectedTargetSlot == nil ? .isSelected : [])
-
-                                    ForEach(0..<state.capturedPhotos.count, id: \.self) { idx in
-                                        let isSelected = selectedTargetSlot == idx
-                                        let isFocused = focusedControl == .slot(idx)
-                                        let chosen = state.filterForCapturedSlot(idx)
-                                        let thumb = state.filterSwatchesBySlot[idx]?[chosen] ?? state.capturedPhotos[idx]
-                                        Button {
-                                            selectedTargetSlot = idx
-                                        } label: {
-                                            VStack(spacing: 4) {
-                                                Image(nsImage: thumb)
-                                                    .resizable()
-                                                    .aspectRatio(contentMode: .fill)
-                                                    .frame(width: slotCardWidth, height: slotCardHeight)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                            .stroke(
-                                                                (isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
-                                                                lineWidth: (isSelected || isFocused) ? 2 : 1
-                                                            )
-                                                    )
-                                                Text("Photo \(idx + 1) · \(chosen.label)")
-                                                    .font(.caption2.weight(isSelected ? .semibold : .regular))
-                                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : .secondary)
-                                                    .lineLimit(1)
-                                                    .frame(maxWidth: slotCardWidth + 14)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                        .focused($focusedControl, equals: .slot(idx))
-                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-
-                        if state.isBeautyAllowedForActiveEvent {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(selectedTargetSlot.map { "Beauty Filter (Photo \($0 + 1))" } ?? "Beauty Filter (All Photos)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text("Smooth skin and studio glow before color filter.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { activeBeauty },
-                                    set: { state.setBeauty($0, forCapturedSlot: selectedTargetSlot) }
-                                ))
-                                .toggleStyle(.switch)
-                                .labelsHidden()
-                                .disabled(state.isSavingPendingSession)
-                            }
-                            .padding(10)
-                            .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(activeBeauty ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: activeBeauty ? 1.5 : 1)
-                            )
-                            .accessibilityElement(children: .combine)
-                        }
-
-                        if state.isFiltersAllowedForActiveEvent {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(selectedTargetSlot.map { "2. Color Filter for Photo \($0 + 1)" } ?? "2. Color Filter for All Photos")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    if hasNonOriginalFilter {
-                                        Button("Reset All to Original") {
-                                            state.setFilter(.none, forCapturedSlot: nil)
-                                        }
-                                        .buttonStyle(.link)
-                                        .font(.caption2)
-                                        .disabled(state.isSavingPendingSession)
-                                    }
-                                }
-
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                    ForEach(PhotoFilterPreset.allCases) { preset in
-                                        let isSelected = activePreset == preset
-                                        let isFocused = focusedControl == .preset(preset)
-                                        Button {
-                                            state.setFilter(preset, forCapturedSlot: selectedTargetSlot)
-                                        } label: {
-                                            VStack(spacing: 5) {
-                                                ZStack(alignment: .topTrailing) {
-                                                    Group {
-                                                        if let swatch = swatches[preset] {
-                                                            Image(nsImage: swatch)
-                                                                .resizable()
-                                                                .aspectRatio(contentMode: .fill)
-                                                        } else {
-                                                            Color(studioHex: p.bgRaised)
-                                                        }
-                                                    }
-                                                    .frame(maxWidth: .infinity)
-                                                    .frame(height: swatchHeight)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                            .stroke(
-                                                                (isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
-                                                                lineWidth: (isSelected || isFocused) ? 2 : 1
-                                                            )
-                                                    )
-
-                                                    if isSelected {
-                                                        Image(systemName: "checkmark.circle.fill")
-                                                            .font(.caption)
-                                                            .foregroundStyle(.white, Color(studioHex: p.accent))
-                                                            .padding(5)
-                                                    }
-                                                }
-
-                                                Text(preset.label)
-                                                    .font(.caption.weight(isSelected ? .semibold : .medium))
-                                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text))
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                        .focused($focusedControl, equals: .preset(preset))
-                                        .disabled(state.isSavingPendingSession)
-                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                    }
-                                }
-                            }
-                        }
-
-                        if let slot = selectedTargetSlot, slot < state.capturedPhotos.count {
-                            HStack {
-                                Text("Want to redo Photo \(slot + 1)?")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
+                            Spacer()
+                            if let slot = selectedTargetSlot, slot < state.capturedPhotos.count {
                                 Button {
                                     state.retakeSlotFromReview(slot)
                                 } label: {
                                     Label("Retake Photo \(slot + 1)", systemImage: "arrow.counterclockwise")
                                 }
                                 .studioButton(p, variant: .secondary, compact: true)
-                                .disabled(!state.camera.status.available || state.isSavingPendingSession || state.isCapturingSequence)
+                                .disabled(!state.isCameraAvailableForBooth || state.isSavingPendingSession || state.isCapturingSequence)
                             }
-                            .padding(.top, 4)
                         }
                     }
-                    .padding(16)
+                    .padding(12)
+                    .background(Color(studioHex: p.bgPanel))
+
+                    Divider()
+
+                    // Scrollable optional looks (Beauty + Color swatches)
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if state.isBeautyAllowedForActiveEvent {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            switch beautyState {
+                                            case .mixed(let onCount, let total):
+                                                Text("Beauty: \(onCount) of \(total) (Mixed)")
+                                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(Color(studioHex: p.warning))
+                                            case .allOn:
+                                                Text(selectedTargetSlot.map { "Beauty · Photo \($0 + 1) On" } ?? "Beauty · All Photos On")
+                                                    .font(.caption.weight(.semibold))
+                                            case .allOff:
+                                                Text(selectedTargetSlot.map { "Beauty · Photo \($0 + 1) Off" } ?? "Beauty · Off")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            Text("Smooth skin and glow before color look.")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if case .mixed = beautyState {
+                                            // Explicit bulk actions for partial Beauty state (UX-17)
+                                        } else {
+                                            Toggle("", isOn: Binding(
+                                                get: { beautyState == .allOn },
+                                                set: { state.setBeauty($0, forCapturedSlot: selectedTargetSlot) }
+                                            ))
+                                            .toggleStyle(.switch)
+                                            .labelsHidden()
+                                            .disabled(state.isSavingPendingSession)
+                                        }
+                                    }
+
+                                    if case .mixed = beautyState {
+                                        HStack(spacing: 6) {
+                                            Button {
+                                                state.setBeauty(true, forCapturedSlot: nil)
+                                            } label: {
+                                                Text("Apply to All")
+                                                    .lineLimit(1)
+                                            }
+                                            .studioButton(p, variant: .primary, compact: true, fullWidth: true)
+                                            .disabled(state.isSavingPendingSession)
+
+                                            Button {
+                                                state.setBeauty(false, forCapturedSlot: nil)
+                                            } label: {
+                                                Text("Clear All")
+                                                    .lineLimit(1)
+                                            }
+                                            .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                                            .disabled(state.isSavingPendingSession)
+                                        }
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(beautyState != .allOff ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: beautyState != .allOff ? 1.5 : 1)
+                                )
+                            }
+
+                            if state.isFiltersAllowedForActiveEvent {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text(selectedTargetSlot.map { "Color Look · Photo \($0 + 1)" } ?? "Color Look · All Photos")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if hasNonOriginalFilter {
+                                            Button("Reset to Original") {
+                                                state.setFilter(.none, forCapturedSlot: nil)
+                                            }
+                                            .buttonStyle(.link)
+                                            .font(.caption2)
+                                            .disabled(state.isSavingPendingSession)
+                                        }
+                                    }
+
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+                                        ForEach(PhotoFilterPreset.allCases) { preset in
+                                            let isSelected = activePreset == preset
+                                            let isFocused = focusedControl == .preset(preset)
+                                            Button {
+                                                state.setFilter(preset, forCapturedSlot: selectedTargetSlot)
+                                            } label: {
+                                                VStack(spacing: 4) {
+                                                    ZStack(alignment: .topTrailing) {
+                                                        Group {
+                                                            if let swatch = swatches[preset] {
+                                                                Image(nsImage: swatch)
+                                                                    .resizable()
+                                                                    .aspectRatio(contentMode: .fill)
+                                                            } else {
+                                                                Color(studioHex: p.bgRaised)
+                                                            }
+                                                        }
+                                                        .frame(maxWidth: .infinity)
+                                                        .frame(height: swatchHeight)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                                .stroke(
+                                                                    (isSelected || isFocused) ? Color(studioHex: p.accent) : Color(studioHex: p.border),
+                                                                    lineWidth: (isSelected || isFocused) ? 2 : 1
+                                                                )
+                                                        )
+
+                                                        if isSelected {
+                                                            Image(systemName: "checkmark.circle.fill")
+                                                                .font(.caption)
+                                                                .foregroundStyle(.white, Color(studioHex: p.accent))
+                                                                .padding(4)
+                                                        }
+                                                    }
+
+                                                    Text(preset.label)
+                                                        .font(.caption2.weight(isSelected ? .semibold : .medium))
+                                                        .foregroundStyle(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.text))
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                            .focused($focusedControl, equals: .preset(preset))
+                                            .disabled(state.isSavingPendingSession)
+                                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                    }
                 }
-                .frame(minWidth: 320, idealWidth: 420, maxWidth: 460)
+                .frame(minWidth: 290, idealWidth: 420, maxWidth: 460)
                 .background(Color(studioHex: p.bgPanel))
             }
 
@@ -1192,8 +1436,8 @@ private struct VisitorFilterReviewSheet: View {
                 .studioButton(p, variant: .primary, compact: false)
                 .disabled(state.isSavingPendingSession || state.isCapturingSequence || !state.isTemplateReadyForActiveEvent)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .background(Color(studioHex: p.bgChrome))
         }
         .frame(minWidth: 560, idealWidth: 840, minHeight: 420, idealHeight: 580)

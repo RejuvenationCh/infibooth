@@ -8,7 +8,8 @@ let package = Package(
     ],
     products: [
         .library(name: "InfiBoothCore", targets: ["InfiBoothCore"]),
-        .executable(name: "InfiBooth", targets: ["InfiBoothApp"]),
+        .library(name: "InfiBoothApp", targets: ["InfiBoothApp"]),
+        .executable(name: "InfiBooth", targets: ["InfiBooth"]),
     ],
     targets: [
         .target(
@@ -21,15 +22,25 @@ let package = Package(
                 .linkedFramework("AppKit"),
             ]
         ),
-        .executableTarget(
+        .target(
             name: "InfiBoothApp",
             dependencies: ["InfiBoothCore"],
             path: "Sources/InfiBoothApp"
+        ),
+        .executableTarget(
+            name: "InfiBooth",
+            dependencies: ["InfiBoothApp"],
+            path: "Sources/InfiBoothLauncher"
         ),
         .testTarget(
             name: "InfiBoothCoreTests",
             dependencies: ["InfiBoothCore"],
             path: "Tests/InfiBoothCoreTests"
+        ),
+        .testTarget(
+            name: "InfiBoothAppTests",
+            dependencies: ["InfiBoothCore", "InfiBoothApp"],
+            path: "Tests/InfiBoothAppTests"
         ),
     ]
 )

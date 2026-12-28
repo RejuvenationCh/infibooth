@@ -255,13 +255,26 @@ public struct LayoutDocument: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Sorted unique source indices across all visible photo layers so hidden or sparse sources map contiguously (M9).
+    public var visiblePhotoSourceIndices: [Int] {
+        var unique = Set<Int>()
+        for layer in layers where layer.type == .photo && layer.visible {
+            unique.insert(max(0, layer.source ?? 0))
+        }
+        return unique.sorted()
+    }
+
+    /// Maps a layer's photo source number into a contiguous 0..<captureCount capture slot index (preserving repeated slots).
+    public func captureIndex(forPhotoSource source: Int) -> Int? {
+        visiblePhotoSourceIndices.firstIndex(of: max(0, source))
+    }
+
     public var captureCount: Int {
-        let sources = layers.compactMap { $0.type == .photo ? max(0, $0.source ?? 0) : nil }
-        return sources.isEmpty ? 0 : (sources.max()! + 1)
+        visiblePhotoSourceIndices.count
     }
 
     public var placementCount: Int {
-        layers.filter { $0.type == .photo }.count
+        layers.filter { $0.type == .photo && $0.visible }.count
     }
 
     /// Aspect ratio (`width / height`) of the primary photo slot for live-view framing guides.
@@ -295,12 +308,16 @@ public struct LayoutDocument: Codable, Equatable, Identifiable, Sendable {
         return try JSONDecoder().decode(LayoutDocument.self, from: data)
     }
 
+    private static let saveIOQueue = DispatchQueue(label: "infibooth.layout.save")
+
     public func save(to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(self)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        try Self.saveIOQueue.sync {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        }
     }
 }
 
@@ -652,7 +669,7 @@ public struct LayoutEditorEngine: Sendable {
         let scaleX = Double(renderRect.width) / Double(max(1, analysis.pixelWidth))
         let scaleY = Double(renderRect.height) / Double(max(1, analysis.pixelHeight))
         let insertIndex = document.layers.firstIndex(where: { $0.id == id }) ?? document.layers.count
-        let startSource = document.captureCount
+        let startSource = (document.layers.compactMap { $0.type == .photo ? max(0, $0.source ?? 0) : nil }.max() ?? -1) + 1
 
         var created: [LayoutLayer] = []
         for (i, cutout) in analysis.cutouts.enumerated() {

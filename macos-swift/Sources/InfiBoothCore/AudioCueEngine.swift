@@ -69,7 +69,12 @@ public enum StudioAudioCue: String, CaseIterable, Identifiable, Sendable {
 
 /// Persists imported custom sound files under `AppPaths.audioDir` so moving original files never breaks live gigs.
 public enum AudioCueStorage: Sendable {
-    public static func importCustomAudio(from sourceURL: URL, for cue: StudioAudioCue, paths: AppPaths) -> URL? {
+    public static func importCustomAudio(
+        from sourceURL: URL,
+        for cue: StudioAudioCue,
+        paths: AppPaths,
+        beforeMoveHook: (() throws -> Void)? = nil
+    ) -> URL? {
         let fm = FileManager.default
         guard fm.fileExists(atPath: sourceURL.path) else { return nil }
         do {
@@ -80,17 +85,40 @@ public enum AudioCueStorage: Sendable {
                 .replacingOccurrences(of: "..", with: "-")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let safeStem = stem.isEmpty ? "custom" : String(stem.prefix(48))
-            // M10: Stage and validate with AVAudioPlayer BEFORE removing the existing managed cue.
+            // M10: Stage and validate with AVAudioPlayer, then swap atomically with rollback backups so prior cues are never lost.
             let staged = paths.audioDir.appendingPathComponent(".staging-\(cue.rawValue)-\(UUID().uuidString).\(ext)")
             defer { if fm.fileExists(atPath: staged.path) { try? fm.removeItem(at: staged) } }
             try fm.copyItem(at: sourceURL, to: staged)
             let probe = try AVAudioPlayer(contentsOf: staged)
             guard probe.duration > 0 else { return nil }
 
-            removeCustomAudio(for: cue, paths: paths)
+            let prefix = "\(cue.rawValue)_"
+            let existing = ((try? fm.contentsOfDirectory(at: paths.audioDir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            var backups: [(original: URL, backup: URL)] = []
+            for file in existing {
+                let bak = paths.audioDir.appendingPathComponent(".backup-\(UUID().uuidString)-\(file.lastPathComponent)")
+                try fm.moveItem(at: file, to: bak)
+                backups.append((original: file, backup: bak))
+            }
+
             let dest = paths.audioDir.appendingPathComponent("\(cue.rawValue)_\(safeStem).\(ext)")
-            try fm.moveItem(at: staged, to: dest)
-            return dest
+            do {
+                try beforeMoveHook?()
+                try fm.moveItem(at: staged, to: dest)
+                for pair in backups {
+                    try? fm.removeItem(at: pair.backup)
+                }
+                return dest
+            } catch {
+                // Restore previous cue files intact if the replacement move failed.
+                for pair in backups {
+                    if fm.fileExists(atPath: pair.backup.path) && !fm.fileExists(atPath: pair.original.path) {
+                        try? fm.moveItem(at: pair.backup, to: pair.original)
+                    }
+                }
+                return nil
+            }
         } catch {
             return nil
         }

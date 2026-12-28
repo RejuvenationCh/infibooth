@@ -122,11 +122,19 @@ public struct StudioPalette: Sendable {
         }
     }
 
-    /// Selects whichever of dark ink or warm white yields the highest actual WCAG contrast ratio against `backgroundHex`.
+    /// Selects whichever of dark ink or warm white yields the highest WCAG contrast ratio against `backgroundHex`,
+    /// falling back to pure black/white on mid-luminance accents (e.g. #747474..#7E7E7E) so every color reaches >= 4.5:1 (M6, UX-22).
     public static func bestForegroundHex(on backgroundHex: String) -> String {
         let darkInk = "#141614"
         let warmWhite = "#FAF9F7"
-        return contrastRatio(darkInk, backgroundHex) >= contrastRatio(warmWhite, backgroundHex) ? darkInk : warmWhite
+        let darkRatio = contrastRatio(darkInk, backgroundHex)
+        let lightRatio = contrastRatio(warmWhite, backgroundHex)
+        if max(darkRatio, lightRatio) >= 4.5 {
+            return darkRatio >= lightRatio ? darkInk : warmWhite
+        }
+        let pureBlack = "#000000"
+        let pureWhite = "#FFFFFF"
+        return contrastRatio(pureBlack, backgroundHex) >= contrastRatio(pureWhite, backgroundHex) ? pureBlack : pureWhite
     }
 
     public var accentForegroundHex: String {

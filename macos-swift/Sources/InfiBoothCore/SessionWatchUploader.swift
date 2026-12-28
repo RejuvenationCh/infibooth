@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum DriveFolderLayout: String, CaseIterable, Identifiable, Sendable {
@@ -113,19 +114,22 @@ public struct WatchlistCandidate: Equatable, Sendable {
     public let uploadFilename: String
     public let isRawOriginal: Bool
     public let subfolderPath: [String]
+    public let sessionID: String?
 
     public init(
         ledgerKey: String,
         fileURL: URL,
         uploadFilename: String,
         isRawOriginal: Bool,
-        subfolderPath: [String] = []
+        subfolderPath: [String] = [],
+        sessionID: String? = nil
     ) {
         self.ledgerKey = ledgerKey
         self.fileURL = fileURL
         self.uploadFilename = uploadFilename
         self.isRawOriginal = isRawOriginal
         self.subfolderPath = subfolderPath
+        self.sessionID = sessionID
     }
 }
 
@@ -137,6 +141,11 @@ public struct WatchlistLedgerEntry: Codable, Equatable, Sendable {
     public var uploadedAt: String
     public var fileModTime: Double?
     public var destinationFolderID: String?
+    public var contentSHA256: String?
+    public var accountID: String?
+    public var folderLayout: String?
+    public var publicPermissionRequested: Bool?
+    public var publicPermissionGranted: Bool?
 
     public init(
         key: String,
@@ -145,7 +154,12 @@ public struct WatchlistLedgerEntry: Codable, Equatable, Sendable {
         shareURL: String,
         uploadedAt: String = Date().ISO8601Format(),
         fileModTime: Double? = nil,
-        destinationFolderID: String? = nil
+        destinationFolderID: String? = nil,
+        contentSHA256: String? = nil,
+        accountID: String? = nil,
+        folderLayout: String? = nil,
+        publicPermissionRequested: Bool? = nil,
+        publicPermissionGranted: Bool? = nil
     ) {
         self.key = key
         self.fileSize = fileSize
@@ -154,7 +168,18 @@ public struct WatchlistLedgerEntry: Codable, Equatable, Sendable {
         self.uploadedAt = uploadedAt
         self.fileModTime = fileModTime
         self.destinationFolderID = destinationFolderID
+        self.contentSHA256 = contentSHA256
+        self.accountID = accountID
+        self.folderLayout = folderLayout
+        self.publicPermissionRequested = publicPermissionRequested
+        self.publicPermissionGranted = publicPermissionGranted
     }
+}
+
+public enum WatchlistLedgerMatch: Equatable, Sendable {
+    case needsUpload
+    case permissionPending(WatchlistLedgerEntry)
+    case complete(WatchlistLedgerEntry)
 }
 
 /// Discovers new final exports (and optional `raw/` camera originals) for an event or custom folder,
@@ -174,6 +199,21 @@ public struct SessionWatchlistScanner: Sendable {
 
     public static func fileModificationTime(at url: URL) -> Double? {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970
+    }
+
+    public static func normalizedDestinationID(_ folderID: String?) -> String {
+        let trimmed = (folderID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "root" : trimmed
+    }
+
+    public static func dataSHA256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func fileSHA256Hex(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return dataSHA256Hex(data)
     }
 
     public func loadLedgerResult(forEventID eventID: String) -> Result<[String: WatchlistLedgerEntry], Error> {
@@ -204,13 +244,15 @@ public struct SessionWatchlistScanner: Sendable {
     }
 
     /// Scans either the active event's `sessions/` folder (default) or a custom local folder override,
-    /// returning only files not already recorded in `ledger`.
+    /// returning only files not already recorded cleanly in `ledger` for the active destination/account/layout/access scope.
     public func pendingCandidates(
         eventID: String,
         customFolderURL: URL? = nil,
         includeRawOriginals: Bool = false,
         folderLayout: DriveFolderLayout = .flatWithRaw,
-        destinationFolderID: String? = nil
+        destinationFolderID: String? = nil,
+        accountID: String? = nil,
+        makePublic: Bool = false
     ) -> [WatchlistCandidate] {
         let ledger = loadLedger(forEventID: eventID)
         let fm = FileManager.default
@@ -224,8 +266,16 @@ public struct SessionWatchlistScanner: Sendable {
                     let ext = file.pathExtension.lowercased()
                     guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "gif" || ext == "mp4" else { continue }
                     let key = "custom/\(file.lastPathComponent)"
-                    if isAlreadyUploaded(key: key, fileURL: file, destinationFolderID: destinationFolderID, ledger: ledger) { continue }
-                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false, subfolderPath: []))
+                    if case .complete = ledgerMatch(
+                        key: key,
+                        fileURL: file,
+                        destinationFolderID: destinationFolderID,
+                        accountID: accountID,
+                        folderLayout: folderLayout,
+                        makePublic: makePublic,
+                        ledger: ledger
+                    ) { continue }
+                    results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: false, subfolderPath: [], sessionID: nil))
                 }
             }
             if includeRawOriginals {
@@ -235,31 +285,30 @@ public struct SessionWatchlistScanner: Sendable {
                         let ext = file.pathExtension.lowercased()
                         guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
                         let key = "custom/raw/\(file.lastPathComponent)"
-                        if isAlreadyUploaded(key: key, fileURL: file, destinationFolderID: destinationFolderID, ledger: ledger) { continue }
-                        results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: true, subfolderPath: ["raw"]))
+                        if case .complete = ledgerMatch(
+                            key: key,
+                            fileURL: file,
+                            destinationFolderID: destinationFolderID,
+                            accountID: accountID,
+                            folderLayout: folderLayout,
+                            makePublic: makePublic,
+                            ledger: ledger
+                        ) { continue }
+                        results.append(WatchlistCandidate(ledgerKey: key, fileURL: file, uploadFilename: file.lastPathComponent, isRawOriginal: true, subfolderPath: ["raw"], sessionID: nil))
                     }
                 }
             }
             return results
         }
 
-        // Default: active event's completed sessions routed according to `folderLayout`
-        let sessionsDir = paths.eventsDir
-            .appendingPathComponent(eventID, isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
-        guard let sessionDirs = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else {
-            return []
-        }
+        // Default: active event's committed sessions routed via the shared EventAndSessionStore validator (C4).
+        let store = EventAndSessionStore(paths: paths)
+        let committedSessions = store.scanSessions(eventID: eventID, limit: Int.max).sessions
+            .sorted { $0.createdAt < $1.createdAt }
 
-        for dir in sessionDirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            let sid = dir.lastPathComponent
-            if sid.hasPrefix(".") { continue }
-            // Only upload committed sessions with a valid session.json manifest (never partial writes).
-            let manifestURL = dir.appendingPathComponent("session.json")
-            guard let manifestData = try? Data(contentsOf: manifestURL),
-                  (try? JSONSerialization.jsonObject(with: manifestData)) as? [String: Any] != nil else {
-                continue
-            }
+        for session in committedSessions {
+            let dir = session.directory
+            let sid = session.id
             let sessionTag = "session_\(sid.prefix(8))"
 
             let finalSubfolder: [String] = (folderLayout == .perSessionAll) ? [sessionTag] : []
@@ -277,7 +326,17 @@ public struct SessionWatchlistScanner: Sendable {
                 .first { fm.fileExists(atPath: $0.path) }
             if let finalFile {
                 let key = "\(sid)/outputs/\(finalFile.lastPathComponent)"
-                if !isAlreadyUploaded(key: key, fileURL: finalFile, destinationFolderID: destinationFolderID, ledger: ledger) {
+                if case .complete = ledgerMatch(
+                    key: key,
+                    fileURL: finalFile,
+                    destinationFolderID: destinationFolderID,
+                    accountID: accountID,
+                    folderLayout: folderLayout,
+                    makePublic: makePublic,
+                    ledger: ledger
+                ) {
+                    // Already synced
+                } else {
                     let isMotion = MotionPhotoPacker.hasMotionPhotoHeader(at: finalFile)
                     let mvPrefix = isMotion ? "MVIMG_" : ""
                     let outName = (folderLayout == .perSessionAll)
@@ -288,14 +347,25 @@ public struct SessionWatchlistScanner: Sendable {
                         fileURL: finalFile,
                         uploadFilename: outName,
                         isRawOriginal: false,
-                        subfolderPath: finalSubfolder
+                        subfolderPath: finalSubfolder,
+                        sessionID: sid
                     ))
                 }
             }
             let gifFile = outputsDir.appendingPathComponent("animated.gif")
             if fm.fileExists(atPath: gifFile.path) {
                 let key = "\(sid)/outputs/animated.gif"
-                if !isAlreadyUploaded(key: key, fileURL: gifFile, destinationFolderID: destinationFolderID, ledger: ledger) {
+                if case .complete = ledgerMatch(
+                    key: key,
+                    fileURL: gifFile,
+                    destinationFolderID: destinationFolderID,
+                    accountID: accountID,
+                    folderLayout: folderLayout,
+                    makePublic: makePublic,
+                    ledger: ledger
+                ) {
+                    // Already synced
+                } else {
                     let outName = (folderLayout == .perSessionAll)
                         ? "animated.gif"
                         : "\(sessionTag)_animated.gif"
@@ -304,7 +374,8 @@ public struct SessionWatchlistScanner: Sendable {
                         fileURL: gifFile,
                         uploadFilename: outName,
                         isRawOriginal: false,
-                        subfolderPath: finalSubfolder
+                        subfolderPath: finalSubfolder,
+                        sessionID: sid
                     ))
                 }
             }
@@ -313,7 +384,17 @@ public struct SessionWatchlistScanner: Sendable {
                 let videoFile = outputsDir.appendingPathComponent(videoName)
                 if fm.fileExists(atPath: videoFile.path) {
                     let key = "\(sid)/outputs/\(videoName)"
-                    if !isAlreadyUploaded(key: key, fileURL: videoFile, destinationFolderID: destinationFolderID, ledger: ledger) {
+                    if case .complete = ledgerMatch(
+                        key: key,
+                        fileURL: videoFile,
+                        destinationFolderID: destinationFolderID,
+                        accountID: accountID,
+                        folderLayout: folderLayout,
+                        makePublic: makePublic,
+                        ledger: ledger
+                    ) {
+                        // Already synced
+                    } else {
                         let outName = (folderLayout == .perSessionAll)
                             ? videoName
                             : "\(sessionTag)_\(videoName)"
@@ -322,7 +403,8 @@ public struct SessionWatchlistScanner: Sendable {
                             fileURL: videoFile,
                             uploadFilename: outName,
                             isRawOriginal: false,
-                            subfolderPath: finalSubfolder
+                            subfolderPath: finalSubfolder,
+                            sessionID: sid
                         ))
                     }
                 }
@@ -336,7 +418,15 @@ public struct SessionWatchlistScanner: Sendable {
                         let ext = raw.pathExtension.lowercased()
                         guard ext == "jpg" || ext == "jpeg" || ext == "png" else { continue }
                         let key = "\(sid)/originals/\(raw.lastPathComponent)"
-                        if isAlreadyUploaded(key: key, fileURL: raw, destinationFolderID: destinationFolderID, ledger: ledger) { continue }
+                        if case .complete = ledgerMatch(
+                            key: key,
+                            fileURL: raw,
+                            destinationFolderID: destinationFolderID,
+                            accountID: accountID,
+                            folderLayout: folderLayout,
+                            makePublic: makePublic,
+                            ledger: ledger
+                        ) { continue }
                         let isMotionRaw = MotionPhotoPacker.hasMotionPhotoHeader(at: raw)
                         let mvPrefix = isMotionRaw ? "MVIMG_" : ""
                         let outName = (folderLayout == .flatWithRaw)
@@ -347,7 +437,8 @@ public struct SessionWatchlistScanner: Sendable {
                             fileURL: raw,
                             uploadFilename: outName,
                             isRawOriginal: true,
-                            subfolderPath: rawSubfolder
+                            subfolderPath: rawSubfolder,
+                            sessionID: sid
                         ))
                     }
                 }
@@ -356,26 +447,52 @@ public struct SessionWatchlistScanner: Sendable {
         return results
     }
 
-    private func isAlreadyUploaded(
+    /// Evaluates whether a local file matches an existing ledger record for the exact destination, account, layout, and content hash.
+    public func ledgerMatch(
         key: String,
         fileURL: URL,
         destinationFolderID: String?,
-        ledger: [String: WatchlistLedgerEntry]
-    ) -> Bool {
-        guard let existing = ledger[key] else { return false }
+        accountID: String? = nil,
+        folderLayout: DriveFolderLayout? = nil,
+        makePublic: Bool = false,
+        ledger: [String: WatchlistLedgerEntry],
+        precomputedSHA256: String? = nil
+    ) -> WatchlistLedgerMatch {
+        guard let existing = ledger[key] else { return .needsUpload }
         let vals = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let size = vals?.fileSize.map(Int64.init) ?? 0
-        guard existing.fileSize == size else { return false }
-        if let savedDest = existing.destinationFolderID, !savedDest.isEmpty,
-           let targetDest = destinationFolderID, !targetDest.isEmpty,
-           savedDest != targetDest {
-            return false
+        guard existing.fileSize == size else { return .needsUpload }
+
+        // H5: Normalize root ("root") vs explicit folder ID in BOTH directions so changing destination always re-syncs.
+        let savedDest = Self.normalizedDestinationID(existing.destinationFolderID)
+        let targetDest = Self.normalizedDestinationID(destinationFolderID)
+        guard savedDest == targetDest else { return .needsUpload }
+
+        if let savedAcc = existing.accountID, !savedAcc.isEmpty,
+           let targetAcc = accountID, !targetAcc.isEmpty,
+           savedAcc != targetAcc {
+            return .needsUpload
         }
-        if let savedMod = existing.fileModTime,
-           let currentMod = vals?.contentModificationDate?.timeIntervalSince1970,
-           abs(savedMod - currentMod) >= 0.5 {
-            return false
+        if let savedLayout = existing.folderLayout, !savedLayout.isEmpty,
+           let targetLayout = folderLayout?.rawValue,
+           savedLayout != targetLayout {
+            return .needsUpload
         }
-        return true
+
+        // H5: Content hash catches equal-size rapid rewrites (e.g. 200ms apart) regardless of filesystem mtime granularity.
+        if let savedSHA = existing.contentSHA256, !savedSHA.isEmpty {
+            let currentSHA = precomputedSHA256 ?? Self.fileSHA256Hex(at: fileURL)
+            guard currentSHA == savedSHA else { return .needsUpload }
+        } else if let savedMod = existing.fileModTime,
+                  let currentMod = vals?.contentModificationDate?.timeIntervalSince1970,
+                  abs(savedMod - currentMod) >= 0.001 {
+            return .needsUpload
+        }
+
+        // H5: If the file was uploaded previously but public read permission failed, retry ONLY permission grant on the same file ID.
+        if makePublic && existing.publicPermissionGranted == false {
+            return .permissionPending(existing)
+        }
+        return .complete(existing)
     }
 }

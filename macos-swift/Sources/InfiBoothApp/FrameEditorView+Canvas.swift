@@ -9,10 +9,14 @@ extension FrameEditorView {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let doc = state.editor.document
-                let railClearance: CGFloat = toolButtonSize + 24
-                let dockClearance: CGFloat = toolButtonSize + 28
-                let availW = max(160, geo.size.width - railClearance - 24)
-                let availH = max(160, geo.size.height - dockClearance - 14)
+                // UX-14: Reserve explicit insets for left floating rail, bottom floating dock, and selection handles
+                // so Fit (100%) fits the entire artboard plus selection handles inside the unobstructed area.
+                let leftInset: CGFloat = toolButtonSize + 36
+                let rightInset: CGFloat = 24 + handleSize
+                let topInset: CGFloat = 18 + handleSize
+                let bottomInset: CGFloat = toolButtonSize + 44 + handleSize
+                let availW = max(120, geo.size.width - leftInset - rightInset)
+                let availH = max(120, geo.size.height - topInset - bottomInset)
                 let fitScale = min(
                     max(0.05, availW / CGFloat(doc.page.width)),
                     max(0.05, availH / CGFloat(doc.page.height))
@@ -20,6 +24,7 @@ extension FrameEditorView {
                 let scale = fitScale * state.canvasZoom
                 let artW = CGFloat(doc.page.width) * scale
                 let artH = CGFloat(doc.page.height) * scale
+                let assetTaskKey = "\(doc.id):\(doc.assets.keys.sorted().map { "\($0)=\(doc.assets[$0]?.data.count ?? 0)" }.joined(separator: ","))"
 
                 ZStack {
                     DraftingMatView(
@@ -59,11 +64,37 @@ extension FrameEditorView {
                             .frame(width: artW, height: artH)
                         }
                         .frame(
-                            width: max(geo.size.width, artW + railClearance + 80),
-                            height: max(geo.size.height, artH + dockClearance + 80)
+                            width: max(availW, artW + 40),
+                            height: max(availH, artH + 40)
                         )
+                        .padding(.leading, leftInset)
+                        .padding(.trailing, rightInset)
+                        .padding(.top, topInset)
+                        .padding(.bottom, bottomInset)
                         .contentShape(Rectangle())
                         .onTapGesture { state.editor.selectedIDs = [] }
+                    }
+                    .task(id: assetTaskKey) {
+                        // M8: Decode all overlay assets off-main so drags and resizes read cached CGImages in O(1).
+                        let assetsCopy = doc.assets
+                        let decoded: [String: CGImage] = await Task.detached(priority: .userInitiated) {
+                            var out: [String: CGImage] = [:]
+                            for (k, asset) in assetsCopy {
+                                if let cg = CollageRenderer.decodeDataURICGImage(asset.data) {
+                                    out[k] = cg
+                                }
+                            }
+                            return out
+                        }.value
+                        if !Task.isCancelled {
+                            decodedOverlayAssets = decoded
+                        }
+                    }
+                    .onAppear {
+                        if !didAutoCollapseCompactSidebar && geo.size.width < 320 && showLeftSidebar && showRightInspector {
+                            didAutoCollapseCompactSidebar = true
+                            showLeftSidebar = false
+                        }
                     }
 
                     HStack {
@@ -259,7 +290,8 @@ extension FrameEditorView {
         ZStack {
             switch layer.type {
             case .photo:
-                let srcIndex = max(0, layer.source ?? 0)
+                let rawSource = max(0, layer.source ?? 0)
+                let srcIndex = doc.captureIndex(forPhotoSource: rawSource) ?? rawSource
                 let previewImg: NSImage? = {
                     if srcIndex < state.capturedPhotos.count { return state.capturedPhotos[srcIndex] }
                     if samplePhotoPreview { return SamplePreviewPhoto.image(forSlot: srcIndex) }
@@ -301,8 +333,9 @@ extension FrameEditorView {
                         )
                 }
             case .image:
-                if let key = layer.asset, let asset = doc.assets[key], let nsImg = CollageRenderer.decodeDataURI(asset.data) {
-                    Image(nsImage: nsImg)
+                if let key = layer.asset,
+                   let cg = decodedOverlayAssets[key] ?? doc.assets[key].flatMap({ CollageRenderer.cachedDataURICGImage($0.data) }) {
+                    Image(decorative: cg, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: (layer.fit ?? "contain") == "cover" ? .fill : .fit)
                 } else {

@@ -73,6 +73,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
     public var filterStrength: Double
     public var shareEnabled: Bool
     public var driveFolderURL: String?
+    public var customWatchFolderPath: String?
     public var generateGIF: Bool
     public var gifFrameDelay: Double
     public var liveVideoMode: LiveVideoMode
@@ -85,6 +86,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         case betweenShotDelay = "between_shot_delay"
         case shareEnabled = "share_enabled"
         case driveFolderURL = "drive_folder_url"
+        case customWatchFolderPath = "custom_watch_folder_path"
         case generateGIF = "generate_gif"
         case gifFrameDelay = "gif_frame_delay"
         case liveVideoMode = "live_video_mode"
@@ -97,6 +99,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         filters: Bool = true,
         shareEnabled: Bool = true,
         driveFolderURL: String? = nil,
+        customWatchFolderPath: String? = nil,
         generateGIF: Bool = true,
         gifFrameDelay: Double = 0.65,
         liveVideoMode: LiveVideoMode = .off,
@@ -113,6 +116,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.filterStrength = max(0.2, min(1.0, filterStrength))
         self.shareEnabled = shareEnabled
         self.driveFolderURL = driveFolderURL
+        self.customWatchFolderPath = customWatchFolderPath
         self.generateGIF = generateGIF
         self.gifFrameDelay = max(0.2, min(2.0, gifFrameDelay))
         self.liveVideoMode = liveVideoMode
@@ -131,6 +135,7 @@ public struct EventSettings: Codable, Equatable, Sendable {
         self.filterStrength = max(0.2, min(1.0, rawFilterStrength))
         self.shareEnabled = try c.decodeIfPresent(Bool.self, forKey: .shareEnabled) ?? true
         self.driveFolderURL = try c.decodeIfPresent(String.self, forKey: .driveFolderURL)
+        self.customWatchFolderPath = try c.decodeIfPresent(String.self, forKey: .customWatchFolderPath)
         self.generateGIF = try c.decodeIfPresent(Bool.self, forKey: .generateGIF) ?? true
         let rawDelay = try c.decodeIfPresent(Double.self, forKey: .gifFrameDelay) ?? 0.65
         self.gifFrameDelay = max(0.2, min(2.0, rawDelay))
@@ -258,27 +263,89 @@ public struct EventExportSummary: Equatable, Sendable {
     }
 }
 
+public struct EventScanReport: Sendable {
+    public let events: [EventRecord]
+    public let unreadableCount: Int
+}
+
+public struct SessionScanReport: Sendable {
+    public let sessions: [SessionSummary]
+    public let totalCommitted: Int
+    public let unreadableCount: Int
+}
+
+/// Coordinates active session staging writes with cleanup passes so concurrent writers are never deleted mid-commit.
+final class ActiveStagingRegistry: @unchecked Sendable {
+    static let shared = ActiveStagingRegistry()
+    private let lock = NSLock()
+    private var activePaths: Set<String> = []
+
+    func register(_ path: String) {
+        lock.lock()
+        activePaths.insert(path)
+        lock.unlock()
+    }
+
+    func unregister(_ path: String) {
+        lock.lock()
+        activePaths.remove(path)
+        lock.unlock()
+    }
+
+    func isActive(_ path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activePaths.contains(path)
+    }
+}
+
 public struct EventAndSessionStore: Sendable {
     public let paths: AppPaths
+    private let trashItemHandler: (@Sendable (URL) throws -> Void)?
 
-    public init(paths: AppPaths = AppPaths()) {
+    public init(
+        paths: AppPaths = AppPaths(),
+        trashItemHandler: (@Sendable (URL) throws -> Void)? = nil
+    ) {
         self.paths = paths
+        self.trashItemHandler = trashItemHandler
+    }
+
+    public func scanEvents() -> EventScanReport {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(at: paths.eventsDir, includingPropertiesForKeys: nil) else {
+            return EventScanReport(events: [], unreadableCount: 0)
+        }
+        var results: [EventRecord] = []
+        var unreadable = 0
+        let decoder = JSONDecoder()
+        for dir in dirs {
+            let name = dir.lastPathComponent
+            if name.hasPrefix(".") { continue }
+            guard Self.isValidSinglePathComponent(name), !Self.isSymbolicLink(at: dir) else {
+                unreadable += 1
+                continue
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let file = dir.appendingPathComponent("event.json")
+            guard !Self.isSymbolicLink(at: file),
+                  let data = try? Data(contentsOf: file),
+                  let event = try? decoder.decode(EventRecord.self, from: data),
+                  event.id == name else {
+                unreadable += 1
+                continue
+            }
+            results.append(event)
+        }
+        return EventScanReport(
+            events: results.sorted { $0.updatedAt > $1.updatedAt },
+            unreadableCount: unreadable
+        )
     }
 
     public func listEvents() -> [EventRecord] {
-        let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(at: paths.eventsDir, includingPropertiesForKeys: nil) else {
-            return []
-        }
-        var results: [EventRecord] = []
-        let decoder = JSONDecoder()
-        for dir in dirs {
-            let file = dir.appendingPathComponent("event.json")
-            guard let data = try? Data(contentsOf: file),
-                  let event = try? decoder.decode(EventRecord.self, from: data) else { continue }
-            results.append(event)
-        }
-        return results.sorted { $0.updatedAt > $1.updatedAt }
+        scanEvents().events
     }
 
     /// Validates an identifier is a single safe path component (no slashes, traversal, or hidden prefix).
@@ -325,8 +392,9 @@ public struct EventAndSessionStore: Sendable {
         var copy = event
         copy.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         copy.name = "\(event.name) Copy"
-        // Never inherit the source event's Google Drive folder so duplicated events cannot leak photos across clients.
+        // Never inherit the source event's Google Drive folder or custom watch folder so duplicated events cannot leak photos across clients.
         copy.settings.driveFolderURL = nil
+        copy.settings.customWatchFolderPath = nil
         let now = Date().ISO8601Format()
         copy.createdAt = now
         copy.updatedAt = now
@@ -362,11 +430,11 @@ public struct EventAndSessionStore: Sendable {
             throw NSError(domain: "InfiBooth.EventStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to delete outside the events directory."])
         }
         guard fm.fileExists(atPath: dir.path) else { return }
-        // Prefer macOS Trash so accidental deletion remains recoverable; fall back to direct removal on volumes without Trash.
-        do {
+        // C2: Never fall back to irreversible removeItem when Trash fails; keep every file intact and surface the error.
+        if let handler = trashItemHandler {
+            try handler(dir)
+        } else {
             try fm.trashItem(at: dir, resultingItemURL: nil)
-        } catch {
-            try fm.removeItem(at: dir)
         }
     }
 
@@ -387,20 +455,11 @@ public struct EventAndSessionStore: Sendable {
     }
 
     public func countSessions(eventID: String) -> Int {
-        let dir = paths.eventsDir
-            .appendingPathComponent(eventID, isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
-        guard let dirs = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return 0
-        }
-        return dirs.filter { !$0.lastPathComponent.hasPrefix(".") }.count
+        scanSessions(eventID: eventID, limit: Int.max).totalCommitted
     }
 
     public func totalSessionCount(eventID: String?) -> Int {
-        if let eventID {
-            return countSessions(eventID: eventID)
-        }
-        return listEvents().reduce(0) { $0 + countSessions(eventID: $1.id) }
+        scanSessions(eventID: eventID, limit: Int.max).totalCommitted
     }
 
     /// Lists shared/global templates in `templates/` (used for one-click import into an event).
@@ -458,8 +517,13 @@ public struct EventAndSessionStore: Sendable {
         doc.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let baseDir = templatesDir(forEventID: eventID)
         try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-        let safe = doc.name.replacingOccurrences(of: "/", with: "-")
-        let target = baseDir.appendingPathComponent("\(safe)-\(Int(Date().timeIntervalSince1970)).json")
+        let safe = doc.name
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "..", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = safe.isEmpty ? "Frame" : safe
+        let suffix = UUID().uuidString.prefix(6).lowercased()
+        let target = baseDir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970))-\(suffix).json")
         try doc.save(to: target)
         return target
     }
@@ -481,85 +545,164 @@ public struct EventAndSessionStore: Sendable {
         }
     }
 
-    /// Removes orphaned `.staging-*` directories left behind by a crash or power loss during session commit.
+    /// Safely cleans up interrupted `.staging-*` directories while skipping active writers
+    /// and quarantining any orphan staging directory that already finished writing its manifest and collage.
     public func cleanupInterruptedStaging(eventID: String? = nil) {
         let fm = FileManager.default
-        let targetEvents: [String]
+        let targetEvents: [EventRecord]
         if let eventID {
-            targetEvents = Self.isValidSinglePathComponent(eventID) ? [eventID] : []
+            guard Self.isValidSinglePathComponent(eventID) else { return }
+            targetEvents = listEvents().filter { $0.id == eventID }
         } else {
-            targetEvents = listEvents().map(\.id)
+            targetEvents = listEvents()
         }
-        for evID in targetEvents {
-            let sessionsDir = paths.eventsDir
-                .appendingPathComponent(evID, isDirectory: true)
-                .appendingPathComponent("sessions", isDirectory: true)
-            guard let items = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else { continue }
+        for event in targetEvents {
+            let eventDir = paths.eventsDir.appendingPathComponent(event.id, isDirectory: true)
+            guard !Self.isSymbolicLink(at: eventDir) else { continue }
+            let sessionsDir = eventDir.appendingPathComponent("sessions", isDirectory: true)
+            guard !Self.isSymbolicLink(at: sessionsDir),
+                  let items = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else { continue }
             for item in items where item.lastPathComponent.hasPrefix(".staging-") {
-                try? fm.removeItem(at: item)
+                guard !Self.isSymbolicLink(at: item),
+                      !ActiveStagingRegistry.shared.isActive(item.standardizedFileURL.path) else {
+                    continue
+                }
+                if isCompleteOrphanStaging(at: item, event: event) {
+                    let quarantineName = ".quarantine-" + String(item.lastPathComponent.dropFirst(".staging-".count))
+                    let quarantineURL = sessionsDir.appendingPathComponent(quarantineName, isDirectory: true)
+                    if !fm.fileExists(atPath: quarantineURL.path) {
+                        try? fm.moveItem(at: item, to: quarantineURL)
+                    }
+                } else {
+                    try? fm.removeItem(at: item)
+                }
             }
         }
     }
 
-    /// Fast read-only listing of saved sessions for a specific event (or all events when `eventID == nil`).
-    public func listSessions(eventID: String? = nil, limit: Int = 200) -> [SessionSummary] {
+    private func isCompleteOrphanStaging(at dir: URL, event: EventRecord) -> Bool {
+        let fm = FileManager.default
+        let jsonFile = dir.appendingPathComponent("session.json")
+        guard !Self.isSymbolicLink(at: jsonFile),
+              let data = try? Data(contentsOf: jsonFile),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (raw["status"] as? String) == "completed" else {
+            return false
+        }
+        if let rawEventID = raw["event_id"] as? String, rawEventID != event.id {
+            return false
+        }
+        let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
+        return ["collage.jpg", "collage.png"].contains { name in
+            let url = outputsDir.appendingPathComponent(name)
+            return !Self.isSymbolicLink(at: url) && fm.fileExists(atPath: url.path)
+        }
+    }
+
+    /// Single source of truth for committed-session eligibility across Archive, Count, Export, and Watchlist (C4, H11, M1).
+    public func validateCommittedSession(at dir: URL, event: EventRecord) -> SessionSummary? {
+        let fm = FileManager.default
+        let dirName = dir.lastPathComponent
+        guard Self.isValidSinglePathComponent(dirName), !Self.isSymbolicLink(at: dir) else { return nil }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+
+        let jsonFile = dir.appendingPathComponent("session.json")
+        guard !Self.isSymbolicLink(at: jsonFile),
+              let data = try? Data(contentsOf: jsonFile),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        guard let status = raw["status"] as? String, status == "completed" else {
+            return nil
+        }
+        let sid: String
+        if let rawID = raw["id"] as? String {
+            guard rawID == dirName else { return nil }
+            sid = rawID
+        } else {
+            sid = dirName
+        }
+        if let rawEventID = raw["event_id"] as? String, !rawEventID.isEmpty, rawEventID != event.id {
+            return nil
+        }
+
+        let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
+        guard !Self.isSymbolicLink(at: outputsDir) else { return nil }
+        let previewCandidates = [
+            outputsDir.appendingPathComponent("collage_small.jpg"),
+            outputsDir.appendingPathComponent("collage.jpg"),
+            outputsDir.appendingPathComponent("collage.png"),
+        ]
+        let fullCandidates = [
+            outputsDir.appendingPathComponent("collage.jpg"),
+            outputsDir.appendingPathComponent("collage.png"),
+            outputsDir.appendingPathComponent("collage_small.jpg"),
+        ]
+        let preview = previewCandidates.first { !Self.isSymbolicLink(at: $0) && fm.fileExists(atPath: $0.path) }
+        let full = fullCandidates.first { !Self.isSymbolicLink(at: $0) && fm.fileExists(atPath: $0.path) }
+        guard full != nil else { return nil }
+
+        let created = (raw["created_at"] as? String) ?? ""
+        let captures = (raw["captures"] as? [Any])?.count ?? (raw["capture_count"] as? Int) ?? 0
+        let shareURL = (raw["share_url"] as? String) ?? ((raw["delivery"] as? [String: Any])?["url"] as? String)
+        let hasMotion: Bool
+        if let persisted = raw["has_motion_photo"] as? Bool {
+            hasMotion = persisted
+        } else {
+            hasMotion = full.map { MotionPhotoPacker.hasMotionPhotoHeader(at: $0) } ?? false
+        }
+        let gifCandidate = outputsDir.appendingPathComponent("animated.gif")
+        let gif = (!Self.isSymbolicLink(at: gifCandidate) && fm.fileExists(atPath: gifCandidate.path)) ? gifCandidate : nil
+        let liveStripCandidate = outputsDir.appendingPathComponent("live_strip.mp4")
+        let liveStrip = (!Self.isSymbolicLink(at: liveStripCandidate) && fm.fileExists(atPath: liveStripCandidate.path)) ? liveStripCandidate : nil
+        let liveReelCandidate = outputsDir.appendingPathComponent("live_reel.mp4")
+        let liveReel = (!Self.isSymbolicLink(at: liveReelCandidate) && fm.fileExists(atPath: liveReelCandidate.path)) ? liveReelCandidate : nil
+
+        return SessionSummary(
+            id: sid, eventID: event.id, eventName: event.name,
+            createdAt: created, status: status, captureCount: captures,
+            directory: dir, previewImageURL: preview, fullImageURL: full, hasMotionPhoto: hasMotion,
+            gifURL: gif, liveStripURL: liveStrip, liveReelURL: liveReel, shareURL: shareURL
+        )
+    }
+
+    public func scanSessions(eventID: String? = nil, limit: Int = 200) -> SessionScanReport {
         let fm = FileManager.default
         let events = listEvents()
         let filteredEvents = eventID == nil ? events : events.filter { $0.id == eventID }
         var summaries: [SessionSummary] = []
+        var unreadableCount = 0
 
         for event in filteredEvents {
-            let sessionsDir = paths.eventsDir
-                .appendingPathComponent(event.id, isDirectory: true)
-                .appendingPathComponent("sessions", isDirectory: true)
-            guard let dirs = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else {
+            let eventDir = paths.eventsDir.appendingPathComponent(event.id, isDirectory: true)
+            let sessionsDir = eventDir.appendingPathComponent("sessions", isDirectory: true)
+            guard !Self.isSymbolicLink(at: eventDir),
+                  !Self.isSymbolicLink(at: sessionsDir),
+                  let dirs = try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil) else {
                 continue
             }
             for dir in dirs {
-                let jsonFile = dir.appendingPathComponent("session.json")
-                guard let data = try? Data(contentsOf: jsonFile),
-                      let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                let sid = (raw["id"] as? String) ?? dir.lastPathComponent
-                let created = (raw["created_at"] as? String) ?? ""
-                let status = (raw["status"] as? String) ?? "completed"
-                let captures = (raw["captures"] as? [Any])?.count ?? (raw["capture_count"] as? Int) ?? 0
-                let shareURL = (raw["share_url"] as? String) ?? ((raw["delivery"] as? [String: Any])?["url"] as? String)
-
-                let outputsDir = dir.appendingPathComponent("outputs", isDirectory: true)
-                let previewCandidates = [
-                    outputsDir.appendingPathComponent("collage_small.jpg"),
-                    outputsDir.appendingPathComponent("collage.jpg"),
-                    outputsDir.appendingPathComponent("collage.png"),
-                ]
-                let fullCandidates = [
-                    outputsDir.appendingPathComponent("collage.jpg"),
-                    outputsDir.appendingPathComponent("collage.png"),
-                    outputsDir.appendingPathComponent("collage_small.jpg"),
-                ]
-                let preview = previewCandidates.first { fm.fileExists(atPath: $0.path) }
-                let full = fullCandidates.first { fm.fileExists(atPath: $0.path) }
-                let hasMotion: Bool
-                if let persisted = raw["has_motion_photo"] as? Bool {
-                    hasMotion = persisted
+                let name = dir.lastPathComponent
+                if name.hasPrefix(".") { continue }
+                if let valid = validateCommittedSession(at: dir, event: event) {
+                    summaries.append(valid)
                 } else {
-                    hasMotion = full.map { MotionPhotoPacker.hasMotionPhotoHeader(at: $0) } ?? false
+                    var isDir: ObjCBool = false
+                    if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
+                        unreadableCount += 1
+                    }
                 }
-                let gifCandidate = outputsDir.appendingPathComponent("animated.gif")
-                let gif = fm.fileExists(atPath: gifCandidate.path) ? gifCandidate : nil
-                let liveStripCandidate = outputsDir.appendingPathComponent("live_strip.mp4")
-                let liveStrip = fm.fileExists(atPath: liveStripCandidate.path) ? liveStripCandidate : nil
-                let liveReelCandidate = outputsDir.appendingPathComponent("live_reel.mp4")
-                let liveReel = fm.fileExists(atPath: liveReelCandidate.path) ? liveReelCandidate : nil
-
-                summaries.append(SessionSummary(
-                    id: sid, eventID: event.id, eventName: event.name,
-                    createdAt: created, status: status, captureCount: captures,
-                    directory: dir, previewImageURL: preview, fullImageURL: full, hasMotionPhoto: hasMotion,
-                    gifURL: gif, liveStripURL: liveStrip, liveReelURL: liveReel, shareURL: shareURL
-                ))
             }
         }
-        return Array(summaries.sorted { $0.createdAt > $1.createdAt }.prefix(limit))
+        let sorted = summaries.sorted { $0.createdAt > $1.createdAt }
+        let limited = limit >= sorted.count ? sorted : Array(sorted.prefix(max(0, limit)))
+        return SessionScanReport(sessions: limited, totalCommitted: sorted.count, unreadableCount: unreadableCount)
+    }
+
+    /// Fast read-only listing of committed sessions for a specific event (or all events when `eventID == nil`).
+    public func listSessions(eventID: String? = nil, limit: Int = 200) -> [SessionSummary] {
+        scanSessions(eventID: eventID, limit: limit).sessions
     }
 
     /// Saves a completed capture session atomically by staging all files + `session.json` into a hidden sibling
@@ -585,19 +728,29 @@ public struct EventAndSessionStore: Sendable {
             return Self.isValidSinglePathComponent(cleaned) ? cleaned : nil
         }
         let sid = sanitizedExisting ?? String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())
-        let sessionsRoot = paths.eventsDir
-            .appendingPathComponent(event.id, isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
+        let eventDir = paths.eventsDir.appendingPathComponent(event.id, isDirectory: true)
+        let sessionsRoot = eventDir.appendingPathComponent("sessions", isDirectory: true)
+        guard !Self.isSymbolicLink(at: paths.eventsDir),
+              !Self.isSymbolicLink(at: eventDir),
+              !Self.isSymbolicLink(at: sessionsRoot) else {
+            throw NSError(domain: "InfiBooth.SessionStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to save session through a symbolic link."])
+        }
         let sessionDir = sessionsRoot.appendingPathComponent(sid, isDirectory: true)
+        guard !Self.isSymbolicLink(at: sessionDir) else {
+            throw NSError(domain: "InfiBooth.SessionStore", code: 403, userInfo: [NSLocalizedDescriptionKey: "Refusing to overwrite a symlinked session directory."])
+        }
         let stagingDir = sessionsRoot.appendingPathComponent(".staging-\(sid)-\(UUID().uuidString.prefix(8).lowercased())", isDirectory: true)
         let originalsDir = stagingDir.appendingPathComponent("originals", isDirectory: true)
         let outputsDir = stagingDir.appendingPathComponent("outputs", isDirectory: true)
         let fm = FileManager.default
+        let stagingPathKey = stagingDir.standardizedFileURL.path
+        ActiveStagingRegistry.shared.register(stagingPathKey)
         try fm.createDirectory(at: originalsDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: outputsDir, withIntermediateDirectories: true)
 
         var committed = false
         defer {
+            ActiveStagingRegistry.shared.unregister(stagingPathKey)
             if !committed {
                 try? fm.removeItem(at: stagingDir)
             }
@@ -678,31 +831,41 @@ public struct EventAndSessionStore: Sendable {
         )
     }
 
-    /// Deletes a single session folder safely after verifying it is not a symlink and lives directly inside `eventsDir/<event>/sessions/`.
+    /// Deletes a single session folder safely after verifying exact event+session path match and no symlinks in the parent chain.
     public func deleteSession(_ session: SessionSummary) throws {
         let fm = FileManager.default
-        guard !Self.isSymbolicLink(at: session.directory) else {
+        guard Self.isValidSinglePathComponent(session.eventID),
+              Self.isValidSinglePathComponent(session.id),
+              !Self.isSymbolicLink(at: session.directory) else {
             throw NSError(
                 domain: "InfiBooth.SessionStore",
                 code: 403,
-                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a symlinked session directory."]
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete an invalid or symlinked session directory."]
             )
         }
-        let eventsRoot = paths.eventsDir.resolvingSymlinksInPath().standardizedFileURL.path
-        let parentDir = session.directory.deletingLastPathComponent()
-        let parentPath = parentDir.resolvingSymlinksInPath().standardizedFileURL.path
-        let prefix = eventsRoot.hasSuffix("/") ? eventsRoot : eventsRoot + "/"
-        guard parentPath.hasPrefix(prefix),
-              parentDir.lastPathComponent == "sessions",
-              Self.isValidSinglePathComponent(session.directory.lastPathComponent) else {
+        let eventDir = paths.eventsDir.appendingPathComponent(session.eventID, isDirectory: true)
+        let sessionsDir = eventDir.appendingPathComponent("sessions", isDirectory: true)
+        guard !Self.isSymbolicLink(at: paths.eventsDir),
+              !Self.isSymbolicLink(at: eventDir),
+              !Self.isSymbolicLink(at: sessionsDir) else {
             throw NSError(
                 domain: "InfiBooth.SessionStore",
                 code: 403,
-                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a path outside the sessions archive."]
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete through a symlinked archive directory."]
             )
         }
-        if fm.fileExists(atPath: session.directory.path) {
-            try fm.removeItem(at: session.directory)
+        let expectedDir = sessionsDir.appendingPathComponent(session.id, isDirectory: true)
+        let expectedPath = expectedDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let actualPath = session.directory.resolvingSymlinksInPath().standardizedFileURL.path
+        guard actualPath == expectedPath else {
+            throw NSError(
+                domain: "InfiBooth.SessionStore",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to delete a session directory that does not match its event and session ID."]
+            )
+        }
+        if fm.fileExists(atPath: expectedDir.path) {
+            try fm.removeItem(at: expectedDir)
         }
     }
 

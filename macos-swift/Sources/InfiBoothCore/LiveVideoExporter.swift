@@ -563,12 +563,19 @@ public enum LiveVideoExporter {
                 let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
                 let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
                 var wroteCount = 0
+                // H14: Enforce an overall wall-clock deadline across both frame encoding and writer finalization.
+                let overallDeadline = Date().addingTimeInterval(25.0)
 
                 for idx in 0..<frameCount {
+                    if Date() >= overallDeadline {
+                        writer.cancelWriting()
+                        continuation.resume(returning: false)
+                        return
+                    }
                     autoreleasepool {
                         guard let cg = frameProvider(idx) else { return }
                         var waitAttempts = 0
-                        while !input.isReadyForMoreMediaData && writer.status == .writing && waitAttempts < 400 {
+                        while !input.isReadyForMoreMediaData && writer.status == .writing && waitAttempts < 400 && Date() < overallDeadline {
                             Thread.sleep(forTimeInterval: 0.005)
                             waitAttempts += 1
                         }
@@ -605,7 +612,8 @@ public enum LiveVideoExporter {
                 input.markAsFinished()
                 let sem = DispatchSemaphore(value: 0)
                 writer.finishWriting { sem.signal() }
-                let finishedInTime = sem.wait(timeout: .now() + 25.0) == .success
+                let remaining = max(1.0, overallDeadline.timeIntervalSinceNow)
+                let finishedInTime = sem.wait(timeout: .now() + remaining) == .success
                 if !finishedInTime {
                     writer.cancelWriting()
                     continuation.resume(returning: false)
@@ -709,21 +717,21 @@ public enum MotionPhotoPacker {
         return out
     }
 
-    /// Bounded header-only probe (up to 512 KiB) walking JPEG segments so large EXIF/ICC metadata never hides XMP.
+    /// Bounded header-only probe walking JPEG metadata segments up to SOS (capped at 4 MiB) so oversized APP1/EXIF chains never hide XMP (M13).
     public static func hasMotionPhotoHeader(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 524_288), !header.isEmpty else { return false }
-        return embeddedMP4Length(inHeader: header) != nil
+        guard let header = try? handle.read(upToCount: 4 * 1024 * 1024), !header.isEmpty else { return false }
+        return embeddedMP4Length(inJPEG: header) != nil
     }
 
     public static func hasMotionPhotoHeader(in data: Data) -> Bool {
-        embeddedMP4Length(inHeader: data.prefix(524_288)) != nil
+        embeddedMP4Length(inJPEG: data.prefix(4 * 1024 * 1024)) != nil
     }
 
     /// Extracts the appended MP4 video bytes from a Motion Photo `.jpg` in memory.
     public static func extractEmbeddedMP4(from data: Data) -> Data? {
-        guard let mp4Len = embeddedMP4Length(inHeader: data.prefix(524_288)),
+        guard let mp4Len = embeddedMP4Length(inJPEG: data.prefix(4 * 1024 * 1024)),
               mp4Len >= 16,
               mp4Len < data.count else {
             return nil
@@ -752,12 +760,52 @@ public enum MotionPhotoPacker {
         }
     }
 
-    private static func embeddedMP4Length(inHeader header: Data) -> Int? {
-        let text = String(decoding: header, as: UTF8.self)
+    /// Walks JPEG APP1 XMP segments up to SOS (FF DA) so XMP is located reliably even after >512 KiB of leading APP1 segments (M13).
+    private static func embeddedMP4Length(inJPEG data: Data) -> Int? {
+        let base = data.startIndex
+        let end = data.endIndex
+        guard end - base >= 4, data[base] == 0xFF, data[base + 1] == 0xD8 else {
+            return nil
+        }
+        var i = base + 2
+        var segmentsVisited = 0
+        while i < end && segmentsVisited < 512 {
+            guard data[i] == 0xFF else { break }
+            var j = i + 1
+            while j < end && data[j] == 0xFF { j += 1 }
+            guard j < end else { break }
+            let marker = data[j]
+            if marker == 0xDA || marker == 0xD9 { break }
+            if marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+                i = j + 1
+                continue
+            }
+            guard j + 2 < end else { break }
+            let segLen = (Int(data[j + 1]) << 8) | Int(data[j + 2])
+            let segEnd = j + 1 + segLen
+            guard segLen >= 2, segEnd <= end else { break }
+            segmentsVisited += 1
+
+            if marker == 0xE1 {
+                let payloadStart = j + 3
+                if segEnd - payloadStart >= xmpPrefix.count,
+                   data[payloadStart..<(payloadStart + xmpPrefix.count)] == xmpPrefix {
+                    let xmlSlice = data[(payloadStart + xmpPrefix.count)..<segEnd]
+                    if let len = parseMotionLengthFromXMP(xmlSlice) {
+                        return len
+                    }
+                }
+            }
+            i = segEnd
+        }
+        return nil
+    }
+
+    private static func parseMotionLengthFromXMP(_ xmlData: Data.SubSequence) -> Int? {
+        let text = String(decoding: xmlData, as: UTF8.self)
         guard text.contains("MotionPhoto=\"1\"") || text.contains("MicroVideo=\"1\"") else {
             return nil
         }
-        // Prefer Motion Photo 1.0 Item:Length near Item:Semantic="MotionPhoto"
         if let semanticRange = text.range(of: "Item:Semantic=\"MotionPhoto\"") {
             let tail = text[semanticRange.upperBound...]
             if let len = parseXMLIntAttribute("Item:Length", in: tail) {
@@ -777,15 +825,32 @@ public enum MotionPhotoPacker {
         return Int(rest[..<end])
     }
 
+    private static let exifPrefix = Data("Exif\0\0".utf8)
+
+    /// Keeps only leading JFIF APP0 and primary Exif APP1 (within 64 KiB) ahead of XMP so Google Photos and fast header probes always find XMP near the start (M13).
     private static func preferredXMPInsertionOffset(in jpeg: Data) -> Int {
         var i = 2
+        var keptExif = false
         while i + 4 <= jpeg.count, jpeg[i] == 0xFF {
             let marker = jpeg[i + 1]
-            // Keep leading APP0 (JFIF) and APP1 (EXIF) right at the start of the file.
-            guard marker == 0xE0 || marker == 0xE1 else { break }
             let segLen = (Int(jpeg[i + 2]) << 8) | Int(jpeg[i + 3])
             guard segLen >= 2, i + 2 + segLen <= jpeg.count else { break }
-            i += 2 + segLen
+            let nextOffset = i + 2 + segLen
+            guard nextOffset <= 65_536 else { break }
+            if marker == 0xE0 {
+                i = nextOffset
+                continue
+            }
+            if marker == 0xE1 && !keptExif {
+                let payloadStart = i + 4
+                if nextOffset - payloadStart >= exifPrefix.count,
+                   jpeg[payloadStart..<(payloadStart + exifPrefix.count)] == exifPrefix {
+                    keptExif = true
+                    i = nextOffset
+                    continue
+                }
+            }
+            break
         }
         return i
     }

@@ -70,32 +70,78 @@ public enum FrameCutoutDetector {
             return ImageAnalysisResult(pixelWidth: fullW, pixelHeight: fullH, hasTransparency: false, cutouts: [])
         }
 
-        let maxDim = max(fullW, fullH)
-        let step = max(1, Int(ceil(Double(maxDim) / 960.0)))
-        let sw = max(1, fullW / step)
-        let sh = max(1, fullH / step)
-
-        var alphaBytes = [UInt8](repeating: 255, count: sw * sh)
-        let drawn: Bool = alphaBytes.withUnsafeMutableBytes { rawBuf in
-            guard let ptr = rawBuf.baseAddress,
-                  let ctx = CGContext(
+        // M9: Scan full 1:1 alpha resolution up to 9 MP (covers 2x6, 4x6, IG Story, and 6x8 300 DPI frames)
+        // so 1-pixel opaque separators on any row or column are never skipped; use max-alpha block pooling above 9 MP.
+        let totalSourcePixels = Int64(fullW) * Int64(fullH)
+        let sw: Int
+        let sh: Int
+        var alphaBytes: [UInt8]
+        if totalSourcePixels <= 9_000_000 {
+            sw = fullW
+            sh = fullH
+            alphaBytes = [UInt8](repeating: 255, count: sw * sh)
+            let drawn: Bool = alphaBytes.withUnsafeMutableBytes { rawBuf in
+                guard let ptr = rawBuf.baseAddress,
+                      let ctx = CGContext(
+                        data: ptr,
+                        width: sw,
+                        height: sh,
+                        bitsPerComponent: 8,
+                        bytesPerRow: sw,
+                        space: CGColorSpaceCreateDeviceGray(),
+                        bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+                      ) else {
+                    return false
+                }
+                ctx.interpolationQuality = .none
+                ctx.clear(CGRect(x: 0, y: 0, width: sw, height: sh))
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+                return true
+            }
+            guard drawn else {
+                return ImageAnalysisResult(pixelWidth: fullW, pixelHeight: fullH, hasTransparency: false, cutouts: [])
+            }
+        } else {
+            let maxDim = max(fullW, fullH)
+            let step = max(2, Int(ceil(Double(maxDim) / 2400.0)))
+            let fullAlpha = [UInt8](unsafeUninitializedCapacity: fullW * fullH) { buf, initCount in
+                buf.initialize(repeating: 255)
+                if let ptr = buf.baseAddress,
+                   let ctx = CGContext(
                     data: ptr,
-                    width: sw,
-                    height: sh,
+                    width: fullW,
+                    height: fullH,
                     bitsPerComponent: 8,
-                    bytesPerRow: sw,
+                    bytesPerRow: fullW,
                     space: CGColorSpaceCreateDeviceGray(),
                     bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
-                  ) else {
-                return false
+                   ) {
+                    ctx.interpolationQuality = .none
+                    ctx.clear(CGRect(x: 0, y: 0, width: fullW, height: fullH))
+                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: fullW, height: fullH))
+                }
+                initCount = fullW * fullH
             }
-            ctx.interpolationQuality = .none
-            ctx.clear(CGRect(x: 0, y: 0, width: sw, height: sh))
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sw, height: sh))
-            return true
-        }
-        guard drawn else {
-            return ImageAnalysisResult(pixelWidth: fullW, pixelHeight: fullH, hasTransparency: false, cutouts: [])
+            sw = max(1, (fullW + step - 1) / step)
+            sh = max(1, (fullH + step - 1) / step)
+            alphaBytes = [UInt8](repeating: 0, count: sw * sh)
+            for by in 0..<sh {
+                let y0 = by * step
+                let y1 = min(fullH, y0 + step)
+                for bx in 0..<sw {
+                    let x0 = bx * step
+                    let x1 = min(fullW, x0 + step)
+                    var maxA: UInt8 = 0
+                    for sy in y0..<y1 {
+                        let row = sy * fullW
+                        for sx in x0..<x1 {
+                            let a = fullAlpha[row + sx]
+                            if a > maxA { maxA = a }
+                        }
+                    }
+                    alphaBytes[by * sw + bx] = maxA
+                }
+            }
         }
 
         var hasAnyTransparent = false

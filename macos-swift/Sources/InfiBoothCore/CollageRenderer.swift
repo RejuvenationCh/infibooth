@@ -165,7 +165,8 @@ public enum CollageRenderer {
 
             switch layer.type {
             case .photo:
-                let idx = layer.source ?? 0
+                let rawSource = max(0, layer.source ?? 0)
+                let idx = document.captureIndex(forPhotoSource: rawSource) ?? rawSource
                 if idx >= 0, idx < photoCGImages.count, let cg = photoCGImages[idx] {
                     drawImageCover(cg, in: rect, crop: layer.crop ?? LayoutCrop(), ctx: ctx)
                 } else {
@@ -237,9 +238,34 @@ public enum CollageRenderer {
         return cache
     }()
 
+    private static let uriDigestLock = NSLock()
+    private nonisolated(unsafe) static var uriDigestMemo: [String: String] = [:]
+
+    /// Caches the SHA-256 digest per exact data URI string so warm canvas draws do not re-hash megabytes of base64 (M8).
     private static func fastCacheKey(for uri: String) -> String {
+        uriDigestLock.lock()
+        if let existing = uriDigestMemo[uri] {
+            uriDigestLock.unlock()
+            return existing
+        }
+        uriDigestLock.unlock()
+
         let digest = SHA256.hash(data: Data(uri.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+
+        uriDigestLock.lock()
+        if uriDigestMemo.count >= 64 {
+            uriDigestMemo.removeAll(keepingCapacity: true)
+        }
+        uriDigestMemo[uri] = hex
+        uriDigestLock.unlock()
+        return hex
+    }
+
+    /// Pure in-memory lookup for warm overlay renders without blocking the main thread on base64 decode (M8).
+    public static func cachedDataURICGImage(_ uri: String) -> CGImage? {
+        let cacheKey = fastCacheKey(for: uri) as NSString
+        return decodedCGImageCache.object(forKey: cacheKey)
     }
 
     internal static func cacheKeyForTesting(_ uri: String) -> String {

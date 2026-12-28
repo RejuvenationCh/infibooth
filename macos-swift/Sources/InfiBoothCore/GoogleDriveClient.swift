@@ -6,6 +6,11 @@ import Foundation
 public struct GoogleDriveUploadResult: Equatable, Sendable {
     public let fileID: String
     public let shareURL: String
+
+    public init(fileID: String, shareURL: String) {
+        self.fileID = fileID
+        self.shareURL = shareURL
+    }
 }
 
 public struct DriveFolderItem: Identifiable, Equatable, Sendable {
@@ -16,6 +21,29 @@ public struct DriveFolderItem: Identifiable, Equatable, Sendable {
         self.id = id
         self.name = name
     }
+}
+
+public struct DriveFolderListResult: Equatable, Sendable {
+    public let items: [DriveFolderItem]
+    public let isTruncated: Bool
+
+    public init(items: [DriveFolderItem], isTruncated: Bool = false) {
+        self.items = items
+        self.isTruncated = isTruncated
+    }
+}
+
+public enum DriveEventFolderResult: Equatable, Sendable {
+    case created(DriveFolderItem)
+    case existingNeedsConfirmation(DriveFolderItem)
+}
+
+public protocol DriveTransport: Sendable {
+    func listFoldersPage(parentID: String, accountID: String?) async throws -> DriveFolderListResult
+    func ensureSubfolder(named name: String, inParentID parentID: String, accountID: String?) async throws -> DriveFolderItem
+    func createFolder(named name: String, inParentID parentID: String, accountID: String?) async throws -> DriveFolderItem
+    func uploadFileData(data: Data, filename: String, folderID: String?, accountID: String?) async throws -> GoogleDriveUploadResult
+    func grantPublicReadPermission(fileID: String, accountID: String?) async throws
 }
 
 public struct DriveOAuthClientConfig: Codable, Equatable, Sendable {
@@ -80,7 +108,7 @@ public struct DriveAccount: Codable, Equatable, Identifiable, Sendable {
 
 /// Native per-app multi-account Google Drive v3 client with loopback OAuth 2.0 PKCE sign-in,
 /// automatic token refresh, folder browsing, subfolder creation, and multipart uploads.
-public struct GoogleDriveClient: Sendable {
+public struct GoogleDriveClient: DriveTransport, Sendable {
     public let paths: AppPaths
     public let tokensURL: URL
     public let accountsURL: URL
@@ -183,13 +211,15 @@ public struct GoogleDriveClient: Sendable {
     }
 
     /// Updates a refreshed token only if that account is still present (prevents resurrecting a signed-out account).
-    private func updateExistingAccount(_ account: DriveAccount) {
+    @discardableResult
+    private func updateExistingAccount(_ account: DriveAccount) -> Bool {
         Self.accountsLock.lock()
         defer { Self.accountsLock.unlock() }
         var all = loadAccountsUnlocked()
-        guard let idx = all.firstIndex(where: { $0.id == account.id }) else { return }
+        guard let idx = all.firstIndex(where: { $0.id == account.id }) else { return false }
         all[idx] = account
         try? saveAccountsUnlocked(all)
+        return true
     }
 
     public func removeAccount(id: String) throws -> [DriveAccount] {
@@ -378,19 +408,27 @@ public struct GoogleDriveClient: Sendable {
         var updated = account
         updated.accessToken = newToken
         updated.expiresAt = Date().addingTimeInterval(expiresIn)
-        updateExistingAccount(updated)
+        // H8: If the operator signed this account out while refresh was in flight, refuse both persistence and use.
+        guard updateExistingAccount(updated) else {
+            throw NSError(
+                domain: "InfiBooth.Drive",
+                code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "Google Drive account \(account.email) was signed out during token refresh."]
+            )
+        }
         return updated
     }
 
     // MARK: - Drive Folder Browser & Subfolder Creation
-    public func listFolders(parentID: String = "root", accountID: String? = nil) async throws -> [DriveFolderItem] {
+    public func listFoldersPage(parentID: String = "root", accountID: String? = nil) async throws -> DriveFolderListResult {
         let token = try await validAccessToken(for: accountID)
         let safeParent = parentID.isEmpty ? "root" : parentID
         let q = "'\(safeParent)' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         var allItems: [DriveFolderItem] = []
         var nextPageToken: String? = nil
+        var isTruncated = false
 
-        for _ in 0..<20 {
+        for page in 0..<20 {
             var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
             var queryItems = [
                 URLQueryItem(name: "q", value: q),
@@ -420,11 +458,23 @@ public struct GoogleDriveClient: Sendable {
             let next = json["nextPageToken"] as? String
             if let next, !next.isEmpty {
                 nextPageToken = next
+                if page == 19 {
+                    isTruncated = true
+                }
             } else {
                 break
             }
         }
-        return allItems
+        return DriveFolderListResult(items: allItems, isTruncated: isTruncated)
+    }
+
+    public func listFolders(parentID: String = "root", accountID: String? = nil) async throws -> [DriveFolderItem] {
+        try await listFoldersPage(parentID: parentID, accountID: accountID).items
+    }
+
+    public func grantPublicReadPermission(fileID: String, accountID: String? = nil) async throws {
+        let accessToken = try await validAccessToken(for: accountID)
+        try await grantPublicReadPermission(fileID: fileID, accessToken: accessToken)
     }
 
     private func grantPublicReadPermission(fileID: String, accessToken: String) async throws {
@@ -444,11 +494,7 @@ public struct GoogleDriveClient: Sendable {
         }
     }
 
-    public func ensureSubfolder(named name: String, inParentID parentID: String, accountID: String? = nil) async throws -> DriveFolderItem {
-        let existing = try await listFolders(parentID: parentID.isEmpty ? "root" : parentID, accountID: accountID)
-        if let found = existing.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            return found
-        }
+    public func createFolder(named name: String, inParentID parentID: String, accountID: String? = nil) async throws -> DriveFolderItem {
         let token = try await validAccessToken(for: accountID)
         var req = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name")!)
         req.httpMethod = "POST"
@@ -472,6 +518,14 @@ public struct GoogleDriveClient: Sendable {
         return DriveFolderItem(id: id, name: (json["name"] as? String) ?? name)
     }
 
+    public func ensureSubfolder(named name: String, inParentID parentID: String, accountID: String? = nil) async throws -> DriveFolderItem {
+        let existing = try await listFolders(parentID: parentID.isEmpty ? "root" : parentID, accountID: accountID)
+        if let found = existing.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            return found
+        }
+        return try await createFolder(named: name, inParentID: parentID, accountID: accountID)
+    }
+
     /// Creates (or reuses) `InfiBooth / <Event Name>` inside the user's Drive and shares it publicly for Guest QR scanning.
     public func createEventFolder(eventName: String, makePublic: Bool = true, accountID: String? = nil) async throws -> DriveFolderItem {
         let root = try await ensureSubfolder(named: "InfiBooth", inParentID: "root", accountID: accountID)
@@ -484,11 +538,11 @@ public struct GoogleDriveClient: Sendable {
     }
 
     // MARK: - Multipart Upload
-    public func uploadJPEG(
+    /// Uploads file bytes only without granting public read permissions (allows caller to persist fileID before granting access).
+    public func uploadFileData(
         data: Data,
         filename: String,
         folderID: String? = nil,
-        makePublic: Bool = true,
         accountID: String? = nil
     ) async throws -> GoogleDriveUploadResult {
         let accessToken = try await validAccessToken(for: accountID)
@@ -530,13 +584,22 @@ public struct GoogleDriveClient: Sendable {
             throw NSError(domain: "InfiBooth.Drive", code: code,
                           userInfo: [NSLocalizedDescriptionKey: "Google Drive upload failed (HTTP \(code))."])
         }
-
-        if makePublic {
-            try await grantPublicReadPermission(fileID: fileID, accessToken: accessToken)
-        }
-
         let shareURL = (respJSON["webViewLink"] as? String) ?? "https://drive.google.com/file/d/\(fileID)/view"
         return GoogleDriveUploadResult(fileID: fileID, shareURL: shareURL)
+    }
+
+    public func uploadJPEG(
+        data: Data,
+        filename: String,
+        folderID: String? = nil,
+        makePublic: Bool = true,
+        accountID: String? = nil
+    ) async throws -> GoogleDriveUploadResult {
+        let uploaded = try await uploadFileData(data: data, filename: filename, folderID: folderID, accountID: accountID)
+        if makePublic {
+            try await grantPublicReadPermission(fileID: uploaded.fileID, accountID: accountID)
+        }
+        return uploaded
     }
 
     // MARK: - POSIX Loopback HTTP Helper for Desktop OAuth
@@ -587,14 +650,17 @@ public struct GoogleDriveClient: Sendable {
         }
         defer { Darwin.close(clientFD) }
 
-        // M14: Bound socket read timeout and accumulate split segments up to 16 KiB.
-        var rcvTimeout = timeval(tv_sec: 5, tv_usec: 0)
-        setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, socklen_t(MemoryLayout<timeval>.size))
-
+        // M14: Enforce an overall 5-second wall-clock deadline across all reads so slow-drip sockets cannot stall forever.
+        let readDeadline = Date().addingTimeInterval(5.0)
         var accumulated = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         let headerEnd = Data("\r\n\r\n".utf8)
         while accumulated.count < 16_384 {
+            let remainingMs = Int32(max(0, readDeadline.timeIntervalSinceNow * 1000))
+            if remainingMs <= 0 { break }
+            var cpfd = pollfd(fd: clientFD, events: Int16(POLLIN), revents: 0)
+            let pollRes = Darwin.poll(&cpfd, 1, remainingMs)
+            if pollRes <= 0 { break }
             let n = Darwin.read(clientFD, &chunk, min(chunk.count, 16_384 - accumulated.count))
             if n <= 0 { break }
             accumulated.append(chunk, count: n)

@@ -31,9 +31,66 @@ struct CameraWorkspaceView: View {
                         .foregroundStyle(.white)
                     } description: {
                         Text(state.camera.status.message)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.white.opacity(0.75))
+                    } actions: {
+                        HStack(spacing: 10) {
+                            Button {
+                                state.retryCameraConnection()
+                            } label: {
+                                Label("Retry Connection", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .studioButton(p, variant: .primary, compact: false)
+
+                            if state.cameraBackend != .webcam {
+                                Button("Use Webcam / Capture Card") {
+                                    state.setCameraBackend(.webcam)
+                                }
+                                .studioButton(p, variant: .secondary, compact: false)
+                            }
+                        }
                     }
-                    .frame(maxWidth: 440)
+                    .frame(maxWidth: 460)
+                }
+
+                // UX-13: Surface Test Shot and Return to Capture right beside connected camera status.
+                if state.camera.status.available && state.dryRunPreviewImage == nil && !state.isRunningDryRun && state.dryRunMetadataText.isEmpty {
+                    VStack {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(studioHex: p.success))
+                                    .frame(width: 7, height: 7)
+                                Text(state.camera.status.model.isEmpty ? "Camera Ready" : state.camera.status.model)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .adaptiveGlassCapsule(
+                                interactive: false,
+                                clearOverMedia: true,
+                                fallbackColor: Color(red: 0.08, green: 0.08, blue: 0.09)
+                            )
+                            Spacer()
+                            Button {
+                                state.runCameraDryRunTestShot()
+                            } label: {
+                                Label("Test Shot", systemImage: "camera.shutter.button")
+                            }
+                            .studioButton(p, variant: .primary, compact: true)
+                            .disabled(state.isCapturingSequence || state.isRunningDryRun)
+
+                            Button {
+                                state.openWorkspaceTab(.capture)
+                            } label: {
+                                Label("Return to Capture", systemImage: "camera.viewfinder")
+                            }
+                            .studioButton(p, variant: .secondary, compact: true)
+                        }
+                        .padding(14)
+                        Spacer()
+                    }
                 }
 
                 if state.dryRunPreviewImage != nil || state.isRunningDryRun || !state.dryRunMetadataText.isEmpty {
@@ -195,6 +252,7 @@ struct CameraWorkspaceView: View {
                             LiveFilterSwatchGrid(
                                 selected: state.camera.activeFilter,
                                 sourceCG: state.camera.currentUnfilteredPreviewCGImage(),
+                                sourceRevision: state.camera.previewFrameRevision,
                                 beautyEnabled: state.camera.activeBeautyEnabled,
                                 beautyStrength: state.activeBeautyStrength,
                                 filterStrength: state.activeFilterStrength,

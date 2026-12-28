@@ -52,18 +52,25 @@ struct EventLauncherView: View {
 
                 if filteredEvents.isEmpty {
                     ContentUnavailableView {
-                        Label(searchText.isEmpty ? "No Events Yet" : "No Matching Events", systemImage: "photo.stack")
+                        Label(searchText.isEmpty ? "No Events Yet" : "No Matching Events", systemImage: searchText.isEmpty ? "photo.stack" : "magnifyingglass")
                     } description: {
                         Text(searchText.isEmpty
                              ? "Create an event to organize its frames, guest branding, and photo sessions."
                              : "No events match \"\(searchText)\".")
                     } actions: {
-                        Button {
-                            showCreateSheet = true
-                        } label: {
-                            Label("New Event", systemImage: "plus")
+                        if searchText.isEmpty {
+                            Button {
+                                showCreateSheet = true
+                            } label: {
+                                Label("New Event", systemImage: "plus")
+                            }
+                            .studioButton(p, variant: .primary, compact: false)
+                        } else {
+                            Button("Clear Search") {
+                                searchText = ""
+                            }
+                            .studioButton(p, variant: .secondary, compact: false)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(studioHex: p.bgCanvas))
@@ -133,10 +140,11 @@ struct EventLauncherView: View {
             }
         } message: {
             if let ev = pendingDeleteEvent {
-                let stats = state.eventStats[ev.id]
-                let sessions = stats?.sessions ?? 0
-                let frames = stats?.frames ?? 0
-                Text("Moves \"\(ev.name)\" to macOS Trash, including \(sessions) saved session\(sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(frames) event frame\(frames == 1 ? "" : "s").")
+                if let stats = state.eventStats[ev.id] {
+                    Text("Moves \"\(ev.name)\" to macOS Trash, including \(stats.sessions) saved session\(stats.sessions == 1 ? "" : "s") (originals, collages, GIFs, Motion Photos) and \(stats.frames) event frame\(stats.frames == 1 ? "" : "s"). If Trash is unavailable, nothing is deleted.")
+                } else {
+                    Text("Moves \"\(ev.name)\" to macOS Trash, including all saved sessions (count still loading), originals, collages, GIFs, Motion Photos, and event frames. If Trash is unavailable, nothing is deleted.")
+                }
             }
         }
     }
@@ -185,68 +193,70 @@ struct EventLauncherView: View {
         let frameCount = stats.frames
         let sessionCount = stats.sessions
 
-        return VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(studioHex: p.bgPanel))
-
-                if let thumb = eventPreviews[ev.id] {
-                    Image(nsImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .padding(12)
-                        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 8, y: 4)
-                } else {
-                    VStack(spacing: 6) {
-                        Image(systemName: "rectangle.portrait.on.rectangle.portrait")
-                            .font(.title2)
-                            .foregroundStyle(.tertiary)
-                        Text(frameCount > 0 ? "Loading preview…" : "No frame yet")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-            .frame(height: previewHeight)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isSelected ? 2 : 1)
-            )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(ev.name)
-                    .font(.callout.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Text("\(frameCount) \(frameCount == 1 ? "frame" : "frames") · \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 2)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
+        return Button {
             // Instant 0ms single-click selection; second click within 0.35s opens event without delaying single-clicks.
             let now = Date()
             if let last = lastTapInfo, last.id == ev.id, now.timeIntervalSince(last.at) <= 0.35 {
                 lastTapInfo = nil
-                state.enterEvent(ev, openTab: .capture)
+                state.requestSelectEvent(id: ev.id, openTab: .capture)
             } else {
                 lastTapInfo = (ev.id, now)
-                state.selectedEventID = ev.id
+                state.requestSelectEvent(id: ev.id)
             }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(studioHex: p.bgPanel))
+
+                    if let thumb = eventPreviews[ev.id] {
+                        Image(nsImage: thumb)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .padding(12)
+                            .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 8, y: 4)
+                    } else {
+                        VStack(spacing: 6) {
+                            Image(systemName: "rectangle.portrait.on.rectangle.portrait")
+                                .font(.title2)
+                                .foregroundStyle(.tertiary)
+                            Text(frameCount > 0 ? "Loading preview…" : "No frame yet")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .frame(height: previewHeight)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(isSelected ? Color(studioHex: p.accent) : Color(studioHex: p.border), lineWidth: isSelected ? 2 : 1)
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ev.name)
+                        .font(.callout.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text("\(frameCount) \(frameCount == 1 ? "frame" : "frames") · \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 2)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .contextMenu {
-            Button("Open Booth") { state.enterEvent(ev, openTab: .capture) }
-            Button("Edit Frames") { state.enterEvent(ev, openTab: .frames) }
-            Button("Modify Event") { state.enterEvent(ev, openTab: .events) }
+            Button("Open Booth") { state.requestSelectEvent(id: ev.id, openTab: .capture) }
+            Button("Edit Frames") { state.requestSelectEvent(id: ev.id, openTab: .frames) }
+            Button("Modify Event") { state.requestSelectEvent(id: ev.id, openTab: .events) }
             Divider()
             Button("Duplicate Event") {
                 if let copy = try? state.store.duplicateEvent(ev) {
                     state.reloadLibraryAsync()
-                    state.selectedEventID = copy.id
+                    state.requestSelectEvent(id: copy.id)
                 }
             }
             Button("Delete Event", role: .destructive) {
@@ -254,6 +264,7 @@ struct EventLauncherView: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func inspectorPane(_ p: StudioPalette) -> some View {
@@ -390,38 +401,36 @@ struct EventLauncherView: View {
     }
 }
 
-private struct CreateEventSheet: View {
+struct CreateEventSheet: View {
     @Environment(StudioAppState.self) private var state
     @Environment(\.dismiss) private var dismiss
 
-    enum StarterPreset: String, CaseIterable, Identifiable {
-        case strip2x6 = "2×6 Photo Strip (600×1800)"
-        case portrait4x6 = "4×6 Portrait (1200×1800)"
-        case landscape4x6 = "4×6 Landscape (1800×1200)"
-        case blank = "Start Empty (Import Later)"
-        var id: String { rawValue }
-    }
-
     @State private var name: String = ""
     @State private var guestTitle: String = ""
+    @State private var subtitle: String = ""
     @State private var accentColor: Color = Color(studioHex: "#D9462F")
     @State private var countdown: Int = 5
-    @State private var starterPreset: StarterPreset = .strip2x6
+    @State private var starterPreset: EventStarterPreset = .strip2x6ThreeShot
     @State private var openDestination: StudioTab = .frames
+    @State private var isCreating: Bool = false
 
     var body: some View {
+        let p = state.palette
+        let shots = starterPreset.shotCount
+        let estSeconds = shots > 0 ? EventSettings(countdown: countdown).estimatedSessionDurationSeconds(shotCount: shots) : 0
         NavigationStack {
             Form {
                 Section("Event Info") {
                     TextField("Event Name", text: $name)
                     TextField("Guest Display Title", text: $guestTitle)
+                    TextField("Guest Prompt / Subtitle", text: $subtitle)
                     ColorPicker("Event Accent Color", selection: $accentColor, supportsOpacity: false)
                     Stepper("Countdown Timer: \(countdown) sec", value: $countdown, in: 1...15)
                 }
 
-                Section("Starting Frame for This Event") {
+                Section("Starting Frame & Readiness") {
                     Picker("Starter Frame", selection: $starterPreset) {
-                        ForEach(StarterPreset.allCases) { preset in
+                        ForEach(EventStarterPreset.allCases) { preset in
                             Text(preset.rawValue).tag(preset)
                         }
                     }
@@ -430,6 +439,29 @@ private struct CreateEventSheet: View {
                         Text("Capture Booth").tag(StudioTab.capture)
                         Text("Event Settings").tag(StudioTab.events)
                     }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Booth Readiness Preview")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(shots > 0
+                             ? "\(shots) \(shots == 1 ? "shot" : "shots") · \(countdown)s countdown (~\(estSeconds)s per guest)"
+                             : "Empty event · add or import a frame before capturing")
+                            .font(.caption2.monospacedDigit())
+                        Text(shots >= 2
+                             ? "Animated GIF: ready (\(shots) shots)"
+                             : "Animated GIF: requires 2+ photo shots")
+                            .font(.caption2)
+                            .foregroundStyle(shots >= 2 ? Color(studioHex: p.success) : Color(studioHex: p.warning))
+                        Text(state.isDriveConfigured
+                             ? "Guest QR & Drive: account ready (assign a Drive folder in Sharing)"
+                             : "Guest QR & Drive: local-only mode until Google Drive is signed in")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
             }
             .formStyle(.grouped)
@@ -437,43 +469,30 @@ private struct CreateEventSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isCreating)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create Event") {
-                        let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let eventName = finalName.isEmpty ? "New Event \(state.events.count + 1)" : finalName
+                    Button(isCreating ? "Creating…" : "Create Event") {
+                        isCreating = true
                         let hex = accentColor.toStudioHex() ?? state.palette.accent
-                        let ev = EventRecord(
-                            name: eventName,
-                            settings: EventSettings(countdown: countdown),
-                            branding: EventBranding(
-                                title: guestTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? eventName : guestTitle,
-                                subtitle: "",
-                                accentColor: hex
+                        Task {
+                            let created = await state.createEventWithStarter(
+                                name: name,
+                                guestTitle: guestTitle,
+                                subtitle: subtitle,
+                                accentHex: hex,
+                                countdown: countdown,
+                                starterPreset: starterPreset,
+                                openTab: openDestination
                             )
-                        )
-                        do {
-                            try state.store.saveEvent(ev)
-                        } catch {
-                            state.reportError("Could not create event \"\(eventName)\": \(error.localizedDescription)")
-                            return
+                            isCreating = false
+                            if created != nil {
+                                dismiss()
+                            }
                         }
-                        state.events.insert(ev, at: 0)
-                        state.enterEvent(ev, openTab: openDestination)
-
-                        switch starterPreset {
-                        case .strip2x6:
-                            _ = state.createNewTemplate(name: "\(eventName) 2x6 Strip", width: 600, height: 1800)
-                        case .portrait4x6:
-                            _ = state.createNewTemplate(name: "\(eventName) 4x6 Portrait", width: 1200, height: 1800)
-                        case .landscape4x6:
-                            _ = state.createNewTemplate(name: "\(eventName) 4x6 Landscape", width: 1800, height: 1200)
-                        case .blank:
-                            break
-                        }
-                        dismiss()
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(isCreating)
                 }
             }
         }

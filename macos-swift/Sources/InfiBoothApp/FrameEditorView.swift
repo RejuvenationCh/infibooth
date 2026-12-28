@@ -22,6 +22,9 @@ struct FrameEditorView: View {
     @State var showRightInspector: Bool = true
     @State var showCustomFrameSheet: Bool = false
     @State var pendingDeleteTemplate: (filename: String, url: URL, name: String)?
+    @State var pendingAutoPlaceOverlay: LayoutLayer?
+    @State var decodedOverlayAssets: [String: CGImage] = [:]
+    @State var didAutoCollapseCompactSidebar: Bool = false
     @State var pinchStartZoom: CGFloat?
     @State var snapEnabled: Bool = true
     @State var gridEnabled: Bool = false
@@ -121,6 +124,27 @@ struct FrameEditorView: View {
             }
         } message: {
             Text("This permanently deletes \"\(pendingDeleteTemplate?.name ?? "")\" from your templates folder.")
+        }
+        .alert(
+            "Replace Unlocked Photo Slots?",
+            isPresented: Binding(
+                get: { pendingAutoPlaceOverlay != nil },
+                set: { if !$0 { pendingAutoPlaceOverlay = nil } }
+            ),
+            presenting: pendingAutoPlaceOverlay
+        ) { overlay in
+            Button("Replace Unlocked Slots", role: .destructive) {
+                let target = overlay
+                pendingAutoPlaceOverlay = nil
+                executeAutoPlacePhotoSlots(forOverlayLayer: target)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingAutoPlaceOverlay = nil
+            }
+        } message: { _ in
+            let unlocked = state.editor.document.layers.filter { $0.type == .photo && !$0.locked }.count
+            let locked = state.editor.document.layers.filter { $0.type == .photo && $0.locked }.count
+            Text("Auto-Place will replace \(unlocked) unlocked photo slot\(unlocked == 1 ? "" : "s") behind the overlay\(locked > 0 ? " while keeping \(locked) locked slot\(locked == 1 ? "" : "s")" : ""). You can press ⌘Z to undo.")
         }
     }
 
@@ -370,13 +394,16 @@ struct FrameEditorView: View {
 
                     Divider().frame(height: 16)
 
+                    let saveBlocked = state.isLoadingActiveTemplate || (state.selectedEventID != nil && !state.isTemplateReadyForActiveEvent)
                     Button("Save") { state.commitAndSaveCurrentTemplate(asCopy: false) }
                         .studioButton(p, variant: .secondary, compact: true)
+                        .disabled(saveBlocked)
                         .help("Save Frame (⌘S)")
                         .fixedSize()
 
                     Button("Save Copy") { state.commitAndSaveCurrentTemplate(asCopy: true) }
                         .studioButton(p, variant: .secondary, compact: true)
+                        .disabled(saveBlocked)
                         .help("Save Frame Copy (⇧⌘S)")
                         .fixedSize()
 
@@ -384,11 +411,13 @@ struct FrameEditorView: View {
                         state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
                     }
                     .studioButton(p, variant: .primary, compact: true)
+                    .disabled(saveBlocked)
                     .help("Save & Use in Capture (⌥⌘S)")
                     .fixedSize()
                 }
 
                 HStack(spacing: 5) {
+                    let saveBlocked = state.isLoadingActiveTemplate || (state.selectedEventID != nil && !state.isTemplateReadyForActiveEvent)
                     undoRedoControlGroup(p)
 
                     Menu {
@@ -396,9 +425,11 @@ struct FrameEditorView: View {
                         Button(overlayHidden ? "Show Overlay (O)" : "Hide Overlay (O)") { overlayHidden.toggle() }
                         Divider()
                         Button("Save Copy (⇧⌘S)") { state.commitAndSaveCurrentTemplate(asCopy: true) }
+                            .disabled(saveBlocked)
                         Button("Save & Use in Capture (⌥⌘S)") {
                             state.commitAndSaveCurrentTemplate(asCopy: false, switchToCapture: true)
                         }
+                        .disabled(saveBlocked)
                     } label: {
                         Image(systemName: "ellipsis")
                             .foregroundStyle(Color(studioHex: p.text))
@@ -409,6 +440,7 @@ struct FrameEditorView: View {
 
                     Button("Save") { state.commitAndSaveCurrentTemplate(asCopy: false) }
                         .studioButton(p, variant: .primary, compact: true)
+                        .disabled(saveBlocked)
                         .help("Save Frame (⌘S)")
                         .fixedSize()
                 }

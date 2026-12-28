@@ -117,7 +117,7 @@ private struct AnimatedGIFImageRepresentable: NSViewRepresentable {
     }
 }
 
-private enum SessionAssetTab: String, Identifiable {
+enum SessionAssetTab: String, Identifiable {
     case collage = "Collage"
     case gif = "GIF"
     case liveStrip = "Live Strip"
@@ -132,10 +132,105 @@ struct SessionsWorkspaceView: View {
     @State private var showQR: Bool = false
     @State private var activeAssetTab: SessionAssetTab = .collage
     @State private var sessionPendingDelete: SessionSummary?
+    @State private var showMixedExportConfirm: Bool = false
+    @State private var searchQuery: String = ""
+    @State private var waitingUploadOnly: Bool = false
+    @State private var fullStripThumbnails: Bool = true
     @State private var playingMotionSessionID: String?
+
+    /// UX-20: Derives the 4-character receipt code matching Capture's saved confirmation.
+    nonisolated static func receiptCode(for sessionID: String) -> String {
+        String(sessionID.prefix(4)).uppercased()
+    }
+
+    /// UX-20: Formats an ISO-8601 session timestamp into local time + short date for quick operator lookup.
+    nonisolated static func localTimeSummary(for isoString: String) -> String {
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        guard let date = isoFrac.date(from: isoString) ?? isoPlain.date(from: isoString) else {
+            return String(isoString.prefix(16))
+        }
+        let tf = DateFormatter()
+        tf.locale = Locale.current
+        tf.dateFormat = "HH:mm"
+        let df = DateFormatter()
+        df.locale = Locale.current
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return "\(tf.string(from: date)) · \(df.string(from: date))"
+    }
+
+    private var displayedSessions: [SessionSummary] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return state.sessions.filter { sess in
+            if waitingUploadOnly {
+                switch state.sessionDeliveryStatus(for: sess) {
+                case .needsUpload, .permissionPending, .uploading:
+                    break
+                case .uploaded, .localOnly:
+                    return false
+                }
+            }
+            guard !q.isEmpty else { return true }
+            let code = Self.receiptCode(for: sess.id).lowercased()
+            let timeStr = Self.localTimeSummary(for: sess.createdAt).lowercased()
+            return code.contains(q)
+                || sess.id.lowercased().contains(q)
+                || sess.eventName.lowercased().contains(q)
+                || timeStr.contains(q)
+        }
+    }
     @State private var extractedMotionURL: URL?
+    @State private var motionExtractInFlightKey: String?
     @State private var motionExtractTask: Task<Void, Never>?
     @State private var motionExtractError: String?
+
+    private func stopAndCleanupMotionPreview() {
+        motionExtractTask?.cancel()
+        motionExtractTask = nil
+        motionExtractInFlightKey = nil
+        playingMotionSessionID = nil
+        if let old = extractedMotionURL {
+            extractedMotionURL = nil
+            try? FileManager.default.removeItem(at: old)
+        }
+    }
+
+    /// UX-11: Strictly resolves only the selected existing asset file (never substitutes another asset or a directory).
+    nonisolated static func strictShareAssetURL(for session: SessionSummary, tab: SessionAssetTab) -> URL? {
+        let candidate: URL?
+        switch tab {
+        case .gif: candidate = session.gifURL
+        case .liveStrip: candidate = session.liveStripURL
+        case .liveReel: candidate = session.liveReelURL
+        case .collage: candidate = session.fullImageURL ?? session.previewImageURL
+        }
+        guard let url = candidate, FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return url
+    }
+
+    private var exportScopeLabel: String {
+        if let filterID = state.sessionsEventFilterID,
+           let name = state.events.first(where: { $0.id == filterID })?.name {
+            return "Export \(name)…"
+        }
+        return "Export All Events…"
+    }
+
+    private var mixedExportEventNames: [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        for s in state.sessions {
+            if seen.insert(s.eventID).inserted {
+                names.append(s.eventName)
+            }
+        }
+        return names
+    }
 
     var body: some View {
         @Bindable var state = state
@@ -172,26 +267,75 @@ struct SessionsWorkspaceView: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .studioMenuChrome(p)
                 .frame(maxWidth: 230, alignment: .leading)
 
                 Text(state.sessions.count < state.totalSessionsCount
-                     ? "Showing \(state.sessions.count) of \(state.totalSessionsCount) sessions"
-                     : "\(state.totalSessionsCount) sessions")
+                     ? "Showing \(displayedSessions.count) of \(state.totalSessionsCount)"
+                     : "\(displayedSessions.count) sessions")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
 
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("Code or time…", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .frame(minWidth: 80, maxWidth: 140)
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Toggle("Waiting Upload", isOn: $waitingUploadOnly)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.caption)
+
+                Button {
+                    fullStripThumbnails.toggle()
+                } label: {
+                    Image(systemName: fullStripThumbnails ? "rectangle.portrait" : "square.grid.2x2")
+                }
+                .studioButton(p, variant: .subtle, compact: true)
+                .help(fullStripThumbnails ? "Showing full uncropped strip (click to crop squares)" : "Showing cropped square cards (click to show full strips)")
+                .accessibilityLabel(fullStripThumbnails ? "Full strip thumbnails" : "Cropped thumbnails")
+
                 Spacer()
 
                 Button {
-                    state.exportFilteredSessions()
+                    if state.sessionsEventFilterID == nil && mixedExportEventNames.count > 1 {
+                        showMixedExportConfirm = true
+                    } else {
+                        state.exportFilteredSessions()
+                    }
                 } label: {
-                    Label(state.isExportingSessions ? "Exporting…" : "Export All…", systemImage: "square.and.arrow.up")
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text(state.isExportingSessions ? "Exporting…" : exportScopeLabel)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: 190)
                 }
                 .studioButton(p, variant: .primary, compact: true)
                 .disabled(state.sessions.isEmpty || state.isExportingSessions)
-                .help("Export all collages and animated GIFs in this view into a client folder")
+                .help("Export committed collages and animated GIFs in this view into a client folder")
 
                 Button {
                     state.refreshSessions()
@@ -205,30 +349,64 @@ struct SessionsWorkspaceView: View {
             .background(Color(studioHex: p.bgChrome))
             Divider()
 
-            if state.sessions.isEmpty {
-                ContentUnavailableView(
-                    "No Saved Sessions",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("Completed capture sessions for this event will appear here automatically.")
-                )
+            if displayedSessions.isEmpty {
+                ContentUnavailableView {
+                    Label(state.sessions.isEmpty ? "No Saved Sessions" : "No Matching Sessions", systemImage: state.sessions.isEmpty ? "photo.on.rectangle.angled" : "magnifyingglass")
+                } description: {
+                    Text(state.sessions.isEmpty
+                         ? "Completed capture sessions for this event will appear here automatically."
+                         : "No saved sessions match your current search or upload filter.")
+                } actions: {
+                    if !searchQuery.isEmpty || waitingUploadOnly {
+                        Button("Clear Filters") {
+                            searchQuery = ""
+                            waitingUploadOnly = false
+                        }
+                        .studioButton(p, variant: .secondary, compact: true)
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(studioHex: p.bgCanvas))
             } else {
                 HSplitView {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: round(145 * state.browserZoom)), spacing: 12)], spacing: 12) {
-                            ForEach(state.sessions) { sess in
+                            ForEach(displayedSessions) { sess in
                                 let sel = state.selectedSessionID == sess.id
+                                let code = Self.receiptCode(for: sess.id)
+                                let delivery = state.sessionDeliveryStatus(for: sess)
+                                let statusColor: String = {
+                                    switch delivery {
+                                    case .uploaded: return p.success
+                                    case .permissionPending: return p.warning
+                                    case .needsUpload, .uploading: return p.accent
+                                    case .localOnly: return p.text3
+                                    }
+                                }()
+                                let statusLabel: String = {
+                                    switch delivery {
+                                    case .uploaded(_, let isPublic): return isPublic ? "Uploaded" : "Private"
+                                    case .permissionPending: return "Link pending"
+                                    case .needsUpload: return "Needs upload"
+                                    case .uploading: return "Uploading…"
+                                    case .localOnly: return "Local"
+                                    }
+                                }()
                                 Button {
                                     state.selectedSessionID = sess.id
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         ZStack(alignment: .topLeading) {
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(Color(studioHex: p.bgRaised))
-                                            AsyncSessionThumbnailView(url: sess.previewImageURL, maxPixelSize: 360, contentMode: .fill)
-                                                .frame(height: 124)
-                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                .fill(Color(studioHex: p.bgCanvas))
+                                            AsyncSessionThumbnailView(
+                                                url: sess.previewImageURL,
+                                                maxPixelSize: 360,
+                                                contentMode: fullStripThumbnails ? .fit : .fill
+                                            )
+                                            .frame(maxWidth: .infinity, maxHeight: 132)
+                                            .padding(fullStripThumbnails ? 4 : 0)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                             if sess.hasMotionPhoto {
                                                 HStack(spacing: 3) {
                                                     Image(systemName: "livephoto")
@@ -243,14 +421,32 @@ struct SessionsWorkspaceView: View {
                                                 .padding(5)
                                             }
                                         }
-                                        .frame(height: 124)
+                                        .frame(height: 132)
 
-                                        Text("Session \(sess.id.prefix(8).uppercased())")
-                                            .font(.callout.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(Color(studioHex: p.text))
-                                        Text("\(sess.createdAt.prefix(10)) · \(sess.status.capitalized)")
+                                        HStack(spacing: 5) {
+                                            Text(code)
+                                                .font(.callout.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(Color(studioHex: p.text))
+                                            Spacer()
+                                            HStack(spacing: 3) {
+                                                Circle()
+                                                    .fill(Color(studioHex: statusColor))
+                                                    .frame(width: 6, height: 6)
+                                                Text(statusLabel)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text(Self.localTimeSummary(for: sess.createdAt))
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        if state.sessionsEventFilterID == nil {
+                                            Text(sess.eventName)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                     .padding(8)
                                     .background(Color(studioHex: p.bgPanel), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -297,7 +493,7 @@ struct SessionsWorkspaceView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Session \(sess.id.prefix(8).uppercased())")
+                                    Text("Code \(Self.receiptCode(for: sess.id)) · \(Self.localTimeSummary(for: sess.createdAt))")
                                         .font(.headline.monospacedDigit())
                                     Text("\(sess.eventName) · \(assetBadgeParts.joined(separator: " · "))")
                                         .font(.caption.monospacedDigit())
@@ -344,13 +540,18 @@ struct SessionsWorkspaceView: View {
                                         }
                                         if sess.hasMotionPhoto, let sourceURL = sess.fullImageURL {
                                             Button {
-                                                motionExtractTask?.cancel()
                                                 motionExtractError = nil
                                                 if isPlayingLive {
-                                                    playingMotionSessionID = nil
-                                                    extractedMotionURL = nil
+                                                    // M2: Release temporary playback file immediately on STOP.
+                                                    stopAndCleanupMotionPreview()
                                                 } else {
                                                     let sid = sess.id
+                                                    let mtime = Int(round((SessionWatchlistScanner.fileModificationTime(at: sourceURL) ?? 0) * 100))
+                                                    let key = "\(sid):\(mtime)"
+                                                    // M2: Coalesce overlapping LIVE extractions for the same session revision.
+                                                    guard motionExtractInFlightKey != key else { return }
+                                                    stopAndCleanupMotionPreview()
+                                                    motionExtractInFlightKey = key
                                                     let tempOut = MotionPhotoPacker.previewTempURL(forSessionID: "\(sid)-\(UUID().uuidString.prefix(6))")
                                                     motionExtractTask = Task {
                                                         let ok = await Task.detached(priority: .userInitiated) {
@@ -358,7 +559,13 @@ struct SessionsWorkspaceView: View {
                                                         }.value
                                                         if Task.isCancelled || state.selectedSessionID != sid {
                                                             try? FileManager.default.removeItem(at: tempOut)
+                                                            if motionExtractInFlightKey == key {
+                                                                motionExtractInFlightKey = nil
+                                                            }
                                                             return
+                                                        }
+                                                        if motionExtractInFlightKey == key {
+                                                            motionExtractInFlightKey = nil
                                                         }
                                                         if ok {
                                                             if let old = extractedMotionURL, old != tempOut {
@@ -367,6 +574,7 @@ struct SessionsWorkspaceView: View {
                                                             extractedMotionURL = tempOut
                                                             playingMotionSessionID = sid
                                                         } else {
+                                                            try? FileManager.default.removeItem(at: tempOut)
                                                             motionExtractError = "Could not extract embedded Motion Photo video."
                                                         }
                                                     }
@@ -426,19 +634,13 @@ struct SessionsWorkspaceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                             HStack(spacing: 8) {
-                                let shareAssetURL: URL = {
-                                    switch effectiveTab {
-                                    case .gif: return sess.gifURL ?? sess.fullImageURL ?? sess.directory
-                                    case .liveStrip: return sess.liveStripURL ?? sess.fullImageURL ?? sess.directory
-                                    case .liveReel: return sess.liveReelURL ?? sess.fullImageURL ?? sess.directory
-                                    case .collage: return sess.fullImageURL ?? sess.previewImageURL ?? sess.directory
-                                    }
-                                }()
+                                let strictAssetURL = Self.strictShareAssetURL(for: sess, tab: effectiveTab)
+                                let revealTargetURL = strictAssetURL ?? sess.directory
                                 let revealLabel: String = {
                                     switch effectiveTab {
-                                    case .gif: return "Reveal GIF"
-                                    case .liveStrip, .liveReel: return "Reveal MP4"
-                                    case .collage: return "Show in Finder"
+                                    case .gif: return strictAssetURL != nil ? "Reveal GIF" : "Reveal Folder"
+                                    case .liveStrip, .liveReel: return strictAssetURL != nil ? "Reveal MP4" : "Reveal Folder"
+                                    case .collage: return strictAssetURL != nil ? "Show in Finder" : "Reveal Folder"
                                     }
                                 }()
                                 let shareLabel: String = {
@@ -449,49 +651,87 @@ struct SessionsWorkspaceView: View {
                                     }
                                 }()
                                 Button {
-                                    NSWorkspace.shared.activateFileViewerSelecting([shareAssetURL])
+                                    NSWorkspace.shared.activateFileViewerSelecting([revealTargetURL])
                                 } label: {
                                     Label(revealLabel, systemImage: "folder")
                                 }
                                 .studioButton(p, variant: .primary, compact: true, fullWidth: true)
 
                                 SharePickerButton(
-                                    items: [shareAssetURL],
+                                    items: strictAssetURL.map { [$0] } ?? [],
                                     label: shareLabel,
                                     palette: p
                                 )
-                                .help("Share via AirDrop, Messages, Mail, or Photos")
+                                .disabled(strictAssetURL == nil)
+                                .help(strictAssetURL == nil
+                                      ? "Selected asset file is missing on disk"
+                                      : "Share selected file via AirDrop, Messages, Mail, or Photos")
                             }
 
-                            if let shareURL = sess.shareURL, !shareURL.isEmpty {
+                            let deliveryStatus = state.sessionDeliveryStatus(for: sess)
+                            switch deliveryStatus {
+                            case .uploaded(let shareURL, let isPublicVerified):
+                                HStack(spacing: 8) {
+                                    Button {
+                                        showQR.toggle()
+                                    } label: {
+                                        Label(isPublicVerified ? "Guest QR Code" : "Private Drive Link", systemImage: "qrcode")
+                                    }
+                                    .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
+                                    .popover(isPresented: $showQR) {
+                                        VStack(spacing: 10) {
+                                            if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
+                                                Image(nsImage: qr)
+                                                    .interpolation(.none)
+                                                    .resizable()
+                                                    .frame(width: 200, height: 200)
+                                            }
+                                            if !isPublicVerified {
+                                                Text("Private link: requires Drive sign-in")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(Color(studioHex: p.warning))
+                                            }
+                                            Text(shareURL)
+                                                .font(.caption2.monospaced())
+                                                .lineLimit(2)
+                                        }
+                                        .padding(16)
+                                    }
+
+                                    if state.isDriveConfigured {
+                                        Button("Re-upload") {
+                                            state.uploadSessionToDrive(sess, forceReupload: true)
+                                        }
+                                        .studioButton(p, variant: .subtle, compact: true)
+                                        .disabled(state.isUploadingToDrive)
+                                        .help("Upload a fresh copy of this session to Google Drive")
+                                    }
+                                }
+                            case .permissionPending:
                                 Button {
-                                    showQR.toggle()
+                                    state.uploadSessionToDrive(sess, forceReupload: false)
                                 } label: {
-                                    Label("Guest QR Code", systemImage: "qrcode")
+                                    Label("Retry Public Link", systemImage: "link.badge.plus")
                                 }
                                 .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
-                                .popover(isPresented: $showQR) {
-                                    VStack(spacing: 10) {
-                                        if let qr = CollageRenderer.qrCodeImage(for: shareURL, size: 200) {
-                                            Image(nsImage: qr)
-                                                .interpolation(.none)
-                                                .resizable()
-                                                .frame(width: 200, height: 200)
-                                        }
-                                        Text(shareURL)
-                                            .font(.caption2.monospaced())
-                                            .lineLimit(2)
-                                    }
-                                    .padding(16)
-                                }
-                            } else if state.isDriveConfigured {
+                                .disabled(state.isUploadingToDrive || !state.isDriveConfigured)
+                                .help("File is on Drive; retry public guest link permission without re-uploading")
+                            case .uploading:
+                                Label("Uploading to Google Drive…", systemImage: "icloud.and.arrow.up")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            case .needsUpload:
                                 Button {
-                                    state.uploadSessionToDrive(sess)
+                                    state.uploadSessionToDrive(sess, forceReupload: false)
                                 } label: {
                                     Label(state.isUploadingToDrive ? "Uploading…" : "Upload to Drive", systemImage: "icloud.and.arrow.up")
                                 }
                                 .studioButton(p, variant: .secondary, compact: true, fullWidth: true)
                                 .disabled(state.isUploadingToDrive)
+                            case .localOnly:
+                                Text("Saved on this Mac (local-only)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .padding(14)
@@ -507,6 +747,11 @@ struct SessionsWorkspaceView: View {
                          : "\(state.totalSessionsCount) sessions")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                    if state.unreadableSessionsCount > 0 {
+                        Text("· \(state.unreadableSessionsCount) unreadable skipped")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Color(studioHex: p.warning))
+                    }
                     Spacer()
                     StudioGridZoomRocker(
                         value: $state.browserZoom,
@@ -521,26 +766,27 @@ struct SessionsWorkspaceView: View {
             }
         }
         .onChange(of: state.selectedSessionID) { oldID, _ in
-            motionExtractTask?.cancel()
-            motionExtractTask = nil
+            stopAndCleanupMotionPreview()
             motionExtractError = nil
             activeAssetTab = .collage
-            playingMotionSessionID = nil
-            if let oldURL = extractedMotionURL {
-                try? FileManager.default.removeItem(at: oldURL)
-                extractedMotionURL = nil
-            }
             if let oldID {
                 MotionPhotoPacker.cleanupPreviewTempFiles(sessionID: oldID)
             }
         }
         .onDisappear {
-            motionExtractTask?.cancel()
-            motionExtractTask = nil
+            stopAndCleanupMotionPreview()
             motionExtractError = nil
-            playingMotionSessionID = nil
-            extractedMotionURL = nil
             MotionPhotoPacker.cleanupPreviewTempFiles()
+        }
+        .alert("Export Sessions From Multiple Events?", isPresented: $showMixedExportConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Export \(state.totalSessionsCount) Sessions") {
+                state.exportFilteredSessions()
+            }
+        } message: {
+            let names = mixedExportEventNames.prefix(4).joined(separator: ", ")
+            let suffix = mixedExportEventNames.count > 4 ? " and \(mixedExportEventNames.count - 4) more" : ""
+            Text("This exports \(state.totalSessionsCount) committed sessions across \(mixedExportEventNames.count) events (\(names)\(suffix)) into one folder. Filter to a single event first for a single-client handoff.")
         }
         .confirmationDialog(
             "Delete Session \(sessionPendingDelete.map { String($0.id.prefix(8)).uppercased() } ?? "")?",

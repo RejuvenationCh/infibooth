@@ -122,11 +122,21 @@ public final class LibGPhotoSession: @unchecked Sendable {
         return model
     }
 
-    /// Only virtual RAM transfer slots (`/capt*.jpg`) are safe to clear after download; card-backed paths are always kept.
+    /// Only virtual RAM transfer JPEG slots (`/capt*.jpg` or `/capt*.jpeg`) are safe to clear after download;
+    /// card-backed paths and RAW/ambiguous files like `/capt-test.raw` are always preserved (C3).
     public static func shouldDeleteCameraFile(folder: String, name: String) -> Bool {
         let cleanFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return cleanFolder == "/" && lowerName.hasPrefix("capt")
+        let isJPEG = lowerName.hasSuffix(".jpg") || lowerName.hasSuffix(".jpeg")
+        return cleanFolder == "/" && lowerName.hasPrefix("capt") && isJPEG
+    }
+
+    /// Validates that downloaded JPEG bytes are structurally complete (SOI through outer EOI) and decodable (C3).
+    public static func isValidCompleteJPEG(_ data: Data) -> Bool {
+        guard data.count > 1024, data[0] == 0xFF, data[1] == 0xD8 else { return false }
+        var splitter = MJPEGStreamSplitter(maxBufferBytes: max(16 * 1024 * 1024, data.count + 1024))
+        guard !splitter.append(data).isEmpty else { return false }
+        return PhotoProcessor.decodeOrientedCGImage(from: data, maxPixelSize: 64) != nil
     }
 
     /// Distinguishes fatal USB disconnect / port I/O errors from transient camera busy errors (`-1`).
@@ -248,7 +258,10 @@ public final class LibGPhotoSession: @unchecked Sendable {
             return (nil, -1)
         }
 
-        drainEventsLocked(sym: sym, cam: cam, ctx: ctx)
+        let drainRC = drainEventsLocked(sym: sym, cam: cam, ctx: ctx)
+        if drainRC != 0 {
+            return (nil, drainRC)
+        }
 
         let pathBuf = UnsafeMutableRawPointer.allocate(byteCount: Self.cameraFilePathBytes, alignment: 1)
         defer { pathBuf.deallocate() }
@@ -276,16 +289,13 @@ public final class LibGPhotoSession: @unchecked Sendable {
                 let jpegData: Data?
                 if dataRC == 0, let ptr, size > 1024 {
                     let candidate = Data(bytes: ptr, count: Int(size))
-                    if candidate.count >= 2 && candidate[0] == 0xFF && candidate[1] == 0xD8 {
-                        jpegData = candidate
-                    } else {
-                        jpegData = nil
-                    }
+                    // C3: Validate full JPEG structure and decodability before any virtual transfer cleanup.
+                    jpegData = Self.isValidCompleteJPEG(candidate) ? candidate : nil
                 } else {
                     jpegData = nil
                 }
 
-                // Only clear virtual RAM transfer slot AFTER validating JPEG bytes; preserve card-backed copies.
+                // Only clear virtual RAM transfer JPEG slot AFTER full validation succeeds; preserve card-backed and RAW files.
                 if jpegData != nil {
                     let folderStr = String(cString: folderPtr)
                     let nameStr = String(cString: namePtr)
@@ -301,7 +311,10 @@ public final class LibGPhotoSession: @unchecked Sendable {
             }
             // Brief settle + event drain recovers transient Sony PTP busy errors cleanly.
             Thread.sleep(forTimeInterval: 0.15)
-            drainEventsLocked(sym: sym, cam: cam, ctx: ctx)
+            let retryDrainRC = drainEventsLocked(sym: sym, cam: cam, ctx: ctx)
+            if retryDrainRC != 0 {
+                return (nil, retryDrainRC)
+            }
         }
         return (nil, lastRC)
     }
@@ -327,7 +340,9 @@ public final class LibGPhotoSession: @unchecked Sendable {
         }
     }
 
-    private func drainEventsLocked(sym: Symbols, cam: UnsafeMutableRawPointer, ctx: UnsafeMutableRawPointer) {
+    /// Drains queued camera events; returns a non-zero disconnect error code if USB I/O fails during drain (M11).
+    @discardableResult
+    private func drainEventsLocked(sym: Symbols, cam: UnsafeMutableRawPointer, ctx: UnsafeMutableRawPointer) -> Int32 {
         for _ in 0..<6 {
             var evType: Int32 = 0
             var evData: UnsafeMutableRawPointer?
@@ -335,10 +350,14 @@ public final class LibGPhotoSession: @unchecked Sendable {
             if let evData {
                 free(evData)
             }
-            if rc != 0 || evType == Self.gpEventTimeout {
+            if rc != 0 {
+                return Self.isDisconnectError(rc) ? rc : 0
+            }
+            if evType == Self.gpEventTimeout {
                 break
             }
         }
+        return 0
     }
 
     private func loadSymbols(from handle: UnsafeMutableRawPointer) -> Symbols? {

@@ -584,6 +584,16 @@ extension FrameEditorView {
     }
 
     func runAutoPlacePhotoSlots(forOverlayLayer layer: LayoutLayer) {
+        let unlockedPhotoCount = state.editor.document.layers.filter { $0.type == .photo && !$0.locked }.count
+        // UX-15: Confirm before replacing customized unlocked photo slots (preserve locked slots and Undo).
+        if unlockedPhotoCount > 0 && !state.editor.isUntouchedStarter {
+            pendingAutoPlaceOverlay = layer
+            return
+        }
+        executeAutoPlacePhotoSlots(forOverlayLayer: layer)
+    }
+
+    func executeAutoPlacePhotoSlots(forOverlayLayer layer: LayoutLayer) {
         guard let assetKey = layer.asset,
               let dataURI = state.editor.document.assets[assetKey]?.data else {
             showNotice("No image asset attached to \(layer.name)")

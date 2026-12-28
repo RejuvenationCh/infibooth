@@ -7,25 +7,24 @@ struct SharingWorkspaceView: View {
     @Environment(StudioAppState.self) private var state
 
     enum QRTargetMode: String, CaseIterable, Identifiable {
-        case eventFolder = "Drive Folder"
         case latestSession = "Latest Photo"
+        case eventFolder = "Event Album"
         var id: String { rawValue }
     }
 
-    @State private var qrMode: QRTargetMode = .eventFolder
+    @State private var qrMode: QRTargetMode = .latestSession
     @State private var copiedNotice: Bool = false
     @State private var exportedNotice: String = ""
     @State private var showOAuthSheet: Bool = false
     @State private var showFolderBrowser: Bool = false
 
+    /// H7 / UX-04: Latest Photo strictly displays the current guest's verified delivery URL and never falls back.
     private var activeShareURL: String? {
         switch qrMode {
+        case .latestSession:
+            return state.latestPhotoQRURL
         case .eventFolder:
             return state.resolvedDriveFolderURL
-        case .latestSession:
-            return state.lastUploadedShareURL
-                ?? state.sessions.first(where: { !($0.shareURL ?? "").isEmpty })?.shareURL
-                ?? state.resolvedDriveFolderURL
         }
     }
 
@@ -48,16 +47,28 @@ struct SharingWorkspaceView: View {
                         ForEach(state.driveAccounts) { acc in
                             let isSelected = state.activeDriveAccount?.id == acc.id
                             HStack(spacing: 10) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(isSelected ? Color(studioHex: p.accent) : .secondary)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(acc.displayName)
-                                        .font(.callout.weight(isSelected ? .semibold : .regular))
-                                    Text(acc.email)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                Button {
+                                    state.selectedDriveAccountID = acc.id
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(isSelected ? Color(studioHex: p.accent) : .secondary)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(acc.displayName)
+                                                .font(.callout.weight(isSelected ? .semibold : .regular))
+                                                .foregroundStyle(Color(studioHex: p.text))
+                                            Text(acc.email)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                Spacer()
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                .accessibilityLabel("\(acc.displayName), \(acc.email)")
+
                                 Button {
                                     state.signOutGoogleAccount(id: acc.id)
                                 } label: {
@@ -67,10 +78,11 @@ struct SharingWorkspaceView: View {
                                 .help("Sign out \(acc.email)")
                             }
                             .padding(.vertical, 3)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                state.selectedDriveAccountID = acc.id
-                            }
+                        }
+                        if state.activeDriveAccount == nil {
+                            Text("Auto-upload is paused. Select a Google account above to resume syncing.")
+                                .font(.caption)
+                                .foregroundStyle(Color(studioHex: p.warning))
                         }
                     }
 
@@ -97,6 +109,7 @@ struct SharingWorkspaceView: View {
                             .foregroundStyle(.secondary)
 
                         TextField("https://drive.google.com/drive/folders/...", text: $state.driveFolderInput)
+                            .labelsHidden()
                             .textFieldStyle(.plain)
                             .font(.callout.monospaced())
                             .padding(.horizontal, 10)
@@ -107,44 +120,14 @@ struct SharingWorkspaceView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            let startedEventID = state.selectedEventID
-                            let evName = state.activeEvent?.name ?? "InfiBooth Event"
-                            let accID = state.activeDriveAccount?.id
-                            let makePub = state.driveMakePublic
-                            let driveClient = state.drive
-                            state.driveUploadStatus = "Creating Drive folder \"InfiBooth/\(evName)\"…"
                             Task {
-                                do {
-                                    let folder = try await driveClient.createEventFolder(
-                                        eventName: evName,
-                                        makePublic: makePub,
-                                        accountID: accID
-                                    )
-                                    let folderURL = "https://drive.google.com/drive/folders/\(folder.id)"
-                                    // H7: Guard against an event switch mid-request so Client A's folder never overwrites Client B.
-                                    if state.selectedEventID == startedEventID {
-                                        state.driveFolderInput = folderURL
-                                        state.driveUploadStatus = "Ready: InfiBooth/\(folder.name)"
-                                    } else if let startedEventID,
-                                              let idx = state.events.firstIndex(where: { $0.id == startedEventID }) {
-                                        state.events[idx].settings.driveFolderURL = folderURL
-                                        let savedEv = state.events[idx]
-                                        let storeCopy = state.store
-                                        await Task.detached(priority: .utility) {
-                                            try? storeCopy.saveEvent(savedEv)
-                                        }.value
-                                        state.driveUploadStatus = "Created Drive folder for \"\(savedEv.name)\"."
-                                    }
-                                } catch {
-                                    state.driveUploadStatus = error.localizedDescription
-                                    state.reportError("Could not create Drive folder: \(error.localizedDescription)")
-                                }
+                                await state.requestCreateEventFolder(allowReuseExisting: false)
                             }
                         } label: {
                             Label("Create Event Folder", systemImage: "folder.badge.plus")
                         }
                         .studioButton(p, variant: .primary, compact: true)
-                        .disabled(!state.isDriveConfigured)
+                        .disabled(!state.isDriveConfigured || state.activeEvent == nil)
 
                         Button {
                             showFolderBrowser = true
@@ -222,9 +205,71 @@ struct SharingWorkspaceView: View {
 
                     Toggle("Public guest links (anyone with link can view)", isOn: $state.driveMakePublic)
 
+                    if !state.legacyGlobalWatchFolderPath.isEmpty && state.customWatchFolderPath.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Legacy Watched Folder Paused", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(studioHex: p.warning))
+                            Text("Previous build watched \"\(state.legacyGlobalWatchFolderPath)\" globally. Assign it to this event or clear it to resume auto-upload.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("Use for This Event") {
+                                    state.assignLegacyWatchFolderToActiveEvent()
+                                }
+                                .studioButton(p, variant: .secondary, compact: true)
+                                .disabled(state.activeEvent == nil)
+
+                                Button("Clear Legacy Folder") {
+                                    state.clearLegacyWatchFolder()
+                                }
+                                .studioButton(p, variant: .subtle, compact: true)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(studioHex: p.warning).opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    // UX-12: Unified effective delivery summary right next to sync settings.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Effective Delivery Summary")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        let eventTitle = state.activeEvent?.name ?? "No event selected"
+                        let sourceDesc = state.customWatchFolderPath.isEmpty
+                            ? "Event sessions (\(eventTitle))"
+                            : "Custom folder: \(state.customWatchFolderPath)"
+                        let accountDesc = state.activeDriveAccount?.email ?? (state.isDriveConfigured ? "Legacy Drive token" : "Local-only (no Drive account)")
+                        let destDesc = state.resolvedDriveFolderID.isEmpty ? "My Drive root" : "Folder \(state.resolvedDriveFolderID.prefix(12))…"
+                        let originalsDesc = state.uploadOriginalsToRaw ? "Finals + camera originals (raw/)" : "Finals only"
+                        let accessDesc: String = {
+                            if let ev = state.activeEvent, !ev.settings.shareEnabled {
+                                return "Guest QR off for this event"
+                            }
+                            return state.driveMakePublic ? "Public guest links (anyone with link)" : "Private links (Drive sign-in required)"
+                        }()
+                        Group {
+                            Text("Event: \(eventTitle)")
+                            Text("Source: \(sourceDesc)")
+                            Text("Account: \(accountDesc)")
+                            Text("Destination: \(destDesc)")
+                            Text("Includes: \(originalsDesc)")
+                            Text("Access: \(accessDesc)")
+                        }
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color(studioHex: p.text))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(studioHex: p.bgRaised), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(studioHex: p.border), lineWidth: 1))
+
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("Watched Local Folder")
+                            Text("Watched Local Folder (Saved Per Event)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -297,6 +342,7 @@ struct SharingWorkspaceView: View {
 
                 Section("Guest QR Caption") {
                     TextField("Scan to download your photos", text: $state.qrCaption)
+                        .labelsHidden()
                         .textFieldStyle(.plain)
                         .font(.callout)
                         .padding(.horizontal, 10)
@@ -320,6 +366,26 @@ struct SharingWorkspaceView: View {
         .sheet(isPresented: $showFolderBrowser) {
             DriveFolderBrowserSheet()
                 .environment(state)
+        }
+        .alert(
+            "Drive Folder Already Exists",
+            isPresented: Binding(
+                get: { state.pendingDriveFolderCollision != nil },
+                set: { if !$0 { state.pendingDriveFolderCollision = nil } }
+            ),
+            presenting: state.pendingDriveFolderCollision
+        ) { _ in
+            Button("Create New Unique Folder") {
+                Task { await state.confirmCreateUniqueEventFolder() }
+            }
+            Button("Reuse Existing Folder") {
+                Task { await state.confirmReuseCollidingDriveFolder() }
+            }
+            Button("Cancel", role: .cancel) {
+                state.pendingDriveFolderCollision = nil
+            }
+        } message: { collision in
+            Text("A folder named \"\(collision.existingFolder.name)\" already exists inside InfiBooth on Google Drive. Create a separate folder for \"\(collision.eventName)\" to prevent mixing clients, or reuse it explicitly?")
         }
     }
 
@@ -400,6 +466,17 @@ struct SharingWorkspaceView: View {
                                 .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.10), radius: 10, y: 4)
 
+                            if qrMode == .eventFolder {
+                                Text("Event Album: shows all photos from this event")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color(studioHex: p.warning))
+                                    .multilineTextAlignment(.center)
+                            } else if let receipt = state.lastSavedReceipt {
+                                Text("Current Guest · Code \(receipt.shortCode)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(Color(studioHex: p.success))
+                            }
+
                             Text(state.qrCaption.isEmpty ? "Scan to download your photos" : state.qrCaption)
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(.primary)
@@ -452,11 +529,18 @@ struct SharingWorkspaceView: View {
                                     .foregroundStyle(Color(studioHex: p.success))
                             }
                         }
+                    } else if qrMode == .latestSession {
+                        ContentUnavailableView {
+                            Label("Waiting for Current Guest Photo", systemImage: "qrcode")
+                        } description: {
+                            Text("The QR code appears here only after the current guest's finished strip uploads with verified access. It never falls back to another guest or the event album.")
+                        }
+                        .padding(.vertical, 36)
                     } else {
                         ContentUnavailableView {
-                            Label("No Drive Link Yet", systemImage: "qrcode")
+                            Label("No Event Album Folder Yet", systemImage: "qrcode")
                         } description: {
-                            Text("Sign in & pick a Drive folder or paste a public Google Drive folder URL on the left to generate a live Guest QR.")
+                            Text("Sign in and pick or create a Google Drive folder for this event to generate an Event Album QR.")
                         }
                         .padding(.vertical, 36)
                     }
@@ -573,6 +657,7 @@ private struct DriveFolderBrowserSheet: View {
 
     @State private var breadcrumb: [DriveFolderItem] = [DriveFolderItem(id: "root", name: "My Drive")]
     @State private var folders: [DriveFolderItem] = []
+    @State private var isTruncated: Bool = false
     @State private var loading: Bool = false
     @State private var errorMsg: String = ""
     @State private var newFolderName: String = ""
@@ -613,24 +698,39 @@ private struct DriveFolderBrowserSheet: View {
                 } else if folders.isEmpty {
                     ContentUnavailableView("No Subfolders Here", systemImage: "folder", description: Text("You can select this folder or create a new subfolder below."))
                 } else {
-                    List(folders) { folder in
-                        Button {
-                            breadcrumb.append(folder)
-                            loadCurrent()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.secondary)
-                                Text(folder.name)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
+                    VStack(spacing: 0) {
+                        if isTruncated {
+                            HStack(spacing: 6) {
+                                Image(systemName: "info.circle")
+                                Text("Showing the first \(folders.count) folders. More folders exist in Drive; paste a folder URL if yours is not listed.")
+                                    .font(.caption2)
                             }
-                            .contentShape(Rectangle())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.secondary.opacity(0.08))
+                            Divider()
                         }
-                        .buttonStyle(.plain)
+                        List(folders) { folder in
+                            Button {
+                                breadcrumb.append(folder)
+                                loadCurrent()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(.secondary)
+                                    Text(folder.name)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
 
@@ -670,20 +770,24 @@ private struct DriveFolderBrowserSheet: View {
     private func loadCurrent() {
         loading = true
         errorMsg = ""
+        isTruncated = false
         let parent = currentFolder.id
         let accID = state.activeDriveAccount?.id
-        let driveClient = state.drive
+        let transport = state.driveTransport
         Task {
+            defer {
+                if currentFolder.id == parent {
+                    loading = false
+                }
+            }
             do {
-                let loaded = try await driveClient.listFolders(parentID: parent, accountID: accID)
+                let page = try await transport.listFoldersPage(parentID: parent, accountID: accID)
                 guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
-                folders = loaded
+                folders = page.items
+                isTruncated = page.isTruncated
             } catch {
                 guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
                 errorMsg = error.localizedDescription
-            }
-            if currentFolder.id == parent {
-                loading = false
             }
         }
     }
@@ -692,21 +796,26 @@ private struct DriveFolderBrowserSheet: View {
         let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         loading = true
+        errorMsg = ""
         let parent = currentFolder.id
         let accID = state.activeDriveAccount?.id
-        let driveClient = state.drive
+        let transport = state.driveTransport
         Task {
+            defer { loading = false }
             do {
-                let created = try await driveClient.ensureSubfolder(named: name, inParentID: parent, accountID: accID)
+                let created = try await transport.ensureSubfolder(named: name, inParentID: parent, accountID: accID)
                 guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
                 newFolderName = ""
                 breadcrumb.append(created)
-                folders = try await driveClient.listFolders(parentID: created.id, accountID: accID)
+                let page = try await transport.listFoldersPage(parentID: created.id, accountID: accID)
+                // M14: Revalidate current folder and active account after the second async hop.
+                guard currentFolder.id == created.id, state.activeDriveAccount?.id == accID else { return }
+                folders = page.items
+                isTruncated = page.isTruncated
             } catch {
-                guard currentFolder.id == parent, state.activeDriveAccount?.id == accID else { return }
+                guard state.activeDriveAccount?.id == accID else { return }
                 errorMsg = error.localizedDescription
             }
-            loading = false
         }
     }
 }
